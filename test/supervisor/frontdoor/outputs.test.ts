@@ -398,18 +398,20 @@ test("복원 포트: 링크의 조회 답이 실은 pr_number를 옮기고, 번�
   await expect(zero.publications.lookup(jobId)).rejects.toThrow("invalid_reply");
 });
 
-test("정적(D-223·D-233): 심벌마다 src/의 허용 위치와 쓰임 수가 정확하다. 낸 출력을 적는 곳(recordFrontDoorOutput)은 송신기 한 자리, 송신기를 만드는 곳은 답 글 내부 연산과 게시 도구의 처리기 둘, 게시 도구의 처리기를 만드는 곳은 그 잇기 조각(runtime/publication-tool-wiring.ts) 하나, 답 글 내부 연산을 부르는 생산자는 시험 고정 답 도구와 request_reply 처리기 후보 둘이고, 조립은 시험 허용 조건 안에서 시험 도구의 팩터리 둘을 부르며, 처리기 후보는 그 잇기 조각(runtime/reply-tool-wiring.ts) 하나만 만들고 다시 내기 루프는 처리기 후보만 부른다", async () => {
+test("정적(D-223·D-233): 심벌마다 src/의 허용 위치와 쓰임 수가 정확하다. 낸 출력을 적는 곳(recordFrontDoorOutput)은 송신기 한 자리, 송신기를 만드는 곳은 답 글 내부 연산과 게시 도구의 처리기 둘, 게시 도구의 처리기를 만드는 곳은 그 잇기 조각(runtime/publication-tool-wiring.ts) 하나, 답 글 내부 연산을 부르는 생산자는 시험 고정 답 도구, request_reply 처리기 후보, 고정 안내 셋이고, 조립은 시험 허용 조건 안에서 시험 도구의 팩터리 둘을, 세션 정책이 있을 때만 고정 안내의 팩터리를 부르며, 처리기 후보는 그 잇기 조각(runtime/reply-tool-wiring.ts) 하나만 만들고 다시 내기 루프는 처리기 후보만 부른다", async () => {
   // 수는 실행 코드에서 이름이 나온 수다(정의·import·호출·장부 입력 검사의 이름표). 장부의 두 쓰기 메서드는 따로 센다.
   expect(await usesInSrc("recordFrontDoorOutput")).toEqual({ "src/ledger/ledger.ts": 2, "src/supervisor/frontdoor/outputs.ts": 1 });
   expect(await usesInSrc("recordFrontDoorSentJob")).toEqual({ "src/ledger/ledger.ts": 2 });
   expect(await usesInSrc("createFrontDoorOutputs")).toEqual({ "src/supervisor/frontdoor/outputs.ts": 1, "src/supervisor/frontdoor/publication-tool.ts": 2, "src/supervisor/frontdoor/reply-candidates.ts": 2 });
-  // 게시 후보를 만드는 곳은 게시 도구 하나이고, 그 처리기를 만드는 곳은 잇기 조각 하나다(import·호출). 조립은 그 조각을 작성과 자체 리뷰가 모두 켜졌을 때만 부른다(boot.test.ts의 정적 시험). 판정을 부르는 곳은 처리기 하나다: 판정을 지나지 않고 게시 후보를 내는 길이 없어야 한다.
+  // 게시 후보를 만드는 곳은 게시 도구 하나이고, 그 처리기를 만드는 곳은 잇기 조각 하나다(import·호출). 판정을 부르는 곳은 처리기 하나다: 판정을 지나지 않고 변경의 후보를 내는 길이 없어야 한다. 리뷰의 내용을 짓는 곳은 게시할 근거와 바이트를 내주는 두 자리이고 둘 다 같은 조각에 있다.
   expect(await usesInSrc("createPublicationTool")).toEqual({ "src/supervisor/frontdoor/publication-tool.ts": 1, "src/supervisor/runtime/publication-tool-wiring.ts": 2 });
   expect(await usesInSrc("judgePublication")).toEqual({ "src/supervisor/frontdoor/publication-judge.ts": 1, "src/supervisor/frontdoor/publication-tool.ts": 2 });
+  expect(await usesInSrc("pullReviewContent")).toEqual({ "src/supervisor/frontdoor/pull-review-content.ts": 1, "src/supervisor/runtime/pull-assign.ts": 3 });
   expect(await importersInSrc("src/supervisor/frontdoor/publication-tool.ts")).toEqual(["src/supervisor/runtime/publication-tool-wiring.ts"]);
   expect(await importersInSrc("src/supervisor/runtime/publication-tool-wiring.ts")).toEqual(["src/supervisor/runtime/boot.ts"]);
-  // 내부 연산을 부르는 생산자는 시험 고정 답 도구와 request_reply 처리기 후보 둘이다(정의·import·호출).
+  // 내부 연산을 부르는 생산자는 시험 고정 답 도구, request_reply 처리기 후보, 고정 안내 셋이다(정의·import·호출).
   expect(await usesInSrc("createReplyCandidates")).toEqual({
+    "src/supervisor/frontdoor/blocked-notice.ts": 2,
     "src/supervisor/frontdoor/reply-candidates.ts": 1,
     "src/supervisor/frontdoor/reply-tool.ts": 2,
     "src/supervisor/frontdoor/test-reply.ts": 2,
@@ -419,22 +421,26 @@ test("정적(D-223·D-233): 심벌마다 src/의 허용 위치와 쓰임 수가 
   // 더하는 PR은 이 단언과 README·AGENTS.md의 생산자 문장을 함께 고친다.
   expect(await usesInSrc("createRequestReply")).toEqual({ "src/supervisor/frontdoor/reply-tool.ts": 1, "src/supervisor/runtime/reply-tool-wiring.ts": 2 });
   expect(await usesInSrc("runOutputRetry")).toEqual({ "src/supervisor/frontdoor/output-retry.ts": 1, "src/supervisor/frontdoor/reply-tool.ts": 2 });
-  // 게시 도구는 호출을 받아도 되는지 보는 admit만 가져온다.
-  expect(await importersInSrc("src/supervisor/frontdoor/reply-tool.ts")).toEqual(["src/supervisor/frontdoor/publication-tool.ts", "src/supervisor/runtime/reply-tool-wiring.ts"]);
+  // 게시 도구와 지난 일 찾기는 호출을 받아도 되는지 보는 admit만, 고정 안내는 비밀 안내의 글(REPLY_WITHHELD_NOTICE)만 가져온다.
+  expect(await importersInSrc("src/supervisor/frontdoor/reply-tool.ts")).toEqual(["src/supervisor/frontdoor/blocked-notice.ts", "src/supervisor/frontdoor/publication-tool.ts", "src/supervisor/memory/search-memory.ts", "src/supervisor/runtime/reply-tool-wiring.ts"]);
   expect(await importersInSrc("src/supervisor/runtime/reply-tool-wiring.ts")).toEqual(["src/supervisor/runtime/boot.ts"]);
   expect(await importersInSrc("src/supervisor/frontdoor/output-retry.ts")).toEqual(["src/supervisor/frontdoor/reply-tool.ts"]);
   // 그 도구의 팩터리 둘(처리 루프, 표식 배정)은 조립만 부른다(정의, import·호출).
   expect(await usesInSrc("createTestReply")).toEqual({ "src/supervisor/frontdoor/test-reply.ts": 1, "src/supervisor/runtime/boot.ts": 2 });
   expect(await usesInSrc("testReplyMarks")).toEqual({ "src/supervisor/frontdoor/test-reply.ts": 1, "src/supervisor/runtime/boot.ts": 2 });
+  // 고정 안내를 만드는 곳은 조립 하나다.
+  expect(await usesInSrc("createBlockedNotice")).toEqual({ "src/supervisor/frontdoor/blocked-notice.ts": 1, "src/supervisor/runtime/boot.ts": 2 });
+  expect(await importersInSrc("src/supervisor/frontdoor/blocked-notice.ts")).toEqual(["src/supervisor/runtime/boot.ts"]);
   expect(await usesInSrc("storeReply")).toEqual({ "src/supervisor/frontdoor/reply-candidates.ts": 2, "src/supervisor/scheduler/result-store.ts": 1 });
   // 수는 이름이 나온 수라, 허용 위치에서 메서드를 꺼내 두 번 불러도 같은 수다. 그래서 운영 코드 어디서도 꺼내지 않는다.
-  for (const symbol of ["recordFrontDoorOutput", "recordFrontDoorSentJob", "createFrontDoorOutputs", "createReplyCandidates", "createTestReply", "testReplyMarks", "storeReply", "createRequestReply", "runOutputRetry", "createPublicationTool", "judgePublication"]) {
+  for (const symbol of ["recordFrontDoorOutput", "recordFrontDoorSentJob", "createFrontDoorOutputs", "createReplyCandidates", "createTestReply", "testReplyMarks", "createBlockedNotice", "storeReply", "createRequestReply", "runOutputRetry", "createPublicationTool", "judgePublication"]) {
     expect({ symbol, found: await extractionsInSrc(symbol) }).toEqual({ symbol, found: {} });
   }
   // 두 모듈을 실행 시 들이는 파일(정적·동적 import, export … from, require). 쓰임 수는 이름을 세므로 모듈째 들여 이름을 이어 붙여 꺼내는
-  // 길을 못 잡는다: 들이는 파일 자체를 정확히 고정한다. candidates.ts는 낸 본문 대조용 replyRequestDigest 하나를, store-sweeps.ts는 만료 관측을 적는 ledgerReplyClosures 하나를 들인다.
+  // 길을 못 잡는다: 들이는 파일 자체를 정확히 고정한다. candidates.ts는 낸 본문 대조용 issuedPurpose 하나를, store-sweeps.ts는 만료 관측을 적는 ledgerReplyClosures 하나를 들인다.
   expect(await importersInSrc("src/supervisor/frontdoor/test-reply.ts")).toEqual(["src/supervisor/runtime/boot.ts"]);
   expect(await importersInSrc("src/supervisor/frontdoor/reply-candidates.ts")).toEqual([
+    "src/supervisor/frontdoor/blocked-notice.ts",
     "src/supervisor/frontdoor/candidates.ts",
     "src/supervisor/frontdoor/reply-tool.ts",
     "src/supervisor/frontdoor/test-reply.ts",
@@ -457,17 +463,21 @@ test("정적(D-223·D-233): 심벌마다 src/의 허용 위치와 쓰임 수가 
   expect(count(`(?<![\\w$])const ${gate} = settings\\.testReply === true && liveFront !== null;`)).toBe(1);
   expect(count("testReplyMarks\\(")).toBe(1);
   expect(count("createTestReply\\(")).toBe(1);
+  // 고정 안내는 세션 정책이 있으면 만든다. 계정을 고를 때만 만들면, 등록한 안내가 끈 감독에서 현관에 닿지 못한다. 끈 감독이 새 안내를 내지 않는 것은
+  // boot-test-reply-loopback.test.ts가 본다.
+  expect(boot).toMatch(/(?<![\w$.])if \(sessionPolicy !== null\) \{ blockedNotice = createBlockedNotice\(\{/);
+  expect(count("createBlockedNotice\\(")).toBe(1);
 });
 
 test("배선(runtime/boot.md 정한 것 12): 출력 생산자에 넘기는 gate는 링크의 authority를 만든 조립의 접수 문(intake)과 같은 객체다", async () => {
   // 같은 이름이고 그 이름의 선언이 하나면 같은 객체다. 다른 문(예: 후보 조회의 candidateIntake)을 넘기면 장부 허가와 조립 래치가 갈린다.
   const boot = executableCode(await readText("src/supervisor/runtime/boot.ts")).replace(/\s+/g, " ");
   const authorities = [...boot.matchAll(/frontDoorAuthority\(ledger, ([A-Za-z_$][\w$]*)\)/g)].map((m) => m[1]);
-  const gates = [...boot.matchAll(/createTestReply\(\{[^}]*?[{,] ?gate: ([A-Za-z_$][\w$]*) ?[,}]/g)].map((m) => m[1]);
+  const gates = [...boot.matchAll(/(createTestReply|createBlockedNotice)\(\{[^}]*?[{,] ?gate: ([A-Za-z_$][\w$]*) ?[,}]/g)].map((m) => [m[1], m[2]]);
   expect(authorities).toEqual(["intake"]);
-  expect(gates).toEqual(authorities);
-  // 후보 조회에 묶음 보관소가 빠지면 현관이 게시 후보의 바이트를 받지 못한다.
-  expect(boot).toMatch(/ledgerCandidates\(\{ ledger, backend: backend\.backend, \.\.\.\(?artifacts === undefined \? \{\} : \{ artifacts \}\)?, gate: candidateIntake,/);
+  expect(gates).toEqual([["createTestReply", authorities[0]], ["createBlockedNotice", authorities[0]]]);
+  // 후보 조회에 묶음 보관소나 리뷰의 내용이 빠지면 현관이 게시 후보의 바이트를 받지 못한다.
+  expect(boot).toMatch(/ledgerCandidates\(\{ ledger, backend: backend\.backend, \.\.\.\(?artifacts === undefined \? \{\} : \{ artifacts \}\)?, \.\.\.\(?pullReview === null \? \{\} : \{ reviews: pullReviewBytes\([^}]*\) \}\)?, gate: candidateIntake,/);
   expect(boot.match(/(?<![\w$])(?:const|let|var) intake(?![\w$])/g)?.length).toBe(1);
 });
 

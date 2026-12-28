@@ -2,7 +2,7 @@
 // 계약 파일로 정한다(supervisor.md §4). 이 처리기를 만드는 곳은 잇기 조각(runtime/reply-tool-wiring.ts) 하나이고, 조립은 세션 정책과 실제
 // 현관이 함께 있을 때만 그 조각을 부른다(test/supervisor/frontdoor/outputs.test.ts의 정적 시험).
 //
-// 모델이 보내는 인자는 답 글 텍스트 하나({ text })다. URL·경로·목적지·채널·계정·입력 ID를 받지 않는다: 보낼 곳은 현관이 그 입력에서 고르고,
+// 모델이 보내는 인자는 답 글 텍스트(text)와, 없어도 되는 목적(purpose: start나 answer)뿐이다. URL·경로·목적지·채널·계정·입력 ID를 받지 않는다: 보낼 곳은 현관이 그 입력에서 고르고,
 // 어느 입력의 답인지는 인자 밖의 문맥이 정한다. 모르는 칸은 거절한다.
 // 문맥(세션 ID·세대, 그 세션에 건넨 현관 입력의 job_id, 호출 ID)은 세션 포트로만 받는다. 세션 계약(O09) 전의 포트는 CLOSED_REPLY_SESSION이고
 // 늘 모름이라, 그 포트로 만든 처리기는 장부를 한 번도 부르지 않고 unknown으로 답한다.
@@ -11,8 +11,10 @@
 // - 포트가 모르거나 던지거나 꼴 밖의 값을 내면 unknown이다. 빈 성공으로 바꾸지 않는다.
 // - 정지 중과 정지를 모를 때는 문맥만으로 거절해 장부를 부르지 않는다(§4 공통 "정지 중에는 모든 새 호출을 거절").
 // - 다시 내기 루프(follow)의 처음 걸음(fresh)은 장부에 새 등록을 낼 수 있는 걸음이라 call과 같은 admit을 그 시점에 다시 거친다. 첫 호출이
-//   장부 모름으로 끝난 뒤 세션이 바뀌었거나 정지됐으면 새로 등록하지 않고 멈춘다(halt). 등록이 있는 걸음(같은 job_id로 묻기, 같은 본문
-//   다시 내기)은 다시 거치지 않는다: 내부 연산이 등록의 세대·입력을 싣기 직전에 다시 본다.
+//   장부 모름으로 끝난 뒤 세션이 바뀌었거나 정지됐으면 새로 등록하지 않고 멈춘다(halt).
+// - 루프가 등록을 한 번 봤으면 그 뒤의 모든 걸음은 admit을 거치지 않고 그 등록만 이어 묻는다(resume). 보관 파일이나 장부를 잠깐 읽지 못한
+//   걸음 뒤에도 같다. 세션이 끝나도 등록한 글은 나가야 하고, 내면 안 되는 글(취소·잊음·만료·정지·세대 바뀜)은 내부 연산이 싣기 직전에 막는다.
+//   같은 세션의 잊음은 쉬고 난 걸음마다 먼저 따로 읽고, 읽지 못하면 내지 않고 기다린다.
 // - 같은 호출 ID의 같은 결과는 내부 연산의 호출 키(생산자 tool, 키 = 호출 ID)가 지킨다: 장부 등록이 있으면 새 job_id를 만들지 않고 같은
 //   작업을 묻는다. 같은 호출 ID에 다른 텍스트는 retry_conflict다.
 // 송신기를 잇는 값(gate·current·now·random)은 내부 연산의 의존(ReplyDeps)으로 받는다. gate는 링크의 authority와 같은 조립의 접수 문이어야
@@ -27,7 +29,7 @@ import type { ScanResult } from "../../secret-scan/scan.ts";
 import { PATTERNS } from "../scheduler/tools.ts";
 import { gateRetryNow, type RetryEnd, type RetryInput, type RetryPorts, runOutputRetry } from "./output-retry.ts";
 import { maskForPublic } from "./public-check.ts";
-import { createReplyCandidates, replyContent, type ReplyDeps, type ReplyOutcome, type ReplyRequest } from "./reply-candidates.ts";
+import { createReplyCandidates, isReplyPurpose, replyContent, type ReplyDeps, type ReplyLedger, type ReplyOutcome, type ReplyRequest } from "./reply-candidates.ts";
 
 export const REQUEST_REPLY = "request_reply";
 
@@ -74,6 +76,8 @@ export interface ReplyToolPorts {
   readonly replies: ReplyDeps;
   // 답 글의 비밀 검사(src/secret-scan/scan.ts의 scanText). 없으면 봇이 막을 꼴만 본다.
   readonly screen?: (text: string) => ScanResult;
+  // 목적이 start인 글을 그대로 내는가. 참이 아니면 목적의 칸을 보지 않고 모두 답으로 낸다: 거절하면 이 칸을 먼저 켠 본체의 알림이 사람에게 가지 않는다.
+  readonly starts?: boolean;
 }
 
 export const REPLY_TOOL_REFUSALS = [
@@ -122,7 +126,7 @@ export interface ReplyToolResult {
 export interface RequestReply {
   call(call: unknown, args: unknown): Promise<ReplyToolResult>;
   // 끝나지 않은 결과를 retryStep 규칙대로 따라간다. 걸음마다 같은 호출 키로 내부 연산을 다시 부른다(등록이 있으면 같은 작업을 묻고, 현관이
-  // 모를 때만 같은 본문을 다시 싣는다). 쉼과 기록은 부른 쪽이 정한다.
+  // 모를 때만 같은 본문을 다시 싣는다). 쉼과 기록은 부른 쪽이 정한다. 쉼에 주는 fresh는 다음 걸음이 세션을 보는가이고, 등록을 본 뒤에는 늘 거짓이다.
   follow(result: ReplyToolResult, pace: Pick<RetryPorts, "pause" | "observe">): Promise<RetryEnd | null>;
 }
 
@@ -258,11 +262,13 @@ export function createRequestReply(ports: ReplyToolPorts): RequestReply {
     const ctx = admitted.ctx;
 
     if (!isPlainObject(args)) return done(refuse("malformed_argument"));
-    for (const key of Object.keys(args)) if (key !== "text") return done(refuse("unknown_field", key));
+    for (const key of Object.keys(args)) if (key !== "text" && key !== "purpose") return done(refuse("unknown_field", key));
     if (typeof args.text !== "string") return done(refuse("malformed_argument", "text"));
+    const purpose = ports.starts === true && args.purpose !== undefined ? args.purpose : "answer";
+    if (!isReplyPurpose(purpose)) return done(refuse("malformed_argument", "purpose"));
 
     const safe = screenText(ports.screen, args.text);
-    const request: ReplyRequest = { inputJobId: ctx.inputJobId, callKey: { producer: "tool", key: ctx.callId }, text: safe.text };
+    const request: ReplyRequest = { inputJobId: ctx.inputJobId, callKey: { producer: "tool", key: ctx.callId }, text: safe.text, purpose };
     let outcome: ReplyOutcome;
     try {
       outcome = await replies.answer(request);
@@ -276,26 +282,48 @@ export function createRequestReply(ports: ReplyToolPorts): RequestReply {
   async function follow(result: ReplyToolResult, pace: Pick<RetryPorts, "pause" | "observe">): Promise<RetryEnd | null> {
     const { handle, outcome, request } = result;
     if (outcome === null || request === null) return null;
+    // 이 글의 등록을 봤는가. 걸음의 결과 하나로는 가르지 못한다: 등록하지 못한 것도, 등록을 찾은 뒤 보관 파일을 읽지 못한 것도 unknown이고,
+    // 등록한 글을 다시 싣다가 장부가 거절한 것도 not_recorded다.
+    let registered = false;
+    const seen = (outcome: ReplyOutcome): RetryInput => {
+      if (outcome.kind === "not_sent" || outcome.kind === "answered" || outcome.kind === "unanswered") registered = true;
+      return toRetry(outcome);
+    };
     const again = async (): Promise<RetryInput> => {
       try {
-        return toRetry(await replies.answer(request));
+        return seen(await (registered ? replies.resume(request.callKey) : replies.answer(request)));
       } catch {
         return { kind: "unknown", stage: "ledger" };
       }
     };
+    // 세션이 잊음 때문에 끝났으면 그 세션에서 쓴 글도 거둔다. 함정: 내부 연산은 잊음을 읽지 못하면 잊은 말이 없는 것으로 이어 가므로, 세션을 보지
+    // 않는 걸음은 여기서 먼저 가르고 읽지 못하면 기다린다.
+    const stillUnforgotten = (): RetryInput | null => {
+      let beside: ReturnType<ReplyLedger["peekForgottenBesideStrict"]>;
+      try {
+        beside = ports.replies.ledger.peekForgottenBesideStrict({ requestId: request.inputJobId });
+      } catch {
+        return { kind: "unknown", stage: "ledger" };
+      }
+      if (!beside.known) return { kind: "unknown", stage: "ledger" };
+      return beside.value ? { kind: "halt", reason: "input_closed" } : null;
+    };
+    // 쉬고 난 걸음. 조회와 다시 싣기도 등록한 글을 내는 걸음이라 같은 확인을 지난다.
+    const next = async (): Promise<RetryInput> => (registered ? (stillUnforgotten() ?? again()) : again());
     // 거절은 끝(halt), 모름은 기다린 뒤 다시 본다. 다시 읽은 문맥이 이 요청의 입력·호출 ID가 아니면 감독 쪽 결함이라 끝낸다.
     const fresh = async (): Promise<RetryInput> => {
+      if (registered) return next();
       const admitted = admit(ports, handle);
       if ("refused" in admitted) return admitted.refused.outcome === "refused" ? { kind: "halt", reason: admitted.refused.reason } : { kind: "unknown", stage: "session" };
       if (admitted.ctx.inputJobId !== request.inputJobId || admitted.ctx.callId !== request.callKey.key) return { kind: "halt", reason: "context_invalid" };
       return again();
     };
-    return runOutputRetry(toRetry(outcome), {
-      lookup: again,
-      resend: again,
+    return runOutputRetry(seen(outcome), {
+      lookup: next,
+      resend: next,
       fresh,
       now: gateRetryNow(ports.replies.gate, ports.replies.ledger),
-      pause: pace.pause,
+      pause: (step, round, startsOver) => pace.pause(step, round, startsOver && !registered),
       ...(pace.observe === undefined ? {} : { observe: pace.observe }),
     });
   }

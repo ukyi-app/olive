@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { AuthMethod } from "../../../src/supervisor/roles/policy.ts";
-import { type AccountOrder, type AccountStatus, type Block, blockAfter, candidatesFor, chooseCandidate, type Grant, type ManualPick, recheckAt, type Seat } from "../../../src/supervisor/accounts/choose.ts";
+import { type AccountOrder, type AccountStatus, type Block, blockAfter, candidatesFor, chooseCandidate, type Grant, knownRecheck, type ManualPick, recheckAt, type Seat } from "../../../src/supervisor/accounts/choose.ts";
 import { type FailureSignal, judgeFailure } from "../../../src/supervisor/accounts/judge.ts";
 
 const MINUTE = 60_000;
@@ -54,6 +54,16 @@ describe("다시 확인하는 때", () => {
     expect(at("held", null, grantOn(5, "time"))).toBe(NOW + DAY);
   });
 
+  test("받은 풀리는 시각에서 나온 때만 진짜다. 짐작, 한도가 아닌 상태, 무효한 때는 없다", () => {
+    const seen = (state: "limited" | "spend_limited", opensAt: number | null) => knownRecheck({ state, recheckAt: at(state, opensAt) }, NOW);
+    expect(seen("limited", NOW + 5 * HOUR)).toBe(NOW + 5 * HOUR + MINUTE);
+    expect(seen("spend_limited", NOW + 5 * HOUR)).toBe(NOW + 5 * HOUR);
+    // 받았지만 쓸 수 없는 시각도 짐작이 된다.
+    for (const opensAt of [null, NOW - DAY, NOW + 33 * DAY]) for (const state of ["limited", "spend_limited"] as const) expect([state, opensAt, seen(state, opensAt)]).toEqual([state, opensAt, null]);
+    const none: Block[] = [LOCKED, waiting(), { state: "exhausted", recheckAt: NOW + DAY }, { state: "held", recheckAt: NOW + HOUR }, limited(Number.NaN)];
+    for (const block of none) expect(knownRecheck(block, NOW), block.state).toBeNull();
+  });
+
   test("무효한 지급 예정일은 모르는 것이고, 실패한 때가 무효면 확인 때도 없다", () => {
     for (const precision of ["date", "time"] as const) {
       for (const bad of [...BAD_TIMES, ...(precision === "date" ? [Number.MAX_SAFE_INTEGER - 1] : [])]) {
@@ -86,10 +96,9 @@ describe("순서", () => {
     expect(names(candidatesFor("diagnosis", ORDER))).toEqual(subscriptions);
     expect(names(candidatesFor("diagnosis", { ...ORDER, creditsEnabled: "false" as unknown as boolean }))).toEqual(subscriptions);
     expect(names(candidatesFor("diagnosis", WITH_CREDITS))).toEqual(["second/api_key", "third/api_key", ...subscriptions]);
-    // 작성과 격리 읽기의 프로그램은 구독 자격만 받는다. 리뷰와 기억은 이 순서 밖이다.
-    expect(names(candidatesFor("code_author", WITH_CREDITS))).toEqual(subscriptions);
-    expect(names(candidatesFor("isolated_reader", WITH_CREDITS))).toEqual(subscriptions);
-    for (const seat of ["pr_review", "memory_curator", "constructor"] as Seat[]) expect(candidatesFor(seat, WITH_CREDITS)).toEqual([]);
+    // 작성, 격리 읽기, 리뷰의 프로그램은 구독 자격만 받는다. 기억은 이 순서 밖이다.
+    for (const seat of ["code_author", "isolated_reader", "pr_review"] as const) expect(names(candidatesFor(seat, WITH_CREDITS)), seat).toEqual(subscriptions);
+    for (const seat of ["memory_curator", "constructor"] as Seat[]) expect(candidatesFor(seat, WITH_CREDITS)).toEqual([]);
   });
 
   test("막힌 후보를 건너 다음 하나를 고르고, 확인할 때가 되면 앞 후보로 돌아간다", () => {

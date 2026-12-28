@@ -70,7 +70,7 @@ interface Over {
   gate?: ReturnType<AccountPorts["gate"]> | AccountPorts["gate"];
   restored?: boolean;
   alive?: boolean;
-  switching?: boolean;
+  switches?: AccountPorts["switches"];
   ledger?: Partial<AccountPorts["ledger"]>;
 }
 function desk(ledger: Ledger, base: Over = {}) {
@@ -95,7 +95,7 @@ function desk(ledger: Ledger, base: Over = {}) {
     const ports = {
       ledger: { setAccountPick: write("setAccountPick"), clearAccountPick: write("clearAccountPick"), releaseAccountLock: write("releaseAccountLock"), releaseAccountWait: write("releaseAccountWait"), peekAccounts: () => ledger.peekAccounts(), ...o.ledger },
       registry: o.registry ?? registryOf(),
-      switching: o.switching ?? false,
+      switches: o.switches ?? (() => false),
       floor: o.floor ?? (() => o.at ?? NOW),
       gate: typeof o.gate === "function" ? o.gate : () => o.gate ?? "open",
       note: (note: AccountNote) => notes.push(note),
@@ -179,11 +179,17 @@ describe("말의 꼴", () => {
       ['"state":"locked"', '"state":"waiting"'],
       ['"idle":"account_waiting"', '"idle":null'],
       [`"until":${NOW + DAY}`, '"until":null'],
-      ["olive-accounts/v1", "olive-accounts/v2"],
+      ["olive-accounts/v2", "olive-accounts/v1"],
+      ["olive-accounts/v2", "olive-accounts/v3"],
+      [`"source":"file"`, `"source":"file","switching":false`],
+      [`,"switching":false}`, "}"],
     ] as const) {
       expect(line, from).toContain(from);
       expect(parseReply(line.replace(from, to)), to).toBeNull();
     }
+    // 맨 위에 switching이 있고 역할 줄에는 없는 v1의 온전한 답.
+    const v1 = line.replaceAll(`,"switching":false`, "").replace(`"source":"file"`, `"source":"file","switching":false`).replace("olive-accounts/v2", "olive-accounts/v1");
+    expect(parseReply(v1)).toBeNull();
     const action = { outcome: "picked", account: "first", method: "subscription", seat: "orchestrator", until: NOW, effect: "used", switching: false } as const;
     expect(parseReply(encodeReply({ kind: "account_action", action }).slice(0, -1))).toEqual({ kind: "account_action", action });
     for (const bad of [{ until: null }, { effect: null }, { outcome: "unlocked" }, { outcome: "opened" }]) expect(parseReply(encodeReply({ kind: "account_action", action: { ...action, ...bad } as never }).slice(0, -1)), JSON.stringify(bad)).toBeNull();
@@ -232,7 +238,7 @@ describe("목록과 상태", () => {
     must(ledger.setAccountPick({ seat: "diagnosis", ...SECOND, pickedAt: NOW - 1, until: NOW + HOUR, now: NOW }));
     const d = desk(ledger);
     const { accounts, seats, ...head } = d.list();
-    expect(head).toEqual({ at: NOW, source: "file", switching: false, creditsEnabled: true, omitted: 0 });
+    expect(head).toEqual({ at: NOW, source: "file", creditsEnabled: true, omitted: 0 });
     const clean = { state: "none", cause: null, seenAt: null, recheckAt: null, lastSuccessAt: null, waits: [] };
     expect(accounts).toEqual([
       { ...FIRST, registered: true, enabled: true, ...clean, waits: [{ seat: "orchestrator", cause: "access_policy", since: NOW - HOUR }] },
@@ -243,11 +249,12 @@ describe("목록과 상태", () => {
       { account: "spare", method: "api_key", registered: true, enabled: true, ...clean },
     ] as AccountRow[]);
     expect(seats).toEqual([
-      { seat: "orchestrator", next: null, idle: "account_waiting", manual: "none", pick: null },
-      { seat: "diagnosis", next: FIRST, idle: null, manual: "blocked", pick: { ...SECOND, pickedAt: NOW - 1, until: NOW + HOUR } },
+      { seat: "orchestrator", next: null, idle: "account_waiting", manual: "none", pick: null, switching: false },
+      { seat: "diagnosis", next: FIRST, idle: null, manual: "blocked", pick: { ...SECOND, pickedAt: NOW - 1, until: NOW + HOUR }, switching: false },
       // 차례가 없는 역할.
-      { seat: "isolated_reader", next: null, idle: "no_candidate", manual: "none", pick: null },
-      { seat: "code_author", next: null, idle: "no_candidate", manual: "none", pick: null },
+      { seat: "isolated_reader", next: null, idle: "no_candidate", manual: "none", pick: null, switching: false },
+      { seat: "code_author", next: null, idle: "no_candidate", manual: "none", pick: null, switching: false },
+      { seat: "pr_review", next: null, idle: "no_candidate", manual: "none", pick: null, switching: false },
     ]);
     const one = d.list({}, ["account-status", "second"]);
     expect(one.accounts).toEqual(accounts.filter((row) => row.account === "second"));
@@ -265,7 +272,7 @@ describe("목록과 상태", () => {
     const locked = row(0, { state: "locked", cause: "subscription_auth_failed", seenAt: NOW });
     const waiting = row(1, { waits: [{ seat: "orchestrator", cause: "access_policy", since: NOW }] });
     const quiet = Array.from({ length: 30 }, (_, i) => row(i % 10));
-    const full: Accounts = { at: NOW, source: "file", switching: false, creditsEnabled: false, accounts: [locked, waiting, ...quiet, ...outside], seats: [], omitted: 0 };
+    const full: Accounts = { at: NOW, source: "file", creditsEnabled: false, accounts: [locked, waiting, ...quiet, ...outside], seats: [], omitted: 0 };
     const fitted = fitAccounts(full);
     expect(fitted.accounts).toEqual(expect.arrayContaining([locked, waiting, ...outside]));
     expect(fitted.omitted).toBe(full.accounts.length - fitted.accounts.length);
@@ -284,8 +291,38 @@ describe("목록과 상태", () => {
     expect(kept.accounts.filter((r) => r.registered)).toEqual([]);
     expect(fitAccounts({ ...full, accounts: [former, ...busy, ...outsideLocked] }).accounts[0]).toEqual(former);
     // 계정 셋이 두 방식을 쓰고 모든 역할이 고른 답은 빼지 않고도 들어간다.
-    const seats = ACCOUNT_SEAT_NAMES.map((seat) => ({ seat, next: { account: name(0), method: "subscription" as const }, idle: null, manual: "blocked" as const, pick: { account: name(1), method: "subscription" as const, pickedAt: NOW, until: NOW + 1 } }));
+    const seats = ACCOUNT_SEAT_NAMES.map((seat) => ({ seat, next: { account: name(0), method: "subscription" as const }, idle: null, manual: "blocked" as const, pick: { account: name(1), method: "subscription" as const, pickedAt: NOW, until: NOW + 1 }, switching: false }));
     expect(fitAccounts({ ...full, seats, accounts: [locked, waiting, ...quiet.slice(0, 4)] }).omitted).toBe(0);
+    // 역할 줄은 빼지 않으므로, 모든 역할이 가장 긴 줄이어도 역할 줄이 다 남고 계정 줄도 들어갈 자리가 있어야 한다.
+    const longest = "n".repeat(32);
+    expect(longest).toMatch(ACCOUNT_ALIAS);
+    const widest = seats.map((seat) => ({ ...seat, next: { ...seat.next, account: longest }, pick: { ...seat.pick, account: longest } }));
+    const crowded = fitAccounts({ ...full, seats: widest });
+    expect(crowded.seats).toEqual(widest);
+    expect(crowded.accounts).toEqual(expect.arrayContaining([locked, waiting]));
+    expect(new TextEncoder().encode(encodeReply({ kind: "accounts", accounts: crowded })).length).toBeLessThanOrEqual(ADMIN_LIMITS.replyMaxBytes);
+  });
+
+  test("역할 줄의 switching은 그 역할의 쓰기가 답하는 값과 같다. 역할이 없는 쓰기는 모두 참일 때만 참이다", () => {
+    const ledger = fresh();
+    // 계정을 고를 수 없는 역할도 장부에 선택이 남아 있으면 줄이 나온다.
+    must(ledger.setAccountPick({ seat: "memory_curator", ...FIRST, pickedAt: NOW, until: NOW + DAY, now: NOW }));
+    const d = desk(ledger);
+    const off = { orchestrator: false, diagnosis: false, isolated_reader: false, code_author: false, pr_review: false, memory_curator: false };
+    const on = { orchestrator: true, diagnosis: true, isolated_reader: true, code_author: true, pr_review: true, memory_curator: true };
+    for (const [expected, unlock] of [
+      [{ ...off, orchestrator: true }, false],
+      [{ ...off, diagnosis: true }, false],
+      [{ ...on, pr_review: false }, false],
+      [{ ...on, memory_curator: false }, true],
+      [on, true],
+      [off, false],
+    ] as const) {
+      const over: Over = { switches: (seat) => expected[seat] };
+      for (const argv of [["accounts"], ["account-status", "first"]]) expect(Object.fromEntries(d.list(over, argv).seats.map((row) => [row.seat, row.switching])), argv[0]).toEqual(expected);
+      for (const seat of ACCOUNT_SEAT_NAMES) expect(d.send(["account-resume", "first", seat], over), seat).toMatchObject({ action: { seat, switching: expected[seat] } });
+      expect(d.send(["account-unlock", "first", "subscription"], over)).toMatchObject({ action: { seat: null, switching: unlock } });
+    }
   });
 });
 
@@ -321,7 +358,8 @@ describe("고르기", () => {
     for (const [argv, reason, over] of [
       [use(SECOND_API, "orchestrator"), "method_not_allowed"],
       [use(SECOND_API, "isolated_reader"), "method_not_allowed"],
-      [use(FIRST, "pr_review"), "method_not_allowed"],
+      [use(SECOND_API, "pr_review"), "method_not_allowed"],
+      [use(FIRST, "memory_curator"), "method_not_allowed"],
       [use({ account: "nobody", method: "subscription" }, "orchestrator"), "account_not_registered"],
       [use({ account: "gone", method: "subscription" }, "orchestrator"), "account_not_registered"],
       [use({ account: "first", method: "api_key" }, "diagnosis"), "account_not_registered"],
@@ -329,6 +367,7 @@ describe("고르기", () => {
       [use(SECOND_API, "diagnosis"), "credits_disabled", { registry: credits }],
       [use({ account: "spare", method: "subscription" }, "orchestrator"), "not_in_order"],
       [use(FIRST, "code_author"), "not_in_order"],
+      [use(FIRST, "pr_review"), "not_in_order"],
       [use(SECOND, "orchestrator"), "method_locked"],
       [use(SECOND, "diagnosis"), "method_locked"],
       [use(FIRST, "orchestrator"), "account_waiting"],
@@ -368,7 +407,7 @@ describe("고르기", () => {
     desk(first).send(use(SECOND, "orchestrator", "60"));
     first.close();
     const d = desk(ready(open(path, { clock: () => NOW + 40 * MINUTE })), { at: NOW + 40 * MINUTE });
-    expect(d.seat("orchestrator")).toEqual({ seat: "orchestrator", next: SECOND, idle: null, manual: "used", pick: { ...SECOND, pickedAt: NOW, until: NOW + HOUR } });
+    expect(d.seat("orchestrator")).toEqual({ seat: "orchestrator", next: SECOND, idle: null, manual: "used", pick: { ...SECOND, pickedAt: NOW, until: NOW + HOUR }, switching: false });
     expect(d.seat("orchestrator", { at: NOW + HOUR - 1 })?.manual).toBe("used");
     expect(d.seat("orchestrator", { at: NOW + HOUR })).toMatchObject({ next: FIRST, manual: "expired" });
   });

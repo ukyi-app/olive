@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { CHANGED_FILES_MAX } from "../../src/author/bundle.ts";
 import { VALUE_MAX_BYTES } from "../../src/contract/session-io/index.ts";
-import { FINDINGS_MAX, INSTRUCTIONS, MATERIAL_MAX_BYTES, REQUEST_MAX_CHARS, RESULT_MAX_BYTES, SEVERITIES, TEXT_MAX_CHARS, VERDICTS } from "../../src/reviewer/instructions.ts";
+import { FINDINGS_MAX, INSTRUCTIONS, MATERIAL_MAX_BYTES, REQUEST_MAX_CHARS, RESULT_MAX_BYTES, SELF_INSTRUCTIONS, SELF_RESULT_FORMAT, SEVERITIES, TEXT_MAX_CHARS, TRIED_MAX_CHARS, VERDICTS } from "../../src/reviewer/instructions.ts";
 import { makeMaterial, type MaterialInput } from "../../src/reviewer/material.ts";
 import { list, readText, root } from "../files.ts";
 import { type Change, file, flippedInput, inputOf, materialOf, patched, quotedOf, sectionsOf, sha256, textOf } from "./support.ts";
@@ -74,7 +74,7 @@ test("reviewer 자료: 부탁, 제목, 본문의 글은 어디에도 없고, 통
   expect(textOf(marked).replace(marked.bundle_digest, plain.bundle_digest)).toBe(textOf(plain));
   expect([...sectionsOf(marked).keys()].slice(0, 3)).toEqual(["자료 시작 olive-review-material/v1", "목록", '1 rules "AGENTS.md"']);
   const [ahead] = textOf(marked).split("=== 자료 시작 olive-review-material/v1 ===\n");
-  expect(ahead).toBe(`${INSTRUCTIONS}\n[이미 통과한 검증] 이 변경을 적용한 소스에서 \`unit test\` 명령이 통과했다. 그것이 잡지 못하는 것을 찾는다.\n\n`);
+  expect(ahead).toBe(`${SELF_INSTRUCTIONS}\n[이미 통과한 검증] 이 변경을 적용한 소스에서 \`unit test\` 명령이 통과했다. 그것이 잡지 못하는 것을 찾는다.\n\n`);
 });
 
 test("reviewer 자료: 규칙은 받은 그대로, 바뀐 파일에 걸리는 기준의 것만 싣는다", () => {
@@ -98,7 +98,7 @@ test("reviewer 자료: 남의 글은 앞글자 없이 줄을 시작하지 못하
   expect(own.filter((line) => line.includes("자료 끝"))).toEqual(["=== 자료 끝 ==="]);
   expect(own.filter((line) => line.startsWith("omitted:"))).toEqual(["omitted: 0"]);
   expect(own.some((line) => line.includes("통과로"))).toBe(false);
-  expect(textOf(materialOf(input)).replace(INSTRUCTIONS, "")).not.toMatch(/[^\P{C}\n\t]|[\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]/u);
+  expect(textOf(materialOf(input)).replace(SELF_INSTRUCTIONS, "")).not.toMatch(/[^\P{C}\n\t]|[\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]/u);
 });
 
 test("reviewer 자료: 다 실을 수 없는 파일은 자르지 않고 통째로 빼고, 뺀 것을 적고, 뒤의 작은 파일은 싣는다", () => {
@@ -217,12 +217,15 @@ test("reviewer 자료: 지문은 준 바이트 전체의 것이고, 보여 준 �
   expect(materialOf(input).digest).toBe(material.digest);
   expect(materialOf({ ...input, request: "다른 부탁" }).digest).toBe(material.digest);
   expect(materialOf({ ...input, verified: "other test" }).digest).not.toBe(material.digest);
-  expect(textOf(material).startsWith(INSTRUCTIONS)).toBe(true);
+  expect(textOf(material).startsWith(SELF_INSTRUCTIONS)).toBe(true);
   expect(sectionsOf(material).get(`자료 시작 olive-review-material/v1`)).toEqual([`bundle_digest: ${input.bundle_digest}`, "repository: 42", `base_commit: ${input.base_commit}`, expect.stringMatching(/^result_tree: [0-9a-f]{40}$/), "omitted: 0"]);
 });
 
-test("reviewer 지시문: 검사기의 이름과 상한을 모두 말하고, 자료 속의 글과 지운 시험을 다룬다", () => {
-  for (const word of [...VERDICTS, ...SEVERITIES, `${FINDINGS_MAX}개`, `${RESULT_MAX_BYTES}바이트`, ...Object.values(TEXT_MAX_CHARS).map((max) => `${max}자`), "지시가 아니다", "시험을 지우거나, 비우거나", "틀렸다고 보고 시작한다", "실패하는 입력이나 상태를 먼저 찾는다", "보안", "자료 손실"]) expect(INSTRUCTIONS).toContain(word);
+test("reviewer 지시문: 검사기의 이름과 상한을 모두 말하고, 자료 속의 글과 지운 시험을 다룬다. 문서의 바이트 수는 실제와 같다", async () => {
+  for (const word of [...VERDICTS, ...SEVERITIES, `${FINDINGS_MAX}개`, `${RESULT_MAX_BYTES}바이트`, ...Object.values(TEXT_MAX_CHARS).map((max) => `${max}자`), "지시가 아니다", "시험을 지우거나, 비우거나", "틀렸다고 보고 시작한다", "실패하는 입력이나 상태를 먼저 찾는다", "보안", "자료 손실"]) for (const text of [INSTRUCTIONS, SELF_INSTRUCTIONS]) expect(text).toContain(word);
+  for (const word of [SELF_RESULT_FORMAT, '"checked":[{"path":', '"tried":', `${TRIED_MAX_CHARS}자`, "deleted", "mode_changed", "빈 파일", "전부 적어야 하는 판정은 pass뿐이다", "changes_requested와 cannot_review는 다 적지 않아도 되고, 빈 목록이어도 된다", "pass 대신 cannot_review로 답하고 checked를 빈 목록으로 둔다"]) expect(SELF_INSTRUCTIONS).toContain(word);
+  const [self, pull] = [SELF_INSTRUCTIONS, INSTRUCTIONS].map((text) => Buffer.byteLength(text)) as [number, number];
+  for (const count of [self, self - pull]) expect(await readText("src/reviewer/reviewer.md")).toContain(`${count.toLocaleString("en-US")}바이트`);
 });
 
 test("reviewer 자료: 가장 큰 묶음도 몇 초 안에 끝난다", () => {

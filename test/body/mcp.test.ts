@@ -7,15 +7,16 @@ import { closeSync, constants, existsSync, mkdtempSync, openSync, readFileSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createMcpServer, MODEL_CALL_META, NUDGE, TURN_END, TURN_START } from "../../src/body/mcp.ts";
+import type { BodySwitches } from "../../src/body/config.ts";
 import { podLog, switchesOn } from "../../src/main/body-mcp.ts";
 import { STOP_FAILURE_ERRORS } from "../../src/contract/v1/index.ts";
 import { sealSessionEnvelope, VALUE_MAX_BYTES, valueDigestOf, verifySessionEnvelope } from "../../src/contract/session-io/index.ts";
-import { AUTHOR_TOOLS, PUBLISH_TOOLS, SUPERVISOR_FAILURES, type SupervisorFailure, type ToolReply, TOOLS, withPulls, withReading } from "../../src/session/tool-wire.ts";
+import { AUTHOR_TOOLS, PUBLISH_TOOLS, SUPERVISOR_FAILURES, type SupervisorFailure, type ToolReply, TOOLS, withMemory, withPulls, withReading, withStarts } from "../../src/session/tool-wire.ts";
 import { TOOL_WAIT_MS } from "../../src/session/tools.ts";
-import type { TurnReport } from "../../src/session/turn-report.ts";
+import { FAILURE_NOTICES, type TurnReport } from "../../src/session/turn-report.ts";
 import { createToolCalls, type ToolCallNote, type ToolHandler } from "../../src/supervisor/dispatch/tool-calls.ts";
 import { maskForPublic } from "../../src/supervisor/frontdoor/public-check.ts";
-import type { ReplyToolAnswer } from "../../src/supervisor/frontdoor/reply-tool.ts";
+import { createRequestReply, type ReplyToolAnswer } from "../../src/supervisor/frontdoor/reply-tool.ts";
 import { readText } from "../files.ts";
 import { id, NOW, SESSION_EXECUTOR } from "../ledger/helpers.ts";
 
@@ -74,6 +75,40 @@ test("도구 목록은 본체 init이 켠 일을 따르고, 목록에 없는 게
   }
 });
 
+test("시작 알림의 목적은 켠 본체의 목록에만 있고, 모델이 넣은 목적은 켠 본체에서만 인자 그대로 넘어간다", async () => {
+  for (const [memory, starts] of [[false, false], [false, true], [true, false], [true, true]] as const) {
+    const off = memory ? withMemory(TOOLS) : TOOLS;
+    const [lines, called]: [string[], unknown[]] = [[], []];
+    const server = createMcpServer({ ...(memory ? { memory } : {}), ...(starts ? { starts } : {}), call: async (_name, args) => (called.push(JSON.parse(new TextDecoder().decode(args))), said({})), report: async () => said({}), write: (line) => lines.push(line), log: () => undefined });
+    await server.handle(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }));
+    expect(lines).toEqual([JSON.stringify({ jsonrpc: "2.0", id: 1, result: { tools: starts ? withStarts(off) : off } })]);
+    // 위의 기대값은 연결기와 같은 함수로 만든다. 그 함수가 칸을 빠뜨린 것은 여기서만 보인다.
+    const { tools } = (JSON.parse(lines[0]!) as { result: { tools: { name: string; inputSchema: { properties: Record<string, { enum?: unknown }> } }[] } }).result;
+    expect([memory, starts, tools.find(({ name }) => name === "request_reply")!.inputSchema.properties.purpose?.enum]).toEqual([memory, starts, starts ? ["start", "answer"] : undefined]);
+    const args = { text: "조사를 시작했어요", purpose: "start" };
+    await server.handle(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "request_reply", arguments: args } }));
+    expect([memory, starts, called]).toEqual([memory, starts, starts ? [args] : []]);
+  }
+});
+
+test("지난 일 찾기를 켠 본체의 목록은 끈 목록의 끝에 도구 하나를 더한 것이고, 끈 본체는 그 도구를 제어에 넘기지 않는다", async () => {
+  for (const [changes, listed] of [[undefined, TOOLS], ["author", AUTHOR_TOOLS], ["publish", PUBLISH_TOOLS]] as const) {
+    for (const [reading, pulls] of [[false, false], [true, false], [false, true], [true, true]] as const) {
+      const readable = reading ? withReading(listed) : listed;
+      const off = pulls ? withPulls(readable) : readable;
+      for (const memory of [false, true]) {
+        const [lines, called]: [string[], string[]] = [[], []];
+        const server = createMcpServer({ ...(changes === undefined ? {} : { changes }), ...(reading ? { reading } : {}), ...(pulls ? { pulls } : {}), ...(memory ? { memory } : {}), call: async (name) => (called.push(name), said({})), report: async () => said({}), write: (line) => lines.push(line), log: () => undefined });
+        await server.handle(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }));
+        await server.handle(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "search_memory", arguments: {} } }));
+        expect(lines[0]).toBe(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { tools: memory ? withMemory(off) : off } }));
+        expect([changes, reading, pulls, memory, called]).toEqual([changes, reading, pulls, memory, memory ? ["search_memory"] : []]);
+        if (!memory) expect(JSON.parse(lines[1]!)).toEqual({ jsonrpc: "2.0", id: 2, error: { code: -32602, message: "unknown tool" } });
+      }
+    }
+  }
+});
+
 test("같은 역할의 두 리뷰는 부탁의 칸으로 갈라 켠 것만 넘긴다. 켠 PR 리뷰는 목록에 칸을 더하고, 끈 본체의 목록과 자체 리뷰의 막이는 그대로다", async () => {
   const pull = { role: "pr_review", repository: "example-org/example-app", number: 12 };
   const asks: [object, "self" | "pull" | "both"][] = [
@@ -95,6 +130,9 @@ test("같은 역할의 두 리뷰는 부탁의 칸으로 갈라 켠 것만 넘�
           expect([changes, pulls, args, called]).toEqual([changes, pulls, args, isOn ? ["start_worker"] : []]);
           if (!isOn) expect(JSON.parse(lines.at(-1)!)).toEqual({ jsonrpc: "2.0", id: 2, error: { code: -32602, message: "unknown tool" } });
         }
+        called.length = 0;
+        await server.handle(JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "request_publication", arguments: { ref: RUN } } }));
+        expect([changes, pulls, called]).toEqual([changes, pulls, changes === "publish" || pulls ? ["request_publication"] : []]);
       }
     }
   }
@@ -205,7 +243,7 @@ const BLOCK = { decision: "block", reason: NUDGE };
 
 // 훅은 이미지에 실리는 관리 설정의 도구 이름과 인자 틀로 부른다: 설정과 연결기의 이름·칸이 갈라지면 아래 시험이 실패한다.
 // Claude Code 2.1.348은 틀의 ${칸}을 글자로 바꿔 보낸다.
-function connector(call: () => Promise<ToolReply> = async () => said({ outcome: "ok" })) {
+function connector(call: () => Promise<ToolReply> = async () => said({ outcome: "ok" }), switches: BodySwitches = {}) {
   const logs: string[] = [];
   const lines: string[] = [];
   // 제어에 넘긴 호출. 연결기가 스스로 보낸 글도 여기 있다.
@@ -219,6 +257,7 @@ function connector(call: () => Promise<ToolReply> = async () => said({ outcome: 
     return call();
   };
   const server = createMcpServer({
+    ...switches,
     call: record,
     report: async (report) => {
       reported.push(report);
@@ -275,7 +314,7 @@ test("턴 끝: 게시 전에 확실히 거절된 답 호출은 세지 않아, �
   type Case = [string, () => ToolReply, unknown];
   const cases: Case[] = [
     ...(["busy", "not_running", "too_large", "bad_arguments"] as const).map((code): Case => [code, () => ({ kind: "error", code }), { text: "답" }]),
-    ...["too_many_calls", "too_large", "malformed_argument", "unknown_field"].map((reason): Case => [reason, () => said({ outcome: "refused", tool: "request_reply", reason, field: null }), { text: "답" }]),
+    ...["too_many_calls", "value_missing", "value_mismatch", "too_large", "malformed_argument", "unknown_field"].map((reason): Case => [reason, () => said({ outcome: "refused", tool: "request_reply", reason, field: null }), { text: "답" }]),
     ["객체가 아닌 인자", () => said({ outcome: "ok" }), "글"],
     ["상한을 넘는 인자", () => said({ outcome: "ok" }), { text: "가".repeat(VALUE_MAX_BYTES) }],
   ];
@@ -520,7 +559,7 @@ test("턴 끝: StopFailure는 되돌리지 않고 정한 오류 이름만 남긴
   expect(c.logs.join()).not.toContain("비밀");
 });
 
-const LOGIN_FAILED = { name: "request_reply", args: { text: "지금은 답하지 못했어요. 모델 로그인에 문제가 있어 관리자 확인이 필요해요." } };
+const LOGIN_FAILED = { name: "request_reply", args: { text: "지금은 답하지 못했어요. 모델 로그인에 문제가 있어 관리자 확인이 필요해요.", turn_failure: "authentication_failed" } };
 
 test("실패 알림: 답 없이 인증 실패로 끝난 턴마다 글 하나를 보내고, 같은 턴의 훅이 다시 와도 더 보내지 않는다", async () => {
   const c = connector();
@@ -565,25 +604,29 @@ test("실패 알림: 시작을 보지 못한 턴(턴 도중에 다시 뜬 연결
   expect(c.calls).toHaveLength(1);
 });
 
-test("실패 알림: 오류 종류마다 봇의 공개 검사를 지나는 글이고 오류 이름을 싣지 않으며, 계정과 로그인 문제만 관리자를 부른다", async () => {
+test("실패 알림: 오류 종류마다 봇의 공개 검사를 지나는 글이고 글에 오류 이름을 싣지 않으며, 계정과 로그인 문제만 관리자를 부른다. 까닭 칸에는 정한 이름만 싣는다", async () => {
+  const texts = new Set<string>();
   const needsAdmin = new Set(["authentication_failed", "oauth_org_not_allowed", "cloud_credential_error", "account_on_hold", "billing_error"]);
   for (const error of [...STOP_FAILURE_ERRORS, "new_error_name"]) {
     const c = connector();
     await c.submit("p1");
     await c.fail("p1", error);
     expect(c.calls, error).toHaveLength(1);
-    const { text } = c.calls[0]!.args as { text: string };
+    const { text, ...rest } = c.calls[0]!.args as { text: string };
+    expect(rest, error).toEqual({ turn_failure: error === "new_error_name" ? "unknown" : error });
+    texts.add(text);
     expect(text, error).not.toMatch(/[a-z_]/i);
     expect(maskForPublic(text), error).toBe(text);
     expect(text.includes("관리자"), error).toBe(needsAdmin.has(error));
   }
+  expect([...texts].sort()).toEqual(Object.values(FAILURE_NOTICES).sort());
 });
 
 test("실패 알림: 계정 확인 요구(verification_required)는 계정 문제로 알리고 보고한다", async () => {
   const c = connector();
   await c.submit("p1");
   await c.fail("p1", "verification_required");
-  expect(c.calls).toEqual([{ name: "request_reply", args: { text: "지금은 답하지 못했어요. 모델 계정에 문제가 있어 관리자 확인이 필요해요." } }]);
+  expect(c.calls).toEqual([{ name: "request_reply", args: { text: "지금은 답하지 못했어요. 모델 계정에 문제가 있어 관리자 확인이 필요해요.", turn_failure: "account_on_hold" } }]);
   expect(c.reports).toEqual(["account_on_hold"]);
 });
 
@@ -598,6 +641,38 @@ test("실패 알림: 모델이 까닭 칸을 쓴 답은 제어에 넘기지 않�
     expect(c.calls).toEqual([LOGIN_FAILED]);
   }
   expect(JSON.stringify([TOOLS, AUTHOR_TOOLS, PUBLISH_TOOLS, withReading(PUBLISH_TOOLS)])).not.toContain("turn_failure");
+});
+
+test("시작 알림의 목적을 끈 본체: 목적이 든 답은 제어에 넘기지 않고 감독이 모르는 칸에 내는 거절을 글자까지 같게 돌려주며 답 호출로 세지 않는다. 켠 본체의 같은 호출은 답으로 센다", async () => {
+  const refusedFor = (field: string) => `{"outcome":"refused","tool":"request_reply","reason":"unknown_field","field":"${field}"}`;
+  const cases: [Record<string, unknown>, string][] = [
+    [{ text: "조사를 시작했어요", purpose: "start" }, "purpose"], [{ text: "답", purpose: "answer" }, "purpose"], [{ text: "답", purpose: null }, "purpose"], [{ purpose: "start" }, "purpose"],
+    // 모르는 칸이 여럿이면 감독은 먼저 온 칸을 댄다.
+    [{ purpose: "start", x: 1, text: "답" }, "purpose"], [{ text: "답", x: 1, purpose: "start" }, "x"],
+  ];
+  for (const [args, field] of cases) {
+    const c = connector();
+    await c.submit("p1");
+    expect((await c.model("request_reply", args)).result, JSON.stringify(args)).toEqual({ content: [{ type: "text", text: refusedFor(field) }], isError: true });
+    expect(c.calls).toEqual([]);
+    expect(await c.stop("p1")).toEqual(BLOCK);
+    await c.fail("p1");
+    expect(c.calls).toEqual([LOGIN_FAILED]);
+  }
+  // 대조: 위의 글은 실제 처리기가 모르는 칸에 내는 답이다.
+  const session = { id: "s1", generation: 1 };
+  const supervisor = createRequestReply({
+    session: { context: () => ({ known: true, value: { session, inputJobId: RUN, callId: RUN } }), liveSession: () => ({ known: true, value: session }), processingInput: () => ({ known: true, value: RUN }) },
+    stop: () => ({ known: true, stopped: false }),
+    replies: {} as never,
+  });
+  expect(JSON.stringify((await supervisor.call({}, { text: "답", x: 1, purpose: "start" })).answer)).toBe(refusedFor("x"));
+
+  const on = connector(undefined, { starts: true });
+  await on.submit("p1");
+  await on.model("request_reply", cases[0]![0]);
+  expect(on.calls).toEqual([{ name: "request_reply", args: cases[0]![0] }]);
+  expect(await on.stop("p1")).toEqual({});
 });
 
 test("실패 알림: 감독의 답이 늦어도 훅에는 바로 답한다", async () => {

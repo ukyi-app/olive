@@ -208,7 +208,7 @@ export interface ReleaseAnswer {
 }
 
 // 계정 명령의 답. 칸을 바꾸면 판을 올린다(CLI는 따로 배포된다). 계정은 별칭으로만 싣고 까닭은 아래의 닫힌 이름뿐이다.
-export const ACCOUNTS_SCHEMA = "olive-accounts/v1";
+export const ACCOUNTS_SCHEMA = "olive-accounts/v2";
 export const ACCOUNT_ACTION_SCHEMA = "olive-account-action/v1";
 // 이 파일은 장부와 판단 조각을 import하지 않으므로 이름을 다시 둔다. 같은지는 test/supervisor/admin/accounts.test.ts가 대조한다.
 export const ACCOUNT_ALIAS = /^[a-z0-9][a-z0-9-]{0,31}$/;
@@ -242,18 +242,19 @@ export interface AccountRow {
 }
 export interface AccountSeatRow {
   readonly seat: AccountSeatName;
-  // 지금 고르면 나올 후보. switching이 거짓이면 실제로 도는 계정이 아니라 계산이다.
+  // 지금 고르면 나올 후보. 이 줄의 switching이 거짓이면 실제로 도는 계정이라는 보장이 없는 계산이다.
   readonly next: { readonly account: string; readonly method: AccountMethodName } | null;
   // next가 있으면 null이다.
   readonly idle: (typeof ACCOUNT_IDLE)[number] | null;
   readonly manual: (typeof ACCOUNT_MANUAL)[number];
   readonly pick: { readonly account: string; readonly method: AccountMethodName; readonly pickedAt: number; readonly until: number } | null;
+  // 이 역할이 고른 계정으로 바뀌는가. 역할마다 따로 켜지므로 줄마다 있다.
+  readonly switching: boolean;
 }
-// omitted: 답 한 줄의 상한 때문에 뺀 계정 줄의 수. switching: 이 감독이 고른 계정으로 실제로 바꾸는가.
+// omitted: 답 한 줄의 상한 때문에 뺀 계정 줄의 수.
 export interface Accounts {
   readonly at: number;
   readonly source: "fixed" | "file";
-  readonly switching: boolean;
   readonly creditsEnabled: boolean;
   readonly accounts: readonly AccountRow[];
   readonly seats: readonly AccountSeatRow[];
@@ -267,7 +268,8 @@ export const ACCOUNT_OUTCOMES = {
   "account-resume": ["resumed", "nothing_to_resume"],
 } as const satisfies { readonly [Command in AccountWrite]: readonly string[] };
 export type AccountOutcome = (typeof ACCOUNT_OUTCOMES)[AccountWrite][number];
-// 요청에 없는 칸은 null이다. until과 effect는 picked에만 있다. effect가 blocked면 적었지만 그 계정이 지금 막혀 있다.
+// 요청에 없는 칸은 null이다. until과 effect는 picked에만 있다. effect가 blocked면 적었지만 그 계정이 지금 막혀 있다. switching은 그
+// 역할이 고른 계정으로 바뀌는가이고, 역할이 없는 답은 계정을 고를 수 있는 역할이 모두 바뀔 때만 참이다.
 export interface AccountAction {
   readonly outcome: AccountOutcome;
   readonly account: string | null;
@@ -569,7 +571,6 @@ export function accountsLine(accounts: Accounts): string {
     schema: ACCOUNTS_SCHEMA,
     at: accounts.at,
     source: accounts.source,
-    switching: accounts.switching,
     creditsEnabled: accounts.creditsEnabled,
     accounts: accounts.accounts.map((row) => ({
       account: row.account,
@@ -589,6 +590,7 @@ export function accountsLine(accounts: Accounts): string {
       idle: row.idle,
       manual: row.manual,
       pick: row.pick === null ? null : { account: row.pick.account, method: row.pick.method, pickedAt: row.pick.pickedAt, until: row.pick.until },
+      switching: row.switching,
     })),
     omitted: accounts.omitted,
   });
@@ -694,29 +696,29 @@ function accountRowOf(value: unknown): AccountRow | null {
 }
 
 function accountSeatOf(value: unknown): AccountSeatRow | null {
-  if (!isRecord(value) || !exactKeys(value, ["seat", "next", "idle", "manual", "pick"])) return null;
-  const { seat, next, idle, manual, pick } = value;
-  if (!oneOf(seat, ACCOUNT_SEAT_NAMES) || !isNullOr(idle, ACCOUNT_IDLE) || !oneOf(manual, ACCOUNT_MANUAL) || (next === null) !== (idle !== null)) return null;
+  if (!isRecord(value) || !exactKeys(value, ["seat", "next", "idle", "manual", "pick", "switching"])) return null;
+  const { seat, next, idle, manual, pick, switching } = value;
+  if (!oneOf(seat, ACCOUNT_SEAT_NAMES) || !isNullOr(idle, ACCOUNT_IDLE) || !oneOf(manual, ACCOUNT_MANUAL) || (next === null) !== (idle !== null) || typeof switching !== "boolean") return null;
   let candidate: AccountSeatRow["next"] = null;
   if (next !== null) {
     if (!isRecord(next) || !exactKeys(next, ["account", "method"]) || !isAlias(next.account) || !oneOf(next.method, ACCOUNT_METHODS)) return null;
     candidate = { account: next.account, method: next.method };
   }
-  if (pick === null) return { seat, next: candidate, idle, manual, pick };
+  if (pick === null) return { seat, next: candidate, idle, manual, pick, switching };
   if (!isRecord(pick) || !exactKeys(pick, ["account", "method", "pickedAt", "until"]) || !isAlias(pick.account) || !oneOf(pick.method, ACCOUNT_METHODS)) return null;
   if (!isInt(pick.pickedAt, 1) || !isInt(pick.until, pick.pickedAt + 1)) return null;
-  return { seat, next: candidate, idle, manual, pick: { account: pick.account, method: pick.method, pickedAt: pick.pickedAt, until: pick.until } };
+  return { seat, next: candidate, idle, manual, pick: { account: pick.account, method: pick.method, pickedAt: pick.pickedAt, until: pick.until }, switching };
 }
 
 function accountsOf(value: unknown): Accounts | null {
-  if (!isRecord(value) || !exactKeys(value, ["schema", "at", "source", "switching", "creditsEnabled", "accounts", "seats", "omitted"]) || value.schema !== ACCOUNTS_SCHEMA) return null;
-  const { at, source, switching, creditsEnabled, omitted } = value;
-  if (!isInt(at, 1) || !oneOf(source, ["fixed", "file"]) || typeof switching !== "boolean" || typeof creditsEnabled !== "boolean" || !isInt(omitted, 0)) return null;
+  if (!isRecord(value) || !exactKeys(value, ["schema", "at", "source", "creditsEnabled", "accounts", "seats", "omitted"]) || value.schema !== ACCOUNTS_SCHEMA) return null;
+  const { at, source, creditsEnabled, omitted } = value;
+  if (!isInt(at, 1) || !oneOf(source, ["fixed", "file"]) || typeof creditsEnabled !== "boolean" || !isInt(omitted, 0)) return null;
   if (!Array.isArray(value.accounts) || !Array.isArray(value.seats)) return null;
   const accounts = (value.accounts as unknown[]).map(accountRowOf);
   const seats = (value.seats as unknown[]).map(accountSeatOf);
   if (accounts.includes(null) || seats.includes(null)) return null;
-  return { at, source, switching, creditsEnabled, accounts: accounts as AccountRow[], seats: seats as AccountSeatRow[], omitted };
+  return { at, source, creditsEnabled, accounts: accounts as AccountRow[], seats: seats as AccountSeatRow[], omitted };
 }
 
 function accountActionOf(value: unknown): AccountAction | null {

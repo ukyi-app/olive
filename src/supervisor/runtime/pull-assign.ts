@@ -5,21 +5,26 @@ import { changeDigest, readPullRequest } from "../../reviewer/pull-request.ts";
 import { selectAccount } from "../accounts/fixed.ts";
 import type { AssignLoopPolicy, FactSource } from "../dispatch/assign-loop.ts";
 import type { PreAssignFacts, RunPlan } from "../dispatch/pick.ts";
+import type { PublicationBytes } from "../frontdoor/candidates.ts";
+import type { PublicationToolPorts } from "../frontdoor/publication-tool.ts";
+import { pullReviewContent } from "../frontdoor/pull-review-content.ts";
 import type { BriefReadAnswer, BriefReadInput } from "../scheduler/result-store.ts";
 import { PULL_PURPOSE } from "../scheduler/pull-purpose.ts";
 import { type Answer, REVIEW_ROLE, type ToolPullPort } from "../scheduler/tools.ts";
 import { type AuthorSettings, originFor, pairFromEnv, slotBusy } from "./author-assign.ts";
 import { type DiagnosisFactLedger, pinnedBrief, TOOLLESS_CLEAR } from "./diagnosis-assign.ts";
 import { priorRunFacts, UNKNOWN_FACTS } from "./prior-run.ts";
+import { REVIEW_RUN_TOKENS_MIN, reviewTokensFit } from "./review-assign.ts";
+import type { PullReviewReader } from "./tools-adapter.ts";
 
 // 읽는 환경. 둘 다 있거나 둘 다 비어야 한다. 차례는 README의 환경 표와 같다.
 export const PULL_REVIEW_ENV = ["OLIVE_PULL_REVIEW_ASSIGN_DEADLINE_MS", "OLIVE_PULL_REVIEW_RUN_TOKENS"] as const;
 export type PullReviewSettings = AuthorSettings;
 
+const deadlineFits = (ms: number): boolean => Number.isSafeInteger(ms) && ms > PULL_LIMITS.totalMs;
 // adminTokens는 PR 리뷰를 더하기 전의 관리자 요청 한도다.
-export const pullReviewSettingsFit = ({ assignDeadlineMs, runTokens }: PullReviewSettings, adminTokens: number): boolean =>
-  Number.isSafeInteger(assignDeadlineMs) && assignDeadlineMs > PULL_LIMITS.totalMs && Number.isSafeInteger(runTokens) && runTokens > 0 && Number.isSafeInteger(adminTokens + runTokens);
-export const pullReviewFromEnv = (env: Readonly<Record<string, string | undefined>>) => pairFromEnv(PULL_REVIEW_ENV, env, (value) => pullReviewSettingsFit(value, 0));
+export const pullReviewSettingsFit = ({ assignDeadlineMs, runTokens }: PullReviewSettings, adminTokens: number): boolean => deadlineFits(assignDeadlineMs) && reviewTokensFit(runTokens) && Number.isSafeInteger(adminTokens + runTokens);
+export const pullReviewFromEnv = (env: Readonly<Record<string, string | undefined>>) => pairFromEnv(PULL_REVIEW_ENV, env, ({ assignDeadlineMs }) => deadlineFits(assignDeadlineMs), REVIEW_RUN_TOKENS_MIN);
 
 // 채워 둔 정책에 PR 리뷰의 실행 계획을 더한다. 자체 리뷰와 역할이 같아 목적을 적는다. 경보의 한도는 그대로다: 경보에서는 리뷰를 맡기지 않는다.
 export function withPullReview(base: AssignLoopPolicy, { assignDeadlineMs, runTokens }: PullReviewSettings): AssignLoopPolicy {
@@ -74,6 +79,43 @@ export function pullRunOf(ledger: Pick<Ledger, "getRun" | "readToolRequest">): (
     } catch {
       return null;
     }
+  };
+}
+
+// 게시 도구가 볼 근거. 공개 PR 리뷰가 아닌 작업은 other가 답한다.
+export function pullPublicationWork(read: PullReviewReader, now: () => number, other: PublicationToolPorts["work"]): PublicationToolPorts["work"] {
+  return ({ owner, ref }) => {
+    const found = read({ owner, ref, now: now() });
+    if (!found.known) return UNKNOWN;
+    const review = found.value;
+    if (review.state === "other") return other({ owner, ref });
+    if (review.state === "no_result") return known({ ref, owner, runId: null, content: null });
+    return known({ ref, owner, runId: review.runId, content: pullReviewContent(review.released, review.request) });
+  };
+}
+
+// 낸 리뷰 후보의 바이트. 따로 보관하지 않고 낼 때와 같은 결과와 부탁에서 다시 짓는다. 지문이 다르면(그 사이 감독이 짓는 법이 바뀐 것) 내주지 않는다.
+// 같은 바이트를 다시 지을 수 없으면 까닭을 가르지 않고 missing이다: 만료를 적은 머리까지 손상될 수 있어 손상과 만료를 가를 근거가 없고, 다시 물어도 같다.
+// unknown은 읽기 자체가 실패한 것뿐이다.
+export function pullReviewBytes(ledger: Pick<Ledger, "getRun">, read: PullReviewReader, now: () => number): PublicationBytes {
+  return {
+    read(runId, digest) {
+      try {
+        const run = ledger.getRun(runId);
+        if (!run.known) return { status: "unknown" };
+        const owner = run.value?.inputRequestId ?? null;
+        const ref = assignedRequestRef(run.value?.dedupeKey ?? "");
+        if (owner === null || ref === null) return { status: "missing" };
+        const found = read({ owner, ref, now: now() });
+        if (!found.known) return { status: "unknown" };
+        if (found.value.state !== "finished" || found.value.runId !== runId) return { status: "missing" };
+        const { released, request, expiresAt } = found.value;
+        const content = pullReviewContent(released, request);
+        return content.ok && content.digest === digest ? { status: "ok", bytes: content.bytes, expiresAt } : { status: "missing" };
+      } catch {
+        return { status: "unknown" };
+      }
+    },
   };
 }
 

@@ -183,6 +183,16 @@ describe("보장 1: 보관 → 장부 → ack, 사이에 await가 없다", () =>
     expect(log).toEqual(["getRun", "putNew", "read", "recordReport", "random"]);
   });
 
+  test("보관한 결과는 장부에 적기 전에 실행, 지문과 함께 알리고, 거절한 보고는 알리지 않는다", async () => {
+    const { ledger, runId } = ownedRun();
+    const seen: unknown[] = [];
+    const results: ResultPorts = { backend: fileBackend(), ledger, onStored: (...given) => void seen.push([...given, resultRows(ledger).length]) };
+    const report = async (result: typeof RESULT) => handleForward(forward(await resultReport(id(), runId, result)), { ledger, random: countingRandom(), results });
+    expect((await report(RESULT)).outcome).toBe("ack");
+    expect((await report(OTHER_RESULT)).outcome).toBe("result_refused");
+    expect(seen).toEqual([[runId, resultDigest(RESULT), RESULT, 0]]);
+  });
+
   test("비밀이 든 결과: 보관 폴더의 어떤 파일에도 비밀이 없고, 장부에는 실행기가 보고한 digest가 적히며, 재전송은 같은 참조로 다시 ack한다", async () => {
     const token = plants.GITHUB_TOKEN;
     // 앞은 자리를 짚어 가릴 수 있고, 뒤는 나뉘어 있어 짚지 못한다.

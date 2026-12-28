@@ -29,8 +29,9 @@ export interface RetryPorts {
   readonly fresh: () => Promise<RetryInput>;
   // 지금의 접수와 두 세대. 던지면 모름(wait)이다.
   readonly now: () => RetryNow;
-  // 다음 걸음 앞의 쉼. round는 1부터 센 걸음 차례다. false면 더 걷지 않는다(끝내는 중 등). 던지면 false다.
-  readonly pause: (step: Exclude<RetryStep, "done" | "discard">, round: number) => Promise<boolean>;
+  // 다음 걸음 앞의 쉼. round는 1부터 센 걸음 차례다. fresh는 이 출력을 내려면 처음 걸음부터 해야 하는가다(startsOver). false면 더 걷지 않는다(끝내는 중 등).
+  // 던지면 false다.
+  readonly pause: (step: Exclude<RetryStep, "done" | "discard">, round: number, fresh: boolean) => Promise<boolean>;
   // 기록 한 줄. 던져도 무시한다.
   readonly observe?: (note: RetryNote) => void;
 }
@@ -58,6 +59,13 @@ export function gateRetryNow(gate: IntakeGate, ledger: Pick<Ledger, "runEpoch">)
       return UNKNOWN_NOW;
     }
   };
+}
+
+// 접수가 열리고 세대가 그대로면 다음 걸음이 처음 걸음(fresh)인가. 걸음의 이름으로는 가르지 못한다: 접수가 닫힌 동안에는 등록하지 못한 글도, 등록한 글도 wait다.
+function startsOver(last: Exclude<RetryInput, { kind: "halt" }>): boolean {
+  if (last.kind === "unknown") return true;
+  const { stopGeneration, executionGeneration } = last.kind === "not_prepared" ? { stopGeneration: 0, executionGeneration: 1 } : last.attempt;
+  return retryStep(last, { intakeOpen: true, stopGeneration, executionGeneration }) === "new_job";
 }
 
 function reasonOf(input: RetryInput): string | null {
@@ -91,7 +99,7 @@ export async function runOutputRetry(first: RetryInput, ports: RetryPorts): Prom
     if (step === "done" || step === "discard") return { kind: step === "done" ? "done" : "discarded", last: last as OutputOutcome };
     let go: boolean;
     try {
-      go = (await ports.pause(step, round)) === true;
+      go = (await ports.pause(step, round, startsOver(last))) === true;
     } catch {
       go = false;
     }

@@ -3,7 +3,7 @@
 //
 // 상한에 닿으면 도구 오류가 아니라 "닫혔다, 메모를 써라"는 답을 준다. 그때까지의 자료는 모델의 문맥에 남아 있다.
 import { type Limits, type Stop, tokensOfBytes } from "./limits.ts";
-import { adviceFor, buildQuery, type Failure, failureKey, familyOf, type LocalFailure, meaningOf, readAnswer, ROUTE_NAMES, type RouteName, SERVER_NAME, TOOLS, toMaterial } from "./relay-routes.ts";
+import { adviceFor, buildQuery, type Failure, failureKey, familyOf, type LocalFailure, LOG_TEXT_WITHHELD, meaningOf, readAnswer, ROUTE_NAMES, type RouteName, SERVER_NAME, TOOLS, toMaterial } from "./relay-routes.ts";
 import type { QueryRecord, SharedState } from "./shared.ts";
 
 const PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"] as const;
@@ -80,6 +80,8 @@ export function createConnector(deps: ConnectorDeps) {
 
   const stopOf = (state: SharedState): Stop | null => {
     if (state.closed !== null) return state.closed;
+    // 프로그램이 닫았다는 것을 파일에 쓰지 못하면 앞의 상태가 남는다. 시각은 처음부터 적혀 있다.
+    if (deps.now() >= state.closesAt) return "time";
     if (asked >= state.limits.queries) return "queries";
     if (received >= state.limits.relayBytes) return "bytes";
     return room(state) < MIN_ANSWER_BYTES ? "tokens" : null;
@@ -122,6 +124,11 @@ export function createConnector(deps: ConnectorDeps) {
     const read = readAnswer(got.status, got.text);
     if (!read.ok) {
       const key = failureKey(read.failure);
+      if (key === LOG_TEXT_WITHHELD) {
+        note("failed", key);
+        // 도구 오류로 내지 않는다: 모델이 고장으로 읽고 메모에 조회가 실패했다고 적는다.
+        return reply(id, `${meaningOf(key)}(${key}). ${adviceFor(name, built.query.params, key, deps.now())}. ${left(state)}`);
+      }
       if (key !== "not_found") return fail(read.failure);
       note("absent", key);
       return reply(id, `${meaningOf(key)}(${key}). ${left(state)}`);

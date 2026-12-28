@@ -39,6 +39,16 @@ test("프로그램이 세지 못한 부름과 ID가 없는 부름은 중계에 �
   expect([s.asked, s.records.map(({ outcome, code }) => [outcome, code])]).toEqual([[], [["refused", "usage_unknown"], ["refused", "usage_unknown"]]]);
 });
 
+test("닫는 시각부터는 상태에 닫혔다고 적히지 않았어도 묻지 않고, 그 직전까지는 묻는다", async () => {
+  // 시계는 0에서 시작하고 세어진 부름은 시계를 움직이지 않는다.
+  for (const [closesAt, closed, asked, code] of [[1, null, 1, null], [0, null, 0, "time"], [-1, null, 0, "time"], [0, "tokens", 0, "tokens"]] as const) {
+    const s = setup({ closesAt, closed });
+    await s.call(1);
+    expect([closesAt, s.asked.length, s.records[0]!.code]).toEqual([closesAt, asked, code]);
+    if (code === "time") expect(s.text(1)).toStartWith("조회를 닫았다(시간의 상한)");
+  }
+});
+
 test("한꺼번에 온 부름도 60번까지만 묻는다", async () => {
   const s = setup();
   await Promise.all(Array.from({ length: 70 }, (_, at) => s.call(at)));
@@ -143,7 +153,7 @@ test("MCP: 모르는 도구와 메서드, 읽을 수 없는 줄은 규격의 오
   expect(s.lines.map(({ id, error }) => [id, error.code])).toEqual([[null, -32700], [1, -32601], [2, -32602]]);
 });
 
-test("줄인 모드의 답은 pick으로 줄여도 뺀 수가 남고 기록에 그렇게 적힌다. 로그 원문의 거절은 건수로 세라고 알린다", async () => {
+test("줄인 모드의 답은 pick으로 줄여도 뺀 수가 남고 기록에 그렇게 적힌다. 로그의 글을 넘기지 않는다는 답은 진짜 실패와 다른 글로 온다", async () => {
   const withheld = { texts: 1, fields: 4 };
   const object = { kind: "PodList", items: [{ metadata: { name: "web-0" }, status: { message: "[withheld]" } }] };
   const s = setup({}, () => JSON.stringify({ ok: true, complete: true, truncated: null, continue: null, withheld, object }));
@@ -156,5 +166,13 @@ test("줄인 모드의 답은 pick으로 줄여도 뺀 수가 남고 기록에 �
 
   const refused = setup({}, () => '{"ok":false,"error":{"code":"forbidden","reason":"log_text_withheld"}}', 403);
   await refused.call(1, "t1", "logs_query", { query: "error" });
-  expect([refused.records[0]!.code, refused.text(1).startsWith("조회하지 못했다: 로그의 글은 보여 주지 않는 중계(log_text_withheld)."), refused.text(1).includes("logs_hits로 조건에 맞는 줄의 수를 세라")]).toEqual(["log_text_withheld", true, true]);
+  expect([refused.records[0]!.code, refused.lines[0].result.isError]).toEqual(["log_text_withheld", false]);
+  for (const part of ["로그의 글을 넘기지 않음(log_text_withheld)", "고장이 아니라", "다시 불러도 같다", "logs_hits로 조건에 맞는 줄의 수를 세라", "남은 조회"]) expect(refused.text(1), part).toContain(part);
+  for (const part of ["조회하지 못했다", "보지 못한 것이다"]) expect([part, refused.text(1).includes(part)]).toEqual([part, false]);
+
+  for (const [status, code] of [[504, "upstream_timeout"], [502, "upstream_failed"], [403, "forbidden"]] as const) {
+    const failed = setup({}, () => JSON.stringify({ ok: false, error: { code } }), status);
+    await failed.call(1, "t1", "logs_query", { query: "error" });
+    expect([code, failed.records[0]!.code, failed.lines[0].result.isError, failed.text(1).startsWith("조회하지 못했다: "), failed.text(1).includes("이 자리는 보지 못한 것이다"), failed.text(1).includes("고장이 아니라")]).toEqual([code, code, true, true, true, false]);
+  }
 });

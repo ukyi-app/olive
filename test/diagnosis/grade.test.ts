@@ -242,7 +242,7 @@ async function recorded(calls: readonly (readonly [name: string, args: Json])[],
       const text = JSON.stringify(answer(target, records.length));
       return { ok: true, status: 200, text, bytes: Buffer.byteLength(text) };
     },
-    state: () => ({ message: 1, calls: ["t"], used: 1_000, context: 1_000, closed: null, closesAt: 0, limits: LIMITS }),
+    state: () => ({ message: 1, calls: ["t"], used: 1_000, context: 1_000, closed: null, closesAt: 1, limits: LIMITS }),
     record: (entry) => void records.push(entry),
     write: () => {},
     sleep: async () => {},

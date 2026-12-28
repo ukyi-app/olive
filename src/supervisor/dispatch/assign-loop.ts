@@ -33,7 +33,7 @@ import {
   type StartBar,
   type WaitingToolRequest,
 } from "../../ledger/index.ts";
-import { type AccountRef, selectAccount } from "../accounts/fixed.ts";
+import { type AccountRef, type AccountSelection, selectAccount } from "../accounts/fixed.ts";
 import type { AssignmentContext } from "../roles/assign.ts";
 import { PULL_PURPOSE } from "../scheduler/pull-purpose.ts";
 import { type Origin, planNext, type SchedulerInput, type SchedulerPolicy, type SchedulerRun, type SchedulerView, startable } from "../scheduler/queue.ts";
@@ -480,8 +480,11 @@ function readAll(ports: AssignLoopPorts, policy: AssignLoopPolicy, now: number):
   return "kind" in schedule ? schedule : { stopGeneration: stopGeneration as number, waiting, connections, ...schedule };
 }
 
+type ScheduleLedger = Pick<AssignLoopLedger, "queueView" | "listRuns" | "slotHolds" | "listInputs">;
+type SchedulePolicy = Pick<AssignLoopPolicy, "queue" | "originOf">;
+
 // 시작 판단의 읽기 넷과 그 해석. 하나라도 모름이면 그 읽기의 이름을 낸다.
-function readSchedule(ledger: AssignLoopLedger, policy: AssignLoopPolicy, now: number): Pick<Snapshot, "view" | "rows"> | Extract<TickResult, { kind: "not_run" }> {
+function readSchedule(ledger: ScheduleLedger, policy: SchedulePolicy, now: number): Pick<Snapshot, "view" | "rows"> | Extract<TickResult, { kind: "not_run" }> {
   let queue: unknown;
   try {
     // 다른 읽기와 같이 불리언 true일 때만 안 것으로 친다("false" 같은 값은 참으로 읽히지 않게).
@@ -539,6 +542,17 @@ function readSchedule(ledger: AssignLoopLedger, policy: AssignLoopPolicy, now: n
     if (origin !== undefined) known.push({ requestId: input.requestId, origin, receivedAt: input.receivedAt, expiresAt: input.expiresAt, cancelled: input.cancelled });
   }
   return { view: { runs: view, inputs: known, slotHolds: holds, now }, rows };
+}
+
+// 자리와 차례만 오면 지금 시작할 수 있는 작업자 실행의 ID. 읽지 못하면 null이다. 기한이 지났거나 입력이 끝난 줄은 닫히지 않은 채 남으므로, 줄 선
+// 상태만 보고 곧 돌 실행으로 세면 안 된다.
+export function startableRuns(ledger: ScheduleLedger, policy: SchedulePolicy, now: number): readonly string[] | null {
+  try {
+    const schedule = readSchedule(ledger, policy, now);
+    return "kind" in schedule ? null : startable(planNext(schedule.view, policy.queue), "worker");
+  } catch {
+    return null;
+  }
 }
 
 const isPair = (run: SchedulerRun, role: Role): boolean => run.kind === "worker" && (isLong(role) || isLong(run.role));
@@ -608,7 +622,7 @@ export async function assignAndStartTick(ports: AssignLoopPorts, policy: AssignL
       const withheld = startWithheld(ports, row, () => mismatchedWorkers(snapshot.connections, expectedPolicy));
       if (withheld !== null) {
         // 대기로 두면 뒤의 진단이 이 리뷰의 긴 기한까지 배정되지 않는다(mustWait).
-        const closed = withheld.reason === "policy_mismatch" && isPullRun(ports, row) === true ? closeQueued(ports, candidate.runId, snapshot.stopGeneration, now) : null;
+        const closed = withheld.reason === "policy_mismatch" && row?.role === REVIEW && isPullRun(ports, row) === true ? closeQueued(ports, candidate.runId, snapshot.stopGeneration, now) : null;
         if (closed === "beat_closed") return halt("beat_closed");
         starts.push(closed === null ? { runId: candidate.runId, outcome: "withheld", ...withheld } : { runId: candidate.runId, outcome: "policy_mismatch", closed });
         continue;
@@ -702,11 +716,14 @@ async function assignOne(
   // 대기 줄이 됐을 수 있다. 맡기지 않는 감독은 그런 줄을 새로 만들지 않으므로, 끄기 전에 시작한 것을 박자 처음의 읽기에서만 찾는다.
   const waits = behindLong || (assignsLong(policy) ? mustWait(ports.ledger, policy, request.role, now) : atStart.runs.some((run) => holdsSlot(run, request.role)));
   if (waits !== false) facts = { ...facts, prior_run_end_unconfirmed: waits ?? undefined };
+  // 계정은 부탁마다 한 번만 고른다. 고르는 함수가 장부를 읽으면 자격을 기다리는 사이 답이 바뀔 수 있고, 그러면 물은 자격과 고른 계정이 달라 보류된다.
+  let selected: AccountSelection | undefined;
+  const selectOnce: typeof selectAccount = (role, accounts) => (selected ??= (policy.selectAccount ?? selectAccount)(role, accounts));
   const given: Omit<PickInput, "connections" | "intakeOpen" | "credential"> = {
     request: { ref, role: request.role, inputDigest: request.inputDigest, input: request.input },
     assignment: policy.assignment,
     accounts: policy.accounts,
-    ...(policy.selectAccount === undefined ? {} : { selectAccount: policy.selectAccount }),
+    selectAccount: selectOnce,
     plans: policy.plans,
     facts,
     now,
@@ -716,10 +733,10 @@ async function assignOne(
   // credential_unknown일 때만 묻는다. 맡기지 않을 실행기를 빼서 후보가 없어도 빼지 않은 고르기가 자격까지 닿으면 묻는다: 그래야 listed를 가린다.
   const first = decide(ports, ref, { ...given, credential: null });
   if (first === "intake_closed" || ("outcome" in first && !awaitsCredential(first))) return first;
-  // 계정은 고르기와 같은 selectAccount로 정하고, 고르기가 다시 골라 대조한다(다르면 credential_mismatch).
+  // 고르기가 쓴 그 계정의 자격을 묻는다. 답이 다른 계정의 것이면 고르기가 credential_mismatch로 보류한다.
   // 모르면 null이고 고르기가 credential_unknown으로 보류한다.
   let credential: CredentialRef | null = null;
-  const account = (policy.selectAccount ?? selectAccount)(request.role, policy.accounts);
+  const account = selectOnce(request.role, policy.accounts);
   if (account.kind === "fixed") {
     try {
       const answer: unknown = await ports.credentials.reference({ account: account.account.account, method: account.account.method, role: request.role });

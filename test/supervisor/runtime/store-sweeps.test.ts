@@ -240,6 +240,35 @@ test("진단이 배정을 기다리고, 돌고, 결과를 보고해 확정을 �
   untouched(2);
 });
 
+test("작업자 결과는 같은 세션의 어느 말이든 잊으면 다음 정리에 사라지고, 다른 말의 만료나 취소로는 사라지지 않는다. 다른 세션의 결과는 남는다", () => {
+  const w = world();
+  const input = (hours: number) => {
+    const owner = id();
+    const ref = `source-store/${id()}`;
+    must(w.ledger.applyFrontDoorInput({ sender: "front-door", jobId: owner, requestDigest: digest(owner), stopGeneration: 0, source: "admin", sourceRef: { ref, digest: digest("source"), expiresAt: NOW + hours * HOUR }, now: NOW }));
+    return { owner, ref };
+  };
+  const [forgotten, expiring, cancelled, asked, elsewhere] = [input(100), input(0.5), input(100), input(100), input(100)];
+  const first = beginSession(w.ledger);
+  must(w.ledger.setProcessedSeq({ sessionId: first.sessionId, processedSeq: 4 }));
+  const second = beginSession(w.ledger, { previous: first });
+  must(w.ledger.setProcessedSeq({ sessionId: second.sessionId, processedSeq: 5 }));
+  const body = bytes("메모");
+  const [mine, other] = [asked, elsewhere].map(({ owner }) => {
+    const stored = storeResult(w.backend, { runId: id(), owner, digest: sha(body), body, now: NOW });
+    if (stored.status !== "stored") throw new Error(stored.status);
+    return stored.ref.slice("results/".length);
+  });
+  must(w.ledger.cancelInput(cancelled.owner, NOW));
+  // 결과를 장부에 적지 않았으므로 만료는 지나되 고아의 유예(ORPHAN_GRACE_MS) 안에 머문다.
+  expect(steady(w, HOUR / 2)).toEqual([]);
+  expect(w.ledger.inputSource({ requestId: expiring.owner, now: NOW + HOUR / 2 })).toMatchObject({ value: { ended: true } });
+  expect(w.files()).toEqual([mine!, other!].sort());
+  must(w.ledger.applyFrontDoorForget({ sender: "front-door", jobId: id(), requestDigest: digest("forget"), sourceRef: forgotten.ref, now: NOW }));
+  expect(steady(w, SWEEP_EVERY_MS)).toMatchObject([{ sweep: "results", outcome: "ok", deleted: 1 }]);
+  expect(w.files()).toEqual([other!]);
+});
+
 test("시작하지 않고 닫힌 진단(옛 정책의 대기 실행)의 질문은 닫힌 때가 아니라 부탁한 입력이 만료된 뒤의 정리가 지운다", () => {
   const w = world();
   const { run, brief } = assignedDiagnosis(w);
@@ -514,4 +543,34 @@ test("만료만 된 입력이 없으면 읽지 못한 묶음이 있어도 게시
   for (let i = 0; i < 5; i += 1) sweeps.tick();
   expect(readdirSync(join(dir, "artifacts"))).toEqual([unread.runId]);
   expect(lines.at(-1)).toMatchObject({ sweep: "artifacts", outcome: "ok", deleted: 1, held: 1 });
+});
+
+test("끝난 정리는 시계를 읽기 전에 빠져, 부른 차례와 시계 읽기와 기록이 그 정리가 없는 것과 같다. 끝나지 않은 동안에는 계속 돈다", () => {
+  const drive = (memos?: { run: () => { deleted: string[]; failed: string[]; held: string[] }; finished: () => boolean }) => {
+    const seen: string[] = [];
+    const time = { mono: 5_000, wall: NOW };
+    const made = createFileResultBackend({ dir: tempDir(), maxRecordBytes: 32_768 });
+    if (made.status !== "ok") throw new Error("보관소");
+    const ledger = new Proxy(ready(open(tempPath())), { get: (target, name) => { const value = Reflect.get(target, name); return typeof value === "function" ? (seen.push(String(name)), value.bind(target)) : value; } });
+    const sweeps = createStoreSweeps({ ledger, backend: made.backend, ...(memos === undefined ? {} : { memos }), clock: { read: () => (seen.push("clock"), { state: "ok", at: time.wall }) }, monoNow: () => (seen.push("mono"), time.mono), log: (_, fields) => void seen.push(JSON.stringify(fields)) });
+    const round = () => {
+      time.mono += SWEEP_EVERY_MS;
+      time.wall += SWEEP_EVERY_MS;
+      const from = seen.length;
+      for (let i = 0; i < 12; i += 1) sweeps.tick();
+      return seen.slice(from);
+    };
+    return { round, leap: () => void (time.wall += CLOCK_LEAP_MAX_MS * 2) };
+  };
+  const rounds = (d: ReturnType<typeof drive>) => [d.round(), d.round(), (d.leap(), d.round()), d.round()];
+  const none = rounds(drive());
+  expect(none[0]!.filter((each) => each === "clock")).toHaveLength(NAMES.length);
+  expect(rounds(drive({ run: () => { throw new Error("부르지 않는다"); }, finished: () => true }))).toEqual(none);
+
+  const state = { ran: 0, done: false };
+  const late = drive({ run: () => ((state.ran += 1), { deleted: [], failed: [], held: [] }), finished: () => { if (state.ran === 1) throw new Error("모름"); return state.done; } });
+  expect([late.round(), late.round(), late.round()].map((each) => each.filter((name) => name === "clock").length)).toEqual([5, 5, 5]);
+  state.done = true;
+  late.round();
+  expect([state.ran, late.round()]).toEqual([3, none[1]!]);
 });

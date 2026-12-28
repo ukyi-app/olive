@@ -1,6 +1,6 @@
 // 세션 박자: 세션 실행기 하나에 세션 실행을 접수하고, 장부가 받은 증거(규칙 확인, 교체면 인수)로 startSession을 부른 뒤
 // 그 성공 답으로만 session_start를 내보낸다. 닿지 않은 세션 시작, 모른다고 옮긴 세션 실행, 깨짐 보고를 받은 세션 실행(D-52),
-// 하루 교체 시각을 지난 세션 실행, 접수됐지만 시한 안에 시작되지 않은 세션 실행에는 session_stop을 적고 한 번 내보낸다. 받은 깨짐 보고는 정지가 적힌 뒤에 마친다(settleReport).
+// 넣은 말을 잊은 세션 실행, 하루 교체 시각을 지난 세션 실행, 자기 실패로 계정이 막힌 세션 실행, 접수됐지만 시한 안에 시작되지 않은 세션 실행에는 session_stop을 적고 한 번 내보낸다. 받은 깨짐 보고는 정지가 적힌 뒤에 마친다(settleReport).
 // 상태를 갖지 않는다: 장부·접수·연결 후보·자격 참조·난수·서명·내보내기는 포트로, 정책과 지금 시각은 인자로 받는다.
 // 감독이 다시 떠도 장부만 다시 읽어 이어 간다(대기 세션 실행을 다시 쓰고, 적힌 시작·정지를 새로 만들지 않는다). 하루 교체도
 // 장부의 세션 시작 발행 시각과 지금 시각만으로 정하므로 재시작 뒤에도 같은 판단이다.
@@ -16,15 +16,17 @@
 // 6. 한 실행에 정지는 하나다: 종료 지시가 이미 적힌 실행(instructionTimes의 lastStopAt)에는 어떤 이유로도 다시 적지 않는다.
 import { ACTION_SPECS, type Envelope, executorName, limits, parsePrincipal, type SESSION_STOP_REASONS } from "../../contract/v1/index.ts";
 import { type CredentialRef, type Ledger, REFUSALS as LEDGER_REFUSALS, type Refusal as LedgerRefusal, type Restorer, type Run, type SessionEvidence } from "../../ledger/index.ts";
-import type { AccountRef } from "../accounts/fixed.ts";
+import { sameAccount } from "../accounts/choose.ts";
+import type { AccountHold, AccountRef, AccountWait } from "../accounts/fixed.ts";
 import type { CandidateSource } from "./assign-loop.ts";
 import { newUuid, sealDraft, sessionStartDraft, stopDraft } from "./envelopes.ts";
 import type { CredentialPort, InstructionSink, Random, Signer } from "./ports.ts";
 import { callAfterGate, holdBeatValid, sendInstruction } from "./send-gate.ts";
+import { sessionForgotten } from "./session-source.ts";
 
 export type SessionLoopLedger = Pick<
   Ledger,
-  "listRuns" | "instructionTimes" | "unansweredInstructions" | "pendingReports" | "sessionEvidence" | "admitRun" | "startSession" | "recordStopInstruction" | "settleReport"
+  "listRuns" | "instructionTimes" | "sessionSource" | "unansweredInstructions" | "pendingReports" | "sessionEvidence" | "admitRun" | "startSession" | "recordStopInstruction" | "settleReport"
 >;
 
 export interface SessionLoopPorts {
@@ -36,8 +38,15 @@ export interface SessionLoopPorts {
   readonly random: Random;
   readonly signer: Signer;
   readonly sink: InstructionSink;
+  // 세션 입력 송신기의 것. 송신기가 없으면 보낸 말도 없어 빈 목록이다.
+  readonly unsettled: (runId: string, now: number) => readonly number[];
+  // 자기 실패로 계정이 막혀 더 답하지 않는 세션이고 지금 끝내도 되는가(accounts/record.ts의 sessionBlocked). 적힌 상태로 계정을 고르지 않는 감독에는 없다.
+  readonly accountBlocked?: (runId: string, now: number) => boolean;
   // 박자 유효 문. 빠지면 늘 유효다(이 부품 단독의 쓰임). 조립은 반드시 넘긴다.
   readonly beatValid?: () => boolean;
+  // 쓸 계정이 없어 세션을 열지 않는 박자에 고르기의 답을 그대로 받는다(frontdoor/blocked-notice.ts). 기다리지 않는다: 답을 받은 자리와 기다리는 말에 안내를
+  // 적는 자리 사이에 쉼이 없어야 한다.
+  readonly blocked?: (hold: AccountHold) => void;
 }
 
 // 배포가 넣는 값. 코드에 기본값이 없다. 세션 대상이 없으면 조립이 이 값 대신 null을 넘긴다.
@@ -46,6 +55,9 @@ export interface SessionLoopPolicy {
   readonly executorId: string;
   // 세션 실행이 쓸 고정 계정(감독 계정과 같은 것, D-126).
   readonly account: AccountRef;
+  // 새 세션이 쓸 계정을 장부의 계정 상태로 고른다(accounts/select.ts의 createSessionSelect). 부를 때마다 답이 바뀔 수 있어, 자격 참조를 기다린 박자는
+  // 한 번 더 불러 같은 계정일 때만 연다. 이 칸이 있으면 고정 계정을 쓰지 않는다. 없으면 고정 계정이다.
+  readonly selectAccount?: (runs: readonly Run[]) => AccountRef | AccountHold;
   // 실행기 인사에서 기대하는 정책 revision. 인사의 값이 다르면 접수하지 않는다.
   readonly policyRevision: string;
   // 접수할 때 실행 줄에 적는 기한(접수 시각부터, ms). 장부의 시작 불가 판정(deadline_passed)에만 쓰인다.
@@ -58,13 +70,16 @@ export const SESSION_START_UNREACHED_MS = (ACTION_SPECS.session_start.lifetimeMs
 
 // 정지를 적는 까닭과 그 session_stop의 사유. 시작이 닿지 않았거나 실행기 쪽 세션을 모르는 것은 세션이 깨진 것과 같은 전체 재시작으로
 // 푼다(D-52). 시작할 수 없게 된 대기 실행을 닫는 정지는 지시 없이 not_started로 끝나 사유가 실행기에 닿지 않는다.
-export type StopCause = "broken_report" | "start_unreached" | "accepted_not_started" | "unknown_running" | "daily_rotation" | "queued_unstartable";
+// 잊음은 하루 교체와 같은 사유로 낸다: 굳은 계약 v1의 사유에 따로 없고, 실행기가 할 일도 같다. 무엇이었는지는 이 까닭으로 기록에 남는다.
+export type StopCause = "broken_report" | "start_unreached" | "accepted_not_started" | "unknown_running" | "input_forgotten" | "daily_rotation" | "account_blocked" | "queued_unstartable";
 export const STOP_REASONS: Readonly<Record<StopCause, (typeof SESSION_STOP_REASONS)[number]>> = {
   broken_report: "session_broken",
   start_unreached: "session_broken",
   accepted_not_started: "session_broken",
   unknown_running: "session_broken",
+  input_forgotten: "daily_rotation",
   daily_rotation: "daily_rotation",
+  account_blocked: "account_switch",
   queued_unstartable: "session_broken",
 };
 
@@ -128,7 +143,11 @@ export type HeldReason =
   | "rule_check_order_unknown"
   | "rule_check_unproven"
   | "queued_ambiguous"
-  | "credential_unknown";
+  | "credential_unknown"
+  // 자격 참조를 읽는 사이 고를 계정이 바뀌었다(계정을 고르는 감독만).
+  | "account_changed"
+  // 고를 계정이 없거나 계정 상태를 읽지 못했다(계정을 고르는 감독만).
+  | AccountWait;
 
 export type NotSentReason = "beat_closed" | "draft_refused" | "seal_refused" | "seal_threw" | "sink_unavailable" | "no_connection" | "too_late_to_send" | "send_threw" | "send_answer_malformed";
 
@@ -254,8 +273,12 @@ function seal(ports: SessionLoopPorts, drafted: ReturnType<typeof stopDraft> | R
 // 종료 지시가 이미 적힌 실행(lastStopAt)은 어떤 까닭으로도 다시 정지하지 않는다. 그 밖의 차례:
 // - 깨짐 보고(D-52): preparing·running·unknown_running이고 반영 전 깨짐 보고가 있다. 접수됐지만 시작되지 않은 preparing도 포함한다.
 // - unknown_running: 실행기 쪽 세션을 모른다.
+// - 잊음: running이고 그 세션의 말(넣은 말, 보냈는데 끝내 답을 모르는 말)을 하나라도 잊었다(session-source.ts). 도는 턴을 기다리지 않는다.
+//   새 세션은 앞 세션이 지나간 순번 뒤만 세므로 같은 말로 다시 정지하지 않는다. preparing에는 아직 넣은 말이 없다.
 // - 하루 교체: running이고 세션 시작 발행 시각(instructionTimes의 lease.issuedAt, 세션 실행에는 갱신이 없다)이 교체 경계보다 앞이며
 //   경계 + 기다림이 지났다(rotationDue). preparing은 교체하지 않는다: 시작이 끝나 running이 된 뒤 같은 규칙으로 본다.
+// - 계정 막힘: running이고 그 세션 자신의 실패로 자기 계정이 막혔으며 글을 낼 일이 남지 않았거나 기다릴 상한이 지났다(accountBlocked). 갈 계정이 있는지는 보지 않는다:
+//   없으면 자리가 비어야 기다리는 말에 안내가 나간다(blocked).
 // - 접수됐지만 시작되지 않음: preparing이고 접수 영수증이 있고 session_start 발행 + SESSION_ACCEPTED_STOP_AFTER_MS가 지났다. 시작
 //   영수증이 오면 running이 되어 여기에 닿지 않는다. 정지를 적은 뒤 늦게 온 시작 영수증은 장부가 받아 적기만 하고 stopping을 되돌리지
 //   않으므로, 그 실행은 정지·인수의 길을 그대로 간다.
@@ -274,7 +297,9 @@ function stopCause(ports: SessionLoopPorts, run: Run, now: number, broken: boole
   if (run.state === "unknown_running") return "unknown_running";
   if (run.state === "running") {
     if (!isTime(startedAt)) return "instruction_times";
-    return rotationDue(startedAt, now) ? "daily_rotation" : null;
+    if (sessionForgotten(ports.ledger, run.runId, ports.unsettled(run.runId, now))) return "input_forgotten";
+    if (rotationDue(startedAt, now)) return "daily_rotation";
+    return ports.accountBlocked?.(run.runId, now) === true ? "account_blocked" : null;
   }
   if (run.acceptedReceiptId !== null) {
     if (!isTime(startedAt)) return "instruction_times";
@@ -486,7 +511,24 @@ export async function sessionTick(ports: SessionLoopPorts, policy: SessionLoopPo
   if (holder !== undefined && (holder.state === "preparing" || holder.state === "running")) return { kind: "idle", reason: "session_live", runId: holder.runId };
   const previousRunId = holder?.runId ?? null;
 
-  // 3. 실행기 연결과 증거.
+  // 3. 계정. 연결과 증거보다 먼저 고른다: 뒤에 두면 실행기의 파드가 다시 뜨는 동안 쓸 계정이 없다는 까닭이 연결의 까닭에 가려진다.
+  const account = policy.selectAccount === undefined ? policy.account : policy.selectAccount(all);
+  if ("reason" in account) {
+    try {
+      if (ports.blocked !== undefined && beatValid(ports)) ports.blocked(account);
+    } catch {
+      // 안내를 내지 못해도 세션 박자의 답은 같다. 다음 박자가 다시 부른다.
+    }
+    return { kind: "held", reason: account.reason };
+  }
+  // 자격 참조를 기다리는 동안 관리자가 다른 계정을 고르거나 그 계정이 막힐 수 있다. 이 확인과 접수, 시작 지시 사이에는 await를 두지 않는다.
+  const movedOn = (): HeldReason | null => {
+    if (policy.selectAccount === undefined) return null;
+    const again = policy.selectAccount(all);
+    return "reason" in again ? again.reason : sameAccount(again, account) ? null : "account_changed";
+  };
+
+  // 4. 실행기 연결과 증거.
   const hello = linkedHello(ports, executorId);
   if (hello === "unknown") return { kind: "not_run", reason: "read_unknown", read: "candidates" };
   if (hello === null) return { kind: "held", reason: "executor_not_linked" };
@@ -496,13 +538,31 @@ export async function sessionTick(ports: SessionLoopPorts, policy: SessionLoopPo
   const chosen = choose(evidence, executorId, previousRunId);
   if (typeof chosen === "string") return { kind: "held", reason: chosen };
 
-  // 4. 대기 세션 실행: 있으면 그 하나를 쓰고, 없으면 접수한다.
+  // 5. 대기 세션 실행: 있으면 그 하나를 쓰고, 없으면 접수한다.
   const queued = sessions.filter((r) => r.executorId === executorId && r.state === "queued");
   if (queued.length > 1) return { kind: "held", reason: "queued_ambiguous" };
   let run = queued[0];
+  // 대기 실행은 접수 때의 계정과 자격 참조로 시작한다. 그사이 고른 계정이나 그 계정의 판이 바뀌었으면 닫고, 다음 박자가 새로 접수한다. 지문까지 보는 까닭은
+  // 지문만 바뀐 실행도 값을 받지 못해 시작하지 못하기 때문이다.
+  if (run !== undefined && policy.selectAccount !== undefined) {
+    let stale = !sameAccount(run.credential, account);
+    if (!stale) {
+      const current = await credentialOf(ports, account);
+      if (current === null) return { kind: "held", reason: "credential_unknown" };
+      const moved = movedOn();
+      if (moved !== null) return { kind: "held", reason: moved };
+      stale = current.revision !== run.credential.revision || current.digest !== run.credential.digest;
+    }
+    if (stale) {
+      const closed = await stopOne(ports, run, generation, now, "queued_unstartable");
+      return closed === "beat_closed" ? { kind: "not_run", reason: "beat_closed" } : { kind: "stopped", stops: [closed], settles: [] };
+    }
+  }
   if (run === undefined) {
-    const credential = await credentialOf(ports, policy.account);
+    const credential = await credentialOf(ports, account);
     if (credential === null) return { kind: "held", reason: "credential_unknown" };
+    const moved = movedOn();
+    if (moved !== null) return { kind: "held", reason: moved };
     const runId = uuid(ports.random);
     if (runId === null) return { kind: "started", start: { kind: "failed", step: "admit", failure: "random_unavailable" } };
     const admitInput = {

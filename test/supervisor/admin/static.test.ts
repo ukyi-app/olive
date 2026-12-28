@@ -49,15 +49,16 @@ const IMPORTS: Record<string, readonly string[]> = {
   "release.ts": ["../../ledger/index.ts", "../../ledger/input.ts", "../dispatch/life-loop.ts", "./protocol.ts", "./status.ts"],
   // 실행 목록: 끝난 까닭은 수명 박자와 같은 확정 outcome 식(failedOutcome)으로 정한다. 장부는 타입만.
   "runs.ts": ["../../ledger/index.ts", "../dispatch/life-loop.ts", "./protocol.ts", "./status.ts"],
-  // 계정: 장부는 공개 면의 순수 합치기와 입력 오류만. 다음 후보와 방식은 배정이 쓸 판단(choose.ts)과 같은 함수로 센다.
-  "accounts.ts": ["../../ledger/index.ts", "../accounts/choose.ts", "./protocol.ts", "./status.ts"],
+  // 계정: 장부는 공개 면의 입력 오류만. 다음 후보와 방식은 배정이 쓰는 것(select.ts의 nextAccount, choose.ts)과 같은 함수로 센다. 배정의 고르기를
+  // 만드는 함수는 RUNTIME_BINDINGS가 막는다.
+  "accounts.ts": ["../../ledger/index.ts", "../accounts/choose.ts", "../accounts/select.ts", "./protocol.ts", "./status.ts"],
 };
 // import 경로마다 가져올 수 있는 런타임 바인딩(타입만 가져오는 것은 세지 않는다). 경로 표는 모듈만 보므로, 순수 판정 하나만 쓰는 모듈의
 // 박자 실행 함수(lifeTick 등)는 여기서 막는다. 이름공간·기본 import는 무엇이든 꺼낼 수 있어 거절한다.
 const RUNTIME_BINDINGS: Record<string, Record<string, readonly string[]>> = {
   "release.ts": { "../dispatch/life-loop.ts": ["failedOutcome"] },
   "runs.ts": { "../../ledger/index.ts": [], "../dispatch/life-loop.ts": ["failedOutcome"] },
-  "accounts.ts": { "../../ledger/index.ts": ["candidatesIn", "LedgerInputError"] },
+  "accounts.ts": { "../../ledger/index.ts": ["LedgerInputError"], "../accounts/select.ts": ["nextAccount", "NO_ORDER"] },
 };
 function bindingProblems(name: string, source: string): string[] {
   const problems: string[] = [];
@@ -233,11 +234,12 @@ function accountsBlock(boot: string): string | null {
   return end < 0 ? null : boot.slice(start + ACCOUNTS_HEAD.length, end);
 }
 
-test("정적: 조립이 계정 명령에 넘기는 묶음은 늘 있고, 장부 쓰기 넷과 고장을 표시하지 않는 읽기 하나만 담으며 전환을 켜지 않는다. 본체의 계정은 고정 계정에서 온다", async () => {
+test("정적: 조립이 계정 명령에 넘기는 묶음은 늘 있고, 장부 쓰기 넷과 고장을 표시하지 않는 읽기 하나만 담으며 켠 감독만 바뀌는 역할을 안다. 본체의 계정은 고정 계정에서 온다", async () => {
   const boot = await code("src/supervisor/runtime/boot.ts");
   const block = accountsBlock(boot);
   expect([...(block ?? "").matchAll(/([\w$.]+)\s*\(/g)].map((match) => match[1]!).filter((name) => name !== "input:" && name !== "fields:")).toEqual(ACCOUNTS_BLOCK_CALLS);
-  expect(block).toContain("\n    switching: false,\n");
+  // 참이면 CLI가 전환을 약속으로 옮긴다. 켠 감독에서도 실제로 바뀌는 역할만 참이다.
+  expect(block).toContain("\n    switches: settings.accountSwitching === true ? switchesAccount : () => false,\n");
   expect(block).toContain("\n    gate: release.gate,\n");
   expect(boot).toContain("  readonly accounts: AccountPorts;\n");
   expect([...boot.matchAll(/\bsessionPolicyFrom\(([^;]*)\);/g)].map((match) => match[1]!.includes("settings.assign.accounts"))).toEqual([true]);

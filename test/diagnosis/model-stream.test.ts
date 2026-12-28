@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { MODEL } from "../../src/diagnosis/limits.ts";
 import { ModelStream } from "../../src/diagnosis/model-stream.ts";
 import { MODEL_TOOLS } from "../../src/diagnosis/relay-routes.ts";
 import { CREDITS_OFF, CREDITS_ON, limitEvent, placed } from "../claude/limit-infos.ts";
@@ -48,13 +49,13 @@ const streamed = (event: object) => ({ type: "stream_event", event });
 const INIT = { type: "system", subtype: "init", tools: MODEL_TOOLS };
 const TURN: readonly object[] = [
   INIT,
-  streamed({ type: "message_start", message: { id: "m0", usage: { input_tokens: 10, output_tokens: 1 } } }),
+  streamed({ type: "message_start", message: { id: "m0", model: MODEL.name, usage: { input_tokens: 10, output_tokens: 1 } } }),
   streamed({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } }),
   streamed({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "요약: 끝" } }),
-  { type: "assistant", message: { id: "m0", model: "claude-fake" } },
+  { type: "assistant", message: { id: "m0", model: MODEL.name } },
   streamed({ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 10 } }),
   streamed({ type: "message_stop" }),
-  { type: "result", subtype: "success", is_error: false },
+  { type: "result", subtype: "success", is_error: false, stop_reason: "end_turn", terminal_reason: "completed" },
 ];
 const LIMITED: readonly object[] = [
   INIT,
@@ -68,6 +69,47 @@ function seen(events: readonly object[], exit: "ok" | "failed") {
   const { halt, close, failure, memo, ended, dropped, used, message } = stream;
   return { known, halt, close, failure, memo, ended, dropped, used, message, reason: stream.reason(exit), verdict: stream.verdict(exit) };
 }
+
+const ended = (change: object, ...after: object[]) => {
+  const stream = new ModelStream({ tokens: 200_000, outputTokens: 12_000, memoOutputTokens: 3_000 });
+  for (const event of [...TURN.slice(0, -1), { ...TURN.at(-1), ...change }, ...after]) stream.push(event);
+  return [stream.settled, stream.memo, stream.verdict("ok").cause];
+};
+
+test("마지막 결과가 실패를 함께 적었으면 성공이라고 적혀도 완료가 아니고, 글과 계정의 판정은 그대로다", () => {
+  // 실제 2.1.358이 정상과 재시도 뒤의 정상에서 적은 값이다.
+  for (const change of [{}, { api_error_status: null }, { stop_reason: "stop_sequence" }, { api_error: null, api_error_code: null, api_error_type: null }]) expect([change, ...ended(change)]).toEqual([change, true, "요약: 끝", "completed"]);
+  for (const change of [{ stop_reason: "refusal" }, { stop_reason: "max_tokens" }, { stop_reason: "pause_turn" }, { api_error_status: 429 }, { api_error: "overloaded" }, { api_error_code: "x" }, { api_error_type: "invalid_request_error" }, { api_error_new: "x" }]) expect([change, ...ended(change)]).toEqual([change, false, "요약: 끝", "completed"]);
+  // 정상 끝에 늘 있는 칸이 빠졌거나 모르는 이름이다. 계정의 판정은 빠진 칸을 정상으로 읽는다.
+  for (const change of [{ subtype: undefined }, { terminal_reason: undefined }, { stop_reason: undefined }, { stop_reason: null }, { stop_reason: "tool_use" }, { stop_reason: "new_reason" }]) expect([change, ...ended(change)]).toEqual([change, false, "요약: 끝", "completed"]);
+  expect(ended({ terminal_reason: "aborted_streaming" })).toEqual([false, "요약: 끝", "stopped"]);
+  // 턴이 result로 끝나지 않았거나, 실패라고 적은 result가 0으로 끝난 것.
+  expect(ended({}, { type: "system", subtype: "api_retry" })).toEqual([false, "요약: 끝", "no_result"]);
+  expect(ended({ is_error: true, terminal_reason: "api_error" })).toEqual([false, "요약: 끝", "unrecognized"]);
+});
+
+test("응답을 시작한 모델이 부탁한 것과 다르거나 없으면 멈추지 않고 알린다", () => {
+  const other = (...models: (string | undefined)[]) => {
+    const stream = new ModelStream({ tokens: 200_000, outputTokens: 12_000, memoOutputTokens: 3_000 });
+    stream.push(INIT);
+    models.forEach((model, at) => stream.push(streamed({ type: "message_start", message: { id: `m${at}`, model, usage: { input_tokens: 10 } } })));
+    return [stream.otherModel, stream.halt];
+  };
+  expect(other()).toEqual([false, null]);
+  expect(other(MODEL.name, `${MODEL.name}-20261101`)).toEqual([false, null]);
+  // 하나라도 다르면 뒤의 응답이 맞아도 남는다: 조사의 일부가 다른 모델의 것이다.
+  for (const model of ["claude-haiku-5-5", `${MODEL.name}-fast`, `${MODEL.name}-2026110`, "<synthetic>", undefined]) expect([model, ...other(model, MODEL.name)]).toEqual([model, true, null]);
+});
+
+test("응답의 시작과 assistant 줄에 적힌 모델이 하나라도 부탁한 것과 다르면 알린다. 지어낸 오류 줄은 모델의 응답이 아니다", () => {
+  const other = (model: string | undefined) => {
+    const stream = new ModelStream({ tokens: 200_000, outputTokens: 12_000, memoOutputTokens: 3_000 });
+    for (const event of TURN) stream.push((event as { type: string }).type === "assistant" ? { type: "assistant", message: { id: "m0", model } } : event);
+    return [stream.otherModel, stream.halt, stream.settled];
+  };
+  for (const model of [MODEL.name, `${MODEL.name}-20261101`, "<synthetic>"]) expect([model, ...other(model)]).toEqual([model, false, null, true]);
+  for (const model of ["claude-haiku-5-5", `${MODEL.name}-fast`, undefined]) expect([model, ...other(model)]).toEqual([model, true, null, true]);
+});
 
 test.each(CREDITS_OFF)("추가 과금이 켜졌다는 표시가 아니면 어느 자리에 몇 번 와도 끝의 모든 값이 그대로다: %s", (_, info) => {
   const [fine, limited] = [seen(TURN, "ok"), seen(LIMITED, "failed")];

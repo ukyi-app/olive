@@ -227,7 +227,7 @@ bun run test    # 시험과 실행된 시험 수 확인(Dockerfile의 test 단�
 감독, 실행기, 현관이 함께 쓰는 계약(서명 봉투, 지시 여섯, 영수증, 보고, 전송 규칙, 거절 사유)이다. 코드는 `src/contract/v1/`이고 다른 코드는 `index.ts`만 import한다. 요약 표는 `src/contract/v1.md`.
 
 - 입출력이 없는 순수 모듈이다. 시계, 키, 세대, nonce 저장소, 무작위 값은 인자로 받는다. `test/contract/static.test.ts`가 import와 API를 막는다.
-- **판 규칙:** main에 병합된 판 안에서 칸, 동작, 받는 쪽 거절 경계(수명 상한, 시계 오차, 맞춤 대기 기한, 임대 상한, 크기·개수 상한, 허용 값, 거절 사유)를 바꾸지 않는다. 바꾸면 새 판을 만든다. 예외는 하나다: `pr_review`의 `task_start`에 있는 `bundle` 칸은 굳은 뒤 더했다. 그 역할의 시작을 보내는 감독도 받는 실행기도 배포되기 전이고 다른 역할의 바이트와 표본은 그대로다(`src/contract/v1.md` "지시"). `v2`는 현관 계약(아래)의 이름이고, 실행기 계약의 다음 판의 이름은 그때 정한다. 병합 전의 판은 아직 아무도 고정하지 않았으므로 그 PR 안에서 고친다. `limits.ts`에서 "기본값(관리자 미확정)"으로 적은 것은 내는 쪽 기본값(예: 맞춤 봉투의 발급 수명 `STOP_SYNC_TTL_MS`)과 운영 숫자(전달 상한, 갱신·끊김 시간 등)뿐이다. 이것들은 받는 쪽 경계 안에서만 같은 판에서 바꾼다(예: `STOP_SYNC_TTL_MS`는 `STOP_SYNC_TTL_MAX_MS` 15초 이하). 경계와의 관계는 시험이 지킨다.
+- **판 규칙:** main에 병합된 판 안에서 칸, 동작, 받는 쪽 거절 경계(수명 상한, 시계 오차, 맞춤 대기 기한, 임대 상한, 크기·개수 상한, 허용 값, 거절 사유)를 바꾸지 않는다. 바꾸면 새 판을 만든다. 예외는 둘이고 모두 `pr_review`의 `task_start`에 굳은 뒤 더한 칸이다: 자체 리뷰의 `bundle`과 공개 PR 리뷰의 `subject`. 그 역할의 시작을 보내는 감독도 받는 실행기도 배포되기 전이고 다른 역할의 바이트와 표본은 그대로다(`src/contract/v1.md` "지시"). 두 칸 모두 모르는 판의 실행기는 그 시작을 버리므로 **리뷰 실행기를 감독의 설정보다 먼저 올린다**(아래 "공개 PR 리뷰를 켜기 전에"로 시작하는 줄). `v2`는 현관 계약(아래)의 이름이고, 실행기 계약의 다음 판의 이름은 그때 정한다. 병합 전의 판은 아직 아무도 고정하지 않았으므로 그 PR 안에서 고친다. `limits.ts`에서 "기본값(관리자 미확정)"으로 적은 것은 내는 쪽 기본값(예: 맞춤 봉투의 발급 수명 `STOP_SYNC_TTL_MS`)과 운영 숫자(전달 상한, 갱신·끊김 시간 등)뿐이다. 이것들은 받는 쪽 경계 안에서만 같은 판에서 바꾼다(예: `STOP_SYNC_TTL_MS`는 `STOP_SYNC_TTL_MAX_MS` 15초 이하). 경계와의 관계는 시험이 지킨다.
 
 ### fixture
 
@@ -294,7 +294,7 @@ src/executor/       # 작업자 실행기의 핵심(환경을 읽지 않는다. 
 ├── launcher.ts     # 역할 프로그램 띄우기(띄우는 곳은 여기 하나)
 ├── containment.ts  # 실제 전체 신호 능력을 만드는 제품 입구(PidSpace.record 한 자리)
 └── containment-core.ts # PID 공간의 스캔·종료·세기 알고리즘(신호 능력을 스스로 만들지 않는다)
-src/session/        # 세션 실행기(환경을 읽지 않는다): 설정(config.ts), 저장소(store.ts), 세대 판단(generation.ts), LinkPeer 구현(peer.ts), 기동 조립(runtime.ts), session_start(start.ts), 세션 입력(input.ts), 오류로 끝난 턴의 기억과 새로 여는 간격(failed-turns.ts·turn-report.ts), 도구 호출(tools.ts·tool-socket.ts·tool-wire.ts), 본체 포트(body-port.ts·child.ts·credential-socket.ts), 중계 터미널 프로그램(relay-serve.ts·relay-socket.ts), 중계 폴더의 꼴(relay-layout.ts)
+src/session/        # 세션 실행기(환경을 읽지 않는다): 설정(config.ts), 저장소(store.ts), 세대 판단(generation.ts), LinkPeer 구현(peer.ts), 기동 조립(runtime.ts), session_start(start.ts), 세션 입력(input.ts), 넣은 말에 남은 일의 기억(word.ts), 오류로 끝난 턴의 기억과 새로 여는 간격(failed-turns.ts·turn-report.ts), 도구 호출(tools.ts·tool-socket.ts·tool-wire.ts), 본체 포트(body-port.ts·child.ts·credential-socket.ts), 중계 터미널 프로그램(relay-serve.ts·relay-socket.ts), 중계 폴더의 꼴(relay-layout.ts)
 src/body/           # 본체 init과 MCP 연결기(환경을 읽지 않는다. 출구 프록시는 진입점이 읽어 넘긴다): 자격·중계·도구 소켓에 붙기(socket.ts), Claude를 PTY에서 띄우기(program.ts), 차례(init.ts), 종료 코드(exit.ts), stdio MCP 서버(mcp.ts), 연결기 지켜보기(connector.ts), 모델 인증 확인 읽기(auth-watch.ts), PID 1의 고아 거두기(reap.ts), 앞 실행 폴더 지우기(sweep.ts)
 src/supervisor/admin/ # 감독 관리 통로: 경로 유닉스 소켓 하나(/tmp/olive-admin.sock, 0600)의 읽기 전용 상태 조회와 시험 작업 넣기(시험 값에서만), 설명은 아래 "감독 관리 통로"
 src/ledger/         # 감독 장부(SQLite)와 재시작 복원, 요약은 src/ledger/ledger.md
@@ -663,8 +663,13 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
      - **보고 없는 `blocked`:** 먼저 `refused(busy)`이고 **10초**(`REPORT_WAIT_MS`) 뒤에도 그대로면 온 말마다 넣지 않고 답할 수 없다는 글(`BLOCKED_NOTICE`)을 낸다. 세션은 끝내지 않는다. 막힘을 확인한 때와 그 뒤 온 말마다 로그에 `BLOCKED_ALERT` 글 그대로 한 줄을 남긴다. 말이 없어도 막힌 동안 **20분**(`BLOCKED_REPEAT_MS`)마다 같은 줄을 다시 낸다: 읽는 쪽(homelab의 vector)이 한 줄을 잃어도 한 시간 안에 다음 줄이 온다. 간격은 단조 시계로 잰다. 감독과 끊겨 글을 싣지 못하는 동안에는 계속 쓸 세션이면 경보 줄만을 위해 상태를 따로 본다: 10초 넘게 떨어진 두 읽기가 모두 막힘이면 한 줄을 내고 같은 20분마다 되풀이하며, 막힘이 아니면 20초 뒤에 다시 읽는다. 넣을지, 글, 세션의 끝은 이 확인으로 정하지 않는다. 사람에게 보내는 글은 되풀이하지 않고, 막힘이 풀리거나 세션을 닫거나 정지하면 줄도 멈춘다.
      - **정상으로 끝난 턴:** 지금 말의 성공 보고를 받아들인 때에만 로그에 `TURN_ACCEPTED` 글 그대로 한 줄을 남긴다. 본체의 `턴을 놓아준다(…)`는 제어가 버리는 늦은 성공에도 나오므로, 멈춤이 풀렸는지는 이 줄로 본다.
      - **보고 없는 `error`, 넣은 말의 끝을 보지 못한 채 쉬는 `idle`·`done`:** 같은 10초 뒤에도 그대로면 까닭 모름으로 끝난 턴으로 다루고(새 세션) `ERROR_ALERT`나 `SILENT_ALERT` 한 줄을 남긴다. 자동 압축이 되풀이되다 멈춘 턴이 이 길로 온다: 끝 훅이 오지 않는다(2.1.348 실측). `working`은 끝내지 않는다. 기록마다 상태가 다르면 `blocked`와 `working`이 `error`보다 먼저다: 하위 기록만 `error`인 채 일하거나 확인창을 기다리는 세션을 끝내지 않는다. 다음 말이 없어도 알아차리게, 넣은 턴의 끝을 보지 못한 동안 **20초**(`TURN_CHECK_MS`)마다 상태를 읽는다.
-     - **실패한 말의 글:** 연결기가 내고, 그 말에 답이 됐을 수 있는 `request_reply` 호출이 한 번도 없었으면 제어가 대신 하나 낸다. 감독에 싣지 못했거나 게시 전에 거절된 호출(`NOT_POSTED`, `src/session/tool-wire.ts`)은 세지 않는다. 제어의 글도 감독과 연결이 없어 싣지 못했으면 남겨 두고 **3초**(`OWED_RETRY_MS`)마다 다시 내 보며, 그 글을 내기 전에는 다음 말을 적지도 새 세션을 열지도 않는다. 실은 글은 답을 받지 못했어도 다시 내지 않는다. 제어가 낸 뒤에는 다음 말을 넣을 때까지 본체의 도구 호출을 `stopping`으로 거절해 한 말에 글이 둘 나가지 않게 한다. 본체의 도구 호출이 답을 기다리는 동안에는 상태와 상관없이 넣지 않는다: 연결기가 까닭을 알리기 전에 실패 글을 내는 중일 수 있다.
+     - **답을 낸 뒤 실패한 말:** 할 말이 남았을 때만 제어가 글 하나를 더 낸다(`src/session/word.ts`). 지나가는 도구의 답으로 정한다: 맡긴 일(`start_worker`의 ok나 `retry_conflict`)의 끝난 결과를 아직 받지 못했거나, 결과(실패 포함)를 받거나 일을 거둔 뒤 아직 답하지 않았거나, 게시를 부탁한 뒤 아직 답하지 않은 때다. `result_not_ready`, `result_cleanup_pending`, 모름은 끝난 결과가 아니다. 다만 맡긴 일의 `cancel_worker`가 `already_ended`로 거절된 뒤 다시 물은 결과도 아직이면 끝난 일로 센다: 본체의 지시가 그때 결과를 받지 못했다고 답하라고 한다. 이 글은 식별자가 맞는 바로 그 턴이 실패로 끝났다는 보고를 받은 때에만 만든다. 끝의 보고 없는 상태(`blocked`·`error`·`idle`·`done`), 다른 턴의 실패, 식별자 없는 실패로는 만들지 않고 본체의 도구 호출도 막지 않는다: 그 턴이 이어져 답할 수 있다. 그래서 그런 끝만 본 말은 남은 일이 있어도, 다음 말이 오거나 새 세션이 열려도 안내가 없다. 보낼지와 문장은 글을 싣기 직전에 정한다: 그 사이 할 말을 다 했으면 내지 않고, 게시를 부탁했으면 GitHub 쪽 글이 된다. 글은 까닭의 글(`FAILURE_NOTICES`)에 할 일 한 문장(`LEFT_NOTICES`, `src/session/input.ts`)을 붙인 것이고, 그 말에서 게시를 부탁한 적이 있으면 GitHub부터 확인하라고 한다. 할 말을 다 한 턴의 실패는 알리지 않는다. 맡기기 전에 시작 알림부터 낸 턴의 실패도 알리지 못한다: 도구의 기록이 할 말을 다 한 턴과 같다. 연결기의 실패 글이 이미 나갔으면 더 내지 않는다.
+     - **실패한 말의 글:** 연결기가 내고, 그 말에 답이 됐을 수 있는 `request_reply` 호출이 한 번도 없었으면 제어가 대신 하나 낸다. 감독에 싣지 못했거나 게시 전에 거절된 호출(`NOT_POSTED`, `src/session/tool-wire.ts`)은 세지 않는다. 제어의 글도 감독과 연결이 없어 싣지 못했으면 남겨 두고 **3초**(`OWED_RETRY_MS`)마다 다시 내 보며, 그 글을 내기 전에는 다음 말을 적지도 새 세션을 열지도 않는다. 실은 글은 답을 받지 못했어도 다시 내지 않는다. 제어가 낸 뒤에는 다음 말을 넣을 때까지 본체의 도구 호출을 `stopping`으로 거절해 한 말에 글이 둘 나가지 않게 한다. 답이 없던 말의 글을 싣기 전에 본체가 답을 냈으면 그 글은 내지 않는다. 본체의 도구 호출이 답을 기다리는 동안에는 상태와 상관없이 넣지 않는다: 연결기가 까닭을 알리기 전에 실패 글을 내는 중일 수 있다.
+     - **실패 글의 까닭 칸:** 연결기와 제어가 내는 고정 글은 모두 `turn_failure` 칸을 싣는다(`src/session/turn-report.ts`의 `noticeArgs`). 정한 오류 이름은 **실패마다 한 번, 실패한 뒤 1분**(`FAILURE_FRESH_MS`) 안에 나가는 첫 글에만 싣고, 나머지 글과 까닭을 모르는 글에는 `unknown`을 싣는다. 감독은 글을 받은 때를 실패한 때로 적으므로, 늦거나 거듭 실으면 그사이 풀린 한도와 관리자가 푼 잠금이 되살아난다. `unknown`은 계정 상태를 바꾸지 않는다. 한 번이라도 감독에 실은 이름은 글이 거절됐거나 답을 받지 못했어도 다시 싣지 않는다. 할 말을 다 한 뒤 실패해 글이 없는 턴의 이름은 1분 안에 온 다음 말의 글이 싣는다. 그 안에 말이 없으면 그 실패는 감독에 가지 않고, 새 세션이 다시 실패할 때 적힌다. 이 기억은 메모리에만 있다: 저장소의 파일은 그대로다.
    - **본체와 제어의 판을 함께 올리고 함께 되돌린다:** 두 이미지는 한 짝이고, 턴 보고의 모양이 어긋나면 넣지 않는 쪽으로 닫힌다. 저장소의 파일은 되돌린 제어도 읽는다.
+     - **까닭 칸을 싣는 본체와 제어는 그 칸을 읽는 감독(`src/supervisor/runtime/reply-tool-wiring.ts`의 `TURN_FAILURE_FIELD`)이 돈 뒤에 올린다.** 올리는 차례는 감독 → 본체와 제어 → `OLIVE_ACCOUNT_RECORD=on`이고, 되돌리는 차례는 그 스위치 끄기 → 본체와 제어 → 감독이다. **켜는 조건은 고정 글마다 까닭 칸을 싣는 본체와 제어가 운영에서 도는 것이다:** 적기를 켠 감독은 칸이 없는 답 글을 모델의 성공으로 세므로, 칸을 싣지 않는 본체나 제어의 안내가 막힌 계정의 한도를 지운다(`src/supervisor/accounts/account-judge.md` "답 글을 세는 감독과 섞인 판").
+     - **이 본체와 제어, 까닭 칸을 모르는 감독:** 감독이 고정 글을 게시 전에 `unknown_field`로 거절하고, 제어가 그 답을 받아 칸 없이 한 번 더 낸다. 잃는 것은 둘이다. 까닭은 모두 적히지 않는다. 그리고 글을 실은 뒤 그 거절이 닿기 전에 연결이 끊기면 그 말에는 글이 하나도 나가지 않는다. 모델이 쓴 답은 이 칸이 없어 그대로다.
+     - **까닭을 싣지 않는 본체와 이 제어:** 연결기의 글에 이름이 없어, 1분 안에 온 다음 말의 글만 까닭을 싣는다.
      - **턴 보고를 내지 않는 본체와 이 제어:** 답까지 한 말도 끝을 확인하지 못해, 넣은 뒤 약 30초(`TURN_CHECK_MS` + `REPORT_WAIT_MS`)에 `SILENT_ALERT`를 남기고 새 세션을 연다. 성공한 턴도 간격을 처음으로 돌리지 못하므로 말마다 간격이 60분까지 늘고, 그동안 온 말은 "지금은 답할 수 없어요"로 끝난다.
      - **턴 식별자가 없는 보고를 내는 본체와 이 제어:** 답까지 한 말의 끝은 지금 말의 것인지 알 수 없어 버리므로 위와 같다. 세션을 끝내는 실패의 끝은 식별자가 없어도 받아 바로 끝낸다.
      - **이 본체와 턴 보고를 모르는 제어:** 연결기 로그에 턴마다 `unknown_tool`이 남는다. 정상 턴은 그대로 이어지지만, 오류로 끝난 턴 뒤의 `error`를 풀 길이 없어 그 세션이 바뀔 때까지 온 말을 모두 `busy`로 미룬다. 사람은 실패한 말의 글만 받고 다음 말에는 아무 글도 받지 못한다.
@@ -720,22 +725,24 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 
 ### 본체 init(본체 쪽)
 
-세션 파드 본체 컨테이너의 PID 1은 `src/main/body-init.ts`(`src/body/`)다. 환경은 출구 프록시 이름 하나(`HTTPS_PROXY`, 아래 4)만 읽고 고정 인자 넷 `<중계 폴더> <본체 폴더> <Claude 실행 파일> <제어 uid>`(절대 경로 셋, 10진수 uid)를 받는다. 다섯째로 `author`를 주면 고치는 일을 맡기는 지시(`AUTHOR_INSTRUCTION`)와 도구 칸(`target`)이 붙는다. 감독의 작성 배정(`src/supervisor/runtime/author-assign.md`)과 함께만 켠다. `publish`를 주면 그 위에 자체 리뷰의 부탁(`ref` 칸)과 초안 PR의 부탁(`request_publication`, `PUBLISH_INSTRUCTION`)이 붙는다. 감독의 자체 리뷰까지 켜진 뒤에만 쓴다(`src/supervisor/frontdoor/publication-tool.md` "켜기"). 인자는 homelab 차트가 본체 컨테이너의 `command`로 준다.
+세션 파드 본체 컨테이너의 PID 1은 `src/main/body-init.ts`(`src/body/`)다. 환경은 출구 프록시 이름 하나(`HTTPS_PROXY`, 아래 4)만 읽고 고정 인자 넷 `<중계 폴더> <본체 폴더> <Claude 실행 파일> <제어 uid>`(절대 경로 셋, 10진수 uid)를 받는다. 다섯째로 `author`를 주면 고치는 일을 맡기는 지시(`AUTHOR_INSTRUCTION`)와 도구 칸(`target`, `diagnosis_ref`)이 붙는다. 감독의 작성 배정(`src/supervisor/runtime/author-assign.md`)과 함께만 켠다. `publish`를 주면 그 위에 자체 리뷰의 부탁(`ref` 칸)과 초안 PR의 부탁(`request_publication`, `PUBLISH_INSTRUCTION`)이 붙는다. 감독의 자체 리뷰까지 켜진 뒤에만 쓴다(`src/supervisor/frontdoor/publication-tool.md` "켜기"). 인자는 homelab 차트가 본체 컨테이너의 `command`로 준다.
 
-**뒤에 붙는 인자(기본은 모두 없음).** 차례는 이대로이고, 다른 낱말이나 다른 차례면 81로 끝난다. 켜지 않은 일의 지시와 도구 칸은 본체에 없다. 그래도 모델이 자체 리뷰, 격리 읽기, 공개 PR 리뷰를 부탁하면 연결기가 모르는 도구로 거절해 감독까지 가지 않는다.
+**뒤에 붙는 인자(기본은 모두 없음).** 차례는 이대로이고, 다른 낱말이나 다른 차례면 81로 끝난다. 켜지 않은 일의 지시와 도구 칸은 본체에 없다. 그래도 모델이 자체 리뷰, 격리 읽기, 공개 PR 리뷰를 부탁하거나 지난 일을 찾으면 연결기가 모르는 도구로 거절해 감독까지 가지 않는다.
 
 | 인자 | 켜는 일 | 먼저 켤 것 |
 |---|---|---|
 | `author` 또는 `publish` | 위의 변경, 자체 리뷰와 초안 PR | 감독의 작성 배정, `publish`는 자체 리뷰 배정까지 |
-| `reading`(앞의 인자 뒤) | 공개 PR의 글을 읽히는 지시(`## PR 읽기`)와 `start_worker`의 칸 `target`, `number`, `question`. 앞의 인자가 없어도 켜진다 | 감독의 격리 읽기 배정 |
-| `pull-review`(맨 끝) | 공개 PR의 코드를 리뷰에 맡기는 지시(`## PR 리뷰`)와 `start_worker`의 칸 `repository`, `number`. 앞의 인자가 없어도 켜진다 | 감독의 공개 PR 리뷰 배정 |
+| `reading`(앞의 인자 뒤) | 공개 PR이나 이슈의 글을 읽히는 지시(`## PR과 이슈 읽기`)와 `start_worker`의 칸 `target`, `kind`, `number`, `question`. 앞의 인자가 없어도 켜진다 | 감독의 격리 읽기 배정 |
+| `pull-review`(앞의 인자 뒤) | 공개 PR의 코드를 리뷰에 맡기는 지시(`## PR 리뷰`), `start_worker`의 칸 `repository`, `number`, 끝난 리뷰를 PR에 달아 달라는 부탁(`request_publication`). 앞의 인자가 없어도 켜진다 | 감독의 공개 PR 리뷰 배정 |
+| `search-memory`(앞의 인자 뒤) | 지난 진단과 장애를 찾는 지시(`## 지난 일 찾기`)와 도구 `search_memory`. 앞의 인자가 없어도 켜진다 | 감독의 `OLIVE_SEARCH_MEMORY=on` |
+| `reply-start`(맨 끝) | 맡긴 일의 첫 알림에 목적을 적는 지시와 `request_reply`의 칸 `purpose`. 앞의 인자가 없어도 켜진다 | 감독의 `OLIVE_REPLY_START`(아래 "시작 알림의 목적") |
 
 1. **자격:** 중계 폴더에서 `credential.sock`이 있는 실행 폴더(16진수 32자, `src/session/relay-layout.ts`)를 0.2초마다 찾는다. 상한은 없다(`session_start`가 언제 올지는 감독이 정하고, 제어 쪽은 자격 넘기기부터 첫 idle까지를 120초로 끊는다). 붙은 직후 상대 uid(SO_PEERCRED)가 제어 uid인지 보고, 준비 바이트 하나를 보낸 뒤 닫힐 때까지 읽는다(틀 없음, 상한 16,384바이트 = `CREDENTIAL_MAX_BYTES`). 값은 공백·제어 문자 없는 ASCII여야 한다. 붙는 중에 제어가 연결을 끊으면(ECONNRESET) 다시 찾지 않고 109로 끝난다(제어는 한 번만 넘긴다). 상대 pid는 쓰지 않는다(다른 컨테이너에서는 0으로 온다).
 2. **폴더:** `<본체 폴더>/<실행 이름>/{home,work,tmp}`(0700). 만들기 전에 본체 폴더 바로 아래에서 지금 실행(자격 소켓이 있던 실행 폴더 이름)이 아닌 실행 이름 폴더를 지운다(D-264의 본체 쪽, `src/body/sweep.ts`). 판단은 제어 쪽 지우기와 같은 `sweepRoot`(`src/session/sweep.ts`)이고 지금 실행만 남길 이름으로 넘긴다: 실행 이름인 실제 폴더만 지우고, 다른 이름은 남기고, 뿌리나 실행 이름 항목이 링크이거나 폴더가 아니면 더 지우지 않고 멈춘다. 폴더 안의 링크는 따라가지 않는다. 지우지 못해도 로그만 남기고 이어 간다(종료 코드는 그대로).
    - **첫 실행 상태:** 폴더를 만든 뒤 `home/.claude.json`(0600)을 새로 쓴다. 내용은 온보딩을 마침(`hasCompletedOnboarding`)과 `work` 폴더의 신뢰(`projects.<work>.hasTrustDialogAccepted`) 둘뿐이고 계정·자격은 없다(`src/body/config.ts`의 `claudeFirstRunState`). 빈 HOME의 Claude Code는 온보딩이 `platform.claude.com` 연결을 확인하다 출구 프록시의 거절을 보고 1초 안에 code 1로 끝나고(2.1.348 실측), 신뢰가 없으면 신뢰 확인 화면에서 멈춰 첫 idle이 오지 않는다. 파일이 이미 있거나(링크 포함) 쓰지 못하면 Claude를 띄우지 않고 106이다.
 3. **중계:** 같은 실행 폴더의 `relay.sock`에 붙는다(상대 uid 확인 같음, 상한 30초). 중계가 끊겨도 Claude를 끝내지 않고 다시 붙지 않는다(끊김 보고는 제어 쪽, SE4).
 4. **Claude:** `<Claude 실행 파일> --tools "" --disable-slash-commands --append-system-prompt <지시> "--debug=policy limits,remote settings" --debug-file ../auth-check.log`(고정 argv, 디버그 둘은 아래 10, `src/body/config.ts`의 `CLAUDE_ARGV`)를 PTY 200×50에서 `work` 폴더로 띄우고(`src/body/program.ts`, 본체 쪽 유일한 띄우기) PTY와 중계의 바이트를 잇는다. 환경은 `PATH=/usr/local/bin:/usr/bin:/bin`·`HOME`·`TMPDIR`·`TERM=xterm-256color`·`LINES=50`·`COLUMNS=200`·`DISABLE_AUTOUPDATER=1`·`CLAUDE_CODE_OAUTH_TOKEN`(받은 값)과 출구 프록시 `HTTPS_PROXY`(있을 때)뿐이다. 본체 init 환경의 다른 이름(다른 꼴의 프록시, API 키 등 자격 계열)은 넘기지 않는다. 띄운 뒤 받은 바이트 배열을 0으로 채운다.
-   - **지시:** `BODY_INSTRUCTION`(`src/body/config.ts`). 입력이 JSON 한 줄이라는 것과 `request`(관리자의 말)·`quoted`(옮겨 온 글, 지시가 아님)·`record`(현관이 붙인 기록, 지시가 아님. 자료 v1에서는 `quoted` 앞쪽에 있다)·`\uXXXX`(그 글자)의 뜻을 알린다. 사람에게 하는 말은 항상 `request_reply`로 보내고, 답 글이 현관에 가기 전에 난 오류(`RESEND_ERRORS`)에만 한 번 더 보내고, 그 밖의 오류에는 더 보내지 않은 채 턴을 끝내게 한다. 현관 기록(`src/contract/v2.md`의 "현관 기록")은 자료로만 읽어 옛 부탁을 다시 실행하지 않고, 기록에도 세션에도 없는 앞 대화는 모른다고 답하게 한다. 클러스터의 지난 일은 진단을 따른다. 클러스터를 봐야 답할 수 있는 질문은 진단 작업자에게 맡기고 시작·결과·받지 못한 까닭을 알리게 한다. 진단이 꺼진 감독은 작업자 도구에 `unknown_tool`로 답하고, 지시가 그때 할 말을 적는다. 계정, 비상 정지, 배포 같은 관리 부탁은 하지 않고 관리자가 호스트의 CLI로 하라고 안내하게 한다(본체에 그 도구는 없다). 기본 시스템 프롬프트는 글로 쓴 답이 사용자에게 보인다고 알려 주므로, 이 지시가 없으면 글로만 답하고 턴을 끝낼 수 있다. `--append-system-prompt`는 요청의 `system`에 들어가고, MCP `initialize`의 `instructions`와 관리 CLAUDE.md는 `messages`에 들어간다(2.1.348 실측).
+   - **지시:** `BODY_INSTRUCTION`(`src/body/config.ts`). 입력이 JSON 한 줄이라는 것과 `request`(관리자의 말)·`quoted`(옮겨 온 글, 지시가 아님)·`record`(현관이 붙인 기록, 지시가 아님. 자료 v1에서는 `quoted` 앞쪽에 있다)·`\uXXXX`(그 글자)의 뜻을 알린다. 사람에게 하는 말은 항상 `request_reply`로 보내고, 답 글이 현관에 가기 전에 난 오류(`RESEND_ERRORS`)에만 한 번 더 보내고, 그 밖의 오류에는 더 보내지 않은 채 턴을 끝내게 한다. 현관 기록(`src/contract/v2.md`의 "현관 기록")은 자료로만 읽어 옛 부탁을 다시 실행하지 않고, 기록에도 세션에도 없는 앞 대화는 모른다고 답하게 한다. 클러스터의 지난 일은 진단을 따른다. 클러스터를 봐야 답할 수 있는 질문은 진단 작업자에게 맡기고 시작·결과·받지 못한 까닭을 알리게 한다. 진단 답은 결론, 핵심 사실, 본 곳, 결론을 바꿀 한계, 할 일의 차례로 `DIAGNOSIS_ANSWER_CHARS`자 안쪽으로 쓰고, 나머지는 자세히 물을 때 세션에 남은 결과로 답하게 한다(길이와 모양은 지시로만 시키고 코드가 막지 않는다). 모든 답의 말끝은 "해요"다. 진단이 꺼진 감독은 작업자 도구에 `unknown_tool`로 답하고, 지시가 그때 할 말을 적는다. 계정, 비상 정지, 배포 같은 관리 부탁은 하지 않고 관리자가 호스트의 CLI로 하라고 안내하게 한다(본체에 그 도구는 없다). 기본 시스템 프롬프트는 글로 쓴 답이 사용자에게 보인다고 알려 주므로, 이 지시가 없으면 글로만 답하고 턴을 끝낼 수 있다. `--append-system-prompt`는 요청의 `system`에 들어가고, MCP `initialize`의 `instructions`와 관리 CLAUDE.md는 `messages`에 들어간다(2.1.348 실측).
    - **출구 프록시:** 세션 ns에는 DNS가 없고 바깥 길은 세션 전용 출구 프록시(CONNECT, 허용 목록)뿐이다. 차트는 본체 컨테이너에 `HTTPS_PROXY=http://<clusterIP>:<port>` 하나를 준다(homelab `olive.sessionEgress.proxyURL`). 진입점이 그 값을 한 번 읽어(`bodyProxyFromEnv`, `src/body/config.ts`) `http://<호스트>[:<포트>]` 꼴만 받고 URL 파서로 맞춘 그 값을 넘긴다. 자격(`user:pass@`)·경로·질의·조각·`http` 밖 scheme·공백이 있으면 Claude를 띄우지 않고 **81**이며 값은 로그에 남기지 않는다. 없으면 넘기지 않고 로그를 남긴 뒤 이어 간다(세션 ns 밖의 시험·로컬). Claude Code는 `https_proxy`·`HTTPS_PROXY`·`http_proxy`·`HTTP_PROXY` 차례로 처음 있는 값을 쓰고(공식 문서 network-config, 2.1.347 배포본에서 같은 차례 확인) 루프백 WebSocket은 프록시로 보내지 않는다. 본체 쪽 연결은 경로 유닉스 소켓과 MCP 연결기의 stdio뿐이라 `NO_PROXY`는 넘기지 않는다.
 5. **자격 값의 자리:** 메모리·소켓·Claude의 환경뿐이다. 디스크·로그·본체 init의 argv·환경에 두지 않는다(`test/body/init.test.ts`가 정확 일치 0을 본다).
 6. **끝내기(J3):** SIGTERM·SIGINT면 Claude에 SIGTERM, **4초** 안에 끝나지 않으면 SIGKILL, 그 뒤 0으로 끝난다. 본체 init 전체가 5초 안에 끝난다. 신호는 띄운 핸들로만 보낸다.
@@ -775,9 +782,9 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 본체의 Claude가 관리 설정(`config/claude/managed-mcp.json`)으로 인자·환경 없이 띄우는 stdio MCP 서버는 `src/main/body-mcp.ts`(`src/body/mcp.ts`)다. 본체 이미지에는 `/opt/olive/olive-body-mcp`로 들어 있다(위 "본체 이미지"). 환경을 읽지 않는다.
 
 - **중계 폴더:** 고정 경로 `/run/olive/relay`(`BODY_RELAY_DIR`, `src/session/relay-layout.ts`). 본체 init의 중계 폴더 인자도 이 값이어야 한다. 시험은 인자 하나(절대 경로)로 다른 폴더를 준다. 호출마다 실행 폴더 가운데 `tool.sock`이 있는 것을 찾고, 하나가 아니면 붙지 않는다(`control_unavailable`).
-- **프로토콜:** MCP 명세 2025-06-18의 가장 작은 부분: 줄 하나에 JSON-RPC 2.0 메시지 하나, `initialize`(요청한 판이 `2025-06-18`·`2025-03-26`·`2024-11-05`면 그 판, 아니면 `2025-06-18`), `ping`, `tools/list`(본체 init의 다섯째 인자가 없으면 `TOOLS`, `author`면 `AUTHOR_TOOLS`, `publish`면 `PUBLISH_TOOLS`. 맨 끝 인자가 `reading`이면 그 목록에 `withReading`을 더한 것), `tools/call`. 알림은 답하지 않는다. 모르는 메서드 -32601, 깨진 줄 -32700, 모르는 도구·객체가 아닌 인자 -32602. 인자가 65,536바이트를 넘으면 보내지 않고 `too_large`.
+- **프로토콜:** MCP 명세 2025-06-18의 가장 작은 부분: 줄 하나에 JSON-RPC 2.0 메시지 하나, `initialize`(요청한 판이 `2025-06-18`·`2025-03-26`·`2024-11-05`면 그 판, 아니면 `2025-06-18`), `ping`, `tools/list`(본체 init의 다섯째 인자가 없으면 `TOOLS`, `author`면 `AUTHOR_TOOLS`, `publish`면 `PUBLISH_TOOLS`. 그 뒤에 `reading`, `pull-review`, `search-memory`, `reply-start` 가 있으면 저마다 `withReading`, `withPulls`, `withMemory`, `withStarts` 를 더한 것), `tools/call`. 알림은 답하지 않는다. 모르는 메서드 -32601, 깨진 줄 -32700, 모르는 도구·객체가 아닌 인자 -32602. 인자가 65,536바이트를 넘으면 보내지 않고 `too_large`.
 - **상대 uid:** 보지 않는다(연결기는 제어 uid를 모른다). 중계 폴더는 제어 소유이고 본체에 읽기 전용이라 본체 안의 프로그램이 그 자리에 소켓을 만들 수 없다. 나가는 것은 도구 호출의 인자(모델이 준 것과 연결기가 내는 실패 글)와 턴 보고(턴의 식별자와 오류 이름)뿐이고 자격은 없다.
-- **턴 표시:** 글로만 답한 턴은 사람에게 아무것도 보내지 않으므로, 관리 훅이 숨은 도구 `turn_start`(`UserPromptSubmit`)와 `turn_end`(`Stop`·`StopFailure`)를 부른다. `request_reply` 호출이 0번인 채 `Stop`이 오면 한 번만 되돌린다. 실패했거나 기다리는 호출도 이미 게시됐을 수 있어 되돌리지 않는다. 게시 전에 확실히 거절된 호출(`NOT_POSTED`)만 세지 않는다. `StopFailure`가 오면 모델은 답할 수 없으므로, 호출이 0번인 턴의 사람에게 연결기가 `request_reply`로 정한 글 하나(`FAILURE_NOTICES`)를 보낸다. 그 인자는 글(`text`) 하나이고 오류 이름은 싣지 않는다. 감독은 `request_reply`에 까닭 이름의 칸(`turn_failure`)이 오면 떼어 기록 한 줄로 남기므로(`src/supervisor/runtime/boot.md` "실패한 턴의 까닭"), 모델의 호출에 이 칸이 있으면 제어에 넘기지 않고 `bad_arguments`로 거절하며 답 호출로 세지 않는다. 연결기가 턴 도중에 다시 떠 그 턴의 시작을 보지 못했을 때도 앞의 호출을 몰라 되돌리지도 글을 보내지도 않고, 로그에 따로 적는다. 이때 `stop_hook_active`가 참이 아닌 `Stop`은 앞 연결기가 되돌린 훅이 다시 온 것일 수 있어 턴의 끝으로 알리지 않는다. 그 턴의 실패나 되돌린 뒤의 `Stop`은 알린다. 알리지 않은 동안 제어는 다음 말을 미루고, 본체 init이 연결기를 잃은 세션을 끝내 새로 연다(위 "연결기 지켜보기"). 턴은 `prompt_id`로 가르고, 이미 끝난 턴이나 지금 턴이 아닌 턴의 끝은 다음 말을 여는 끝이면 버리고, 세션을 끝내는 실패면 글 없이 알리기만 한다. 되돌렸는데 `stop_hook_active`가 참이 아닌 `Stop`은 같은 훅이 다시 온 것이라 턴의 끝으로 보지 않는다. 턴이 시작할 때와 끝날 때(놓아준 `Stop`과 모든 `StopFailure`) 도구 소켓으로 제어에 알리고(`turn_report`, 위 "세션 입력"의 턴이 오류로 끝난 뒤), 실패를 알리는 글이 있으면 그 답을 받은 뒤에 알린다. 두 도구는 `tools/list`에 없고 모델이 부르면 -32602다. 훅의 동작은 Claude Code 판에 묶이므로 판을 바꾸면 다시 잰다.
+- **턴 표시:** 글로만 답한 턴은 사람에게 아무것도 보내지 않으므로, 관리 훅이 숨은 도구 `turn_start`(`UserPromptSubmit`)와 `turn_end`(`Stop`·`StopFailure`)를 부른다. `request_reply` 호출이 0번인 채 `Stop`이 오면 한 번만 되돌린다. 실패했거나 기다리는 호출도 이미 게시됐을 수 있어 되돌리지 않는다. 게시 전에 확실히 거절된 호출(`NOT_POSTED`)만 세지 않는다. `StopFailure`가 오면 모델은 답할 수 없으므로, 호출이 0번인 턴의 사람에게 연결기가 `request_reply`로 정한 글 하나(`FAILURE_NOTICES`)를 보낸다. 그 인자는 글(`text`)과 정한 오류 이름(`turn_failure`)이고, 글에는 오류 이름을 쓰지 않는다. 감독은 `request_reply`에 까닭 이름의 칸(`turn_failure`)이 오면 떼어 기록 한 줄로 남기므로(`src/supervisor/runtime/boot.md` "실패한 턴의 까닭"), 모델의 호출에 이 칸이 있으면 제어에 넘기지 않고 `bad_arguments`로 거절하며 답 호출로 세지 않는다. 연결기가 턴 도중에 다시 떠 그 턴의 시작을 보지 못했을 때도 앞의 호출을 몰라 되돌리지도 글을 보내지도 않고, 로그에 따로 적는다. 이때 `stop_hook_active`가 참이 아닌 `Stop`은 앞 연결기가 되돌린 훅이 다시 온 것일 수 있어 턴의 끝으로 알리지 않는다. 그 턴의 실패나 되돌린 뒤의 `Stop`은 알린다. 알리지 않은 동안 제어는 다음 말을 미루고, 본체 init이 연결기를 잃은 세션을 끝내 새로 연다(위 "연결기 지켜보기"). 턴은 `prompt_id`로 가르고, 이미 끝난 턴이나 지금 턴이 아닌 턴의 끝은 다음 말을 여는 끝이면 버리고, 세션을 끝내는 실패면 글 없이 알리기만 한다. 되돌렸는데 `stop_hook_active`가 참이 아닌 `Stop`은 같은 훅이 다시 온 것이라 턴의 끝으로 보지 않는다. 턴이 시작할 때와 끝날 때(놓아준 `Stop`과 모든 `StopFailure`) 도구 소켓으로 제어에 알리고(`turn_report`, 위 "세션 입력"의 턴이 오류로 끝난 뒤), 실패를 알리는 글이 있으면 그 답을 받은 뒤에 알린다. 두 도구는 `tools/list`에 없고 모델이 부르면 -32602다. 훅의 동작은 Claude Code 판에 묶이므로 판을 바꾸면 다시 잰다.
 - 표준 출력은 MCP 메시지만 싣는다. 기록(도구마다의 결과 이름, 되돌림·놓아줌, `StopFailure` 오류 이름. 인자·결과 없이)은 PID 1의 표준 오류(`/proc/1/fd/2`, 파드 로그)에 쓰고, 쓰지 못하면(가득 찬 파이프 포함. 기다리지 않는다) 자기 표준 오류에 쓴다. 표준 입력이 끝나면 하던 호출을 마치고 0으로, 인자가 틀리면 2로 끝난다.
 
 ## 감독 진입점
@@ -889,14 +896,14 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 
 ### 환경
 
-빈 값은 없는 것과 같다. 경로 칸은 절대 경로여야 한다. 꼴이 틀린 값도 91이다. 차례는 진입점이 보는 차례다(`test/supervisor/runtime/entry.test.ts`가 대조한다). 마지막 스물일곱 줄(`OLIVE_ACCOUNT_NAME`·`OLIVE_ACCOUNT_REVISION`·`OLIVE_PROFILE_REVISIONS`·`OLIVE_TEST_JOBS`·`OLIVE_TEST_FRONTDOOR`·`OLIVE_LIVE_FRONTDOOR`·`OLIVE_FRONTDOOR_NAMESPACE`·`OLIVE_FRONTDOOR_KEY_FILE`·`OLIVE_V2_SIGNING_KEY_FILE`·`OLIVE_TEST_REPLY`·`OLIVE_LEDGER_COPY_NAMESPACE`·`OLIVE_ACCOUNT_REGISTRY_FILE`, `OLIVE_DIAGNOSIS_*` 일곱, `OLIVE_AUTHOR_*` 둘, `OLIVE_REVIEW_*` 둘, `OLIVE_READER_*` 둘, `OLIVE_PULL_REVIEW_*` 둘)만 없어도 된다. `OLIVE_DIAGNOSIS_*`는 모두 있거나 모두 비어야 하고(아래 "진단 배정"), `OLIVE_AUTHOR_*`, `OLIVE_REVIEW_*`, `OLIVE_READER_*`, `OLIVE_PULL_REVIEW_*`도 저마다 그렇다(아래 "작성 배정", "자체 리뷰 배정", "격리 읽기 배정", "공개 PR 리뷰 배정"). 그중 `OLIVE_FRONTDOOR_NAMESPACE`·`OLIVE_FRONTDOOR_KEY_FILE`·`OLIVE_V2_SIGNING_KEY_FILE`은 실제 현관을 고를 때만 읽고 그때는 필수다.
+빈 값은 없는 것과 같다. 경로 칸은 절대 경로여야 한다. 꼴이 틀린 값도 91이다. 차례는 진입점이 보는 차례다(`test/supervisor/runtime/entry.test.ts`가 대조한다). 마지막 서른세 줄(`OLIVE_ACCOUNT_NAME`·`OLIVE_ACCOUNT_REVISION`·`OLIVE_PROFILE_REVISIONS`·`OLIVE_TEST_JOBS`·`OLIVE_TEST_FRONTDOOR`·`OLIVE_LIVE_FRONTDOOR`·`OLIVE_FRONTDOOR_NAMESPACE`·`OLIVE_FRONTDOOR_KEY_FILE`·`OLIVE_V2_SIGNING_KEY_FILE`·`OLIVE_TEST_REPLY`·`OLIVE_LEDGER_COPY_NAMESPACE`·`OLIVE_ACCOUNT_REGISTRY_FILE`·`OLIVE_ACCOUNT_RECORD`·`OLIVE_ACCOUNT_SWITCHING`·`OLIVE_ACCOUNT_REVISIONS`·`OLIVE_MEMO_KEEP`·`OLIVE_SEARCH_MEMORY`·`OLIVE_REPLY_START`, `OLIVE_DIAGNOSIS_*` 일곱, `OLIVE_AUTHOR_*` 둘, `OLIVE_REVIEW_*` 둘, `OLIVE_READER_*` 둘, `OLIVE_PULL_REVIEW_*` 둘)만 없어도 된다. `OLIVE_DIAGNOSIS_*`는 모두 있거나 모두 비어야 하고(아래 "진단 배정"), `OLIVE_AUTHOR_*`, `OLIVE_REVIEW_*`, `OLIVE_READER_*`, `OLIVE_PULL_REVIEW_*`도 저마다 그렇다(아래 "작성 배정", "자체 리뷰 배정", "격리 읽기 배정", "공개 PR 리뷰 배정"). 그중 `OLIVE_FRONTDOOR_NAMESPACE`·`OLIVE_FRONTDOOR_KEY_FILE`·`OLIVE_V2_SIGNING_KEY_FILE`은 실제 현관을 고를 때만 읽고 그때는 필수다.
 
 | 이름 | 뜻 | 출처 | 없을 때 |
 |---|---|---|---|
 | `OLIVE_SUPERVISOR_PORT` | 듣는 TCP 포트(1~65535). 주소는 코드 상수 `0.0.0.0` | 차트(값 8443) | 91 |
 | `OLIVE_LEDGER_DIR` | 장부 폴더(PVC). 파일 이름은 코드 상수 `supervisor.db`. 장부 초기화 진입점도 같은 이름을 읽는다 | 차트 | 91, 장부가 없거나 열리지 않으면 94 |
 | `OLIVE_SIGNING_KEY_DIR` | 그 안의 `supervisor-signing.key`(Ed25519 개인 키 PEM) | 차트(폴더). 파일 이름은 차트 짝(N5c)에서 Secret 키 이름과 맞춘다 | 91, 파일이 없으면 92 |
-| `OLIVE_ACCOUNTS_DIR` | 계정 폴더(`<별칭>/<키 이름>`) | 차트 | 91 |
+| `OLIVE_ACCOUNTS_DIR` | 계정 폴더(`<별칭>/<키 이름>`). 자격 옆의 토큰 발급 기록 `<별칭>/TOKEN_ISSUE`도 읽는다(없어도 뜬다. `src/supervisor/accounts/account-judge.md` "하루 글이 읽는 안내 줄") | 차트 | 91 |
 | `OLIVE_TLS_DIR` | 그 안의 `tls.crt`·`tls.key` | 차트(PKI가 켜진 때만. 진입점에는 필수) | 91, 파일이 없으면 92 |
 | `OLIVE_TRUST_DIR` | 그 안의 `ca-bundle.pem` | 차트(같은 조건부) | 91, 파일이 없으면 92 |
 | `OLIVE_REGISTRY_FILE` | 등록표 문서 파일(D-63) | 차트 짝(N5c) | 91, 읽지 못하거나 거절되면 93 |
@@ -915,7 +922,13 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 | `OLIVE_V2_SIGNING_KEY_FILE` | 감독의 v2 효과 서명 개인 키 파일(Ed25519 개인 키 PEM, D-200). v1 서명 키(`OLIVE_SIGNING_KEY_DIR`)와 따로인 새 키다 | 차트 짝(Infisical → Secret 마운트, O08 F4) | 실제 현관일 때만 읽는다. 그때 없거나 상대 경로면 91, 파일을 읽지 못하거나 비었거나 Ed25519 개인 키가 아니면 91 |
 | `OLIVE_TEST_REPLY` | 시험 고정 답(D-233). `on`이면 실제 현관에서 새로 queued로 확정한 `admin` 입력마다 고정 문구의 답 글 하나를 낸다(아래 "시험 고정 답"). 없거나 빈 값·`off`면 꺼짐이고 표식 배정·처리 루프를 만들지 않는다. **`on`은 `OLIVE_ENVIRONMENT`가 `vm`과 글자까지 같고 `OLIVE_LIVE_FRONTDOOR=on`이며 시험 현관 대역이 꺼졌을 때만 받는다.** `OLIVE_TEST_JOBS`를 요구하지도 켜지도 않는다 | 차트(VM 값에서만. 운영 값에서 켠 것을 거절하는 CI는 homelab의 일) | 꺼짐. `on`·`off` 밖의 값, 그리고 조건 밖의 `on`은 91 |
 | `OLIVE_LEDGER_COPY_NAMESPACE` | 장부 사본 작업(D-266)의 네임스페이스. 사본 작업 인증서 URI(`spiffe://olive.internal/ns/<ns>/ledger-copy`)의 ns와 글자까지 대조하고, 있을 때만 같은 TLS 포트에서 사본을 내준다(아래 "장부 사본 작업") | 차트 짝(homelab, 사본 작업을 켜는 PR. 아직 없다) | 사본 내주기 없음: 사본 작업 인증서는 `identity_mismatch`로 끊긴다. 네임스페이스 꼴이 아니면 91 |
-| `OLIVE_ACCOUNT_REGISTRY_FILE` | 계정 등록 설정 파일의 절대 경로. 계정 이름, 켬과 끔, 방식, 역할의 차례만 담는다(꼴은 `src/supervisor/accounts/account-judge.md` "등록 설정"). **관리 통로의 계정 명령만 본다:** 배정과 본체는 `OLIVE_ACCOUNT_NAME`의 고정 계정으로 돌고, 이 파일이 있어도 계정이 스스로 바뀌지 않는다. 기동 때 한 번 읽으므로 고친 뒤에는 감독을 다시 띄운다 | 차트(계정을 둘 이상 등록할 때) | 파일을 읽지 않는다. `OLIVE_ACCOUNT_NAME`이 있으면 그 고정 계정 하나가 등록이고, 그것도 없으면 등록은 0개다. 상대 경로, 읽기 실패, 10초 넘김, 크기 상한(`registry.ts`의 `ACCOUNT_REGISTRY_LIMITS`) 넘김, 틀린 설정은 91. `OLIVE_ACCOUNT_NAME`이 있는데 그 계정이 설정에서 빠지거나 꺼져 있어도 91 |
+| `OLIVE_ACCOUNT_REGISTRY_FILE` | 계정 등록 설정 파일의 절대 경로. 계정 이름, 켬과 끔, 방식, 역할의 차례만 담는다(꼴은 `src/supervisor/accounts/account-judge.md` "등록 설정"). **관리 통로의 계정 명령과 `OLIVE_ACCOUNT_SWITCHING=on`인 배정과 본체의 새 세션만 본다:** 그 밖에는 `OLIVE_ACCOUNT_NAME`의 고정 계정으로 돌고, 이 파일만으로 계정이 스스로 바뀌지 않는다. 기동 때 한 번 읽으므로 고친 뒤에는 감독을 다시 띄운다 | 차트(계정을 둘 이상 등록할 때) | 파일을 읽지 않는다. `OLIVE_ACCOUNT_NAME`이 있으면 그 고정 계정 하나가 등록이고, 그것도 없으면 등록은 0개다. 상대 경로, 읽기 실패, 10초 넘김, 크기 상한(`registry.ts`의 `ACCOUNT_REGISTRY_LIMITS`) 넘김, 틀린 설정은 91. `OLIVE_ACCOUNT_NAME`이 있는데 그 계정이 설정에서 빠지거나 꺼져 있어도 91 |
+| `OLIVE_ACCOUNT_RECORD` | `on`이면 진단과 본체의 모델이 실패한 까닭을 그 실행의 계정 상태로 장부에 적고, 모델이 다시 답하면 한도를 지운다(아래 "계정"). `off`는 없는 것과 같다. **고정 글마다 까닭 칸을 싣는 본체와 제어가 운영에서 돈 뒤에 켠다:** 그 앞의 본체나 제어면 실패 안내가 성공으로 세어진다(위 "본체와 제어의 판을 함께 올리고 함께 되돌린다"). 감독이 다시 뜨며 시계가 물러나 지금보다 뒤로 읽히는 성공은 적지 않는다. **이것만으로 배정과 본체는 그대로다:** 적힌 상태가 실제로 쓰는 계정을 바꾸는 것은 `OLIVE_ACCOUNT_SWITCHING=on`일 때다 | 차트(계정 상태를 적기 시작할 때) | 적지 않는다. `on`·`off`가 아닌 값은 91 |
+| `OLIVE_ACCOUNT_SWITCHING` | `on`이면 진단과 격리 읽기의 다음 배정이 등록 설정의 차례와 장부의 계정 상태로 고른 계정으로 나간다. 고를 계정이 없거나 상태를 읽지 못하면 배정하지 않고 기다린다(`src/supervisor/accounts/account-judge.md` "고른 계정을 쓰는 곳"). 본체도 새 세션을 열 때 같은 상태로 고른다: 저절로 바뀌는 것은 60분에 한 번이고(관리자가 고른 계정은 예외), 도는 세션은 그대로다. **본체가 자기 실패로 자기 계정을 막으면 감독이 그 세션을 바로 끝낸다(등록하지 못한 답 글이나 끝나지 않은 도구 호출이 있으면 최대 10분 기다린다):** 갈 계정이 있으면 그 계정으로 새 세션이 열리고, 없으면 아래의 안내가 나간다(`src/supervisor/dispatch/session-loop.md` "계정 막힘"). 어느 쪽이든 그 대화의 문맥은 새 세션으로 넘어가지 않는다. 앞 차례의 계정으로는 풀리는 시각이 지났거나 새 업무일이 시작했을 때 돌아간다(`src/supervisor/accounts/account-judge.md` "앞 계정으로 돌아가는 때"). 작성, 리뷰는 그대로다. 모든 계정이 막혀 본체의 세션을 열지 못하는 동안에는, 실제 현관이면 감독이 관리자의 말마다 "지금은 답할 수 없어요."로 시작하는 안내를 하나 내고 그 말을 닫는다(`src/supervisor/dispatch/session-loop.md` "쓸 계정이 없는 동안의 안내"). **안내한 말은 계정이 풀려도 처리하지 않는다.** **본체 후보 모두의 추가 과금(usage credits)이 꺼졌음을 확인하기 전에는 켜지 않는다:** 감독은 추가 과금이 켜진 구독을 가려내지 못해, 넘어간 계정이 한도 뒤에도 돈을 내며 돌 수 있다. **되돌리기:** 이 값을 `off`로 바꾸는 것은 안전하다: 새 안내만 멈추고, 이미 등록했지만 현관의 답을 보지 못한 안내는 끈 감독도 이어 묻는다. 켠 뒤에 이 안내를 모르는 앞 이미지로 되돌리면 안내한 말이 뒤늦게 처리될 수 있다. 켠 감독은 1분마다 구독 계정의 상태 줄을 로그에 낸다(아래 "계정"). `off`는 없는 것과 같다. **`on`은 `OLIVE_ACCOUNT_RECORD=on`일 때만 받는다** | 차트(계정 둘 이상의 자격을 붙인 뒤) | 고정 계정으로 배정하고 세션을 연다. `on`·`off`가 아닌 값, 적기를 켜지 않은 `on`은 91. 켰는데 켜진 후보가 없거나, 진단이나 본체의 후보에 판이나 자격 키가 없어도 91(`accountSwitching:<역할>:<까닭>`) |
+| `OLIVE_ACCOUNT_REVISIONS` | 계정마다의 자격 판. JSON 객체 `{ "<별칭>": "<revision>" }`. 계정 바꾸기를 켰을 때 고른 계정의 자격 참조에 싣는다. 고정 계정의 판은 `OLIVE_ACCOUNT_REVISION`이라 적지 않아도 되고, 적으면 같아야 한다. 계정 Secret을 바꾸는 사람 PR이 그 별칭의 값을 함께 올린다 | 차트(계정 둘 이상의 자격을 붙일 때) | 고정 계정의 판만 안다. 객체가 아니거나, 별칭이나 revision의 꼴이 틀리거나, 거듭된 별칭이거나, 고정 계정의 판과 다르면 꺼져 있어도 91 |
+| `OLIVE_MEMO_KEEP` | `on`이면 완료된 진단의 메모를 부탁받은 때부터 30일 남긴다. `purge`면 담지 않고 남은 메모를 모두 지운다. `off`는 없는 것과 같다(아래 "진단 메모 보관") | 차트(메모를 남기기 시작할 때) | 담지 않는다. 이미 담긴 메모의 만료와 잊기는 그대로 돈다. `on`·`off`·`purge`가 아닌 값은 91 |
+| `OLIVE_SEARCH_MEMORY` | `on`이면 본체가 지난 진단과 장애를 찾는 도구 `search_memory`를 잇는다. `off`는 없는 것과 같다(아래 "지난 일 찾기") | 차트(지난 일을 찾게 할 때. 본체 init의 인자보다 먼저) | 찾지 않는다(`unknown_tool`). `on`·`off`가 아닌 값은 91 |
+| `OLIVE_REPLY_START` | `on`이면 본체가 시작 알림이라고 적은 글을 현관에 `purpose: "start"`로 낸다. `off`는 없는 것과 같다(아래 "시작 알림의 목적"). **현관이 `start`를 받는 판일 때만 켠다** | 차트(시작 알림과 답을 가르기 시작할 때) | 모든 글을 `answer`로 낸다. 본체가 적은 목적은 보지 않는다. `on`·`off`가 아닌 값은 91 |
 | `OLIVE_DIAGNOSIS_PROGRAM_LIMIT_MS` | 진단 프로그램이 스스로 멈추고 그때까지 본 것을 메모로 내는 상한(ms). 예 `300000`(5분). **감독이 강제하지 않는다:** 계약 v1에 실행기로 보낼 칸이 없어 프로그램이 자기 값으로 지킨다. 프로그램의 값과 같게 적는다 | 차트(진단을 켜는 값) | 진단 꺼짐. 아래 일곱 가운데 일부만 있거나, 1~9자리 양의 정수가 아니면 91 |
 | `OLIVE_DIAGNOSIS_ASSIGN_DEADLINE_MS` | 배정 시각부터 실행의 기한까지(ms). 예 `420000`(7분). 이 시각을 넘기면 감독이 멈추고 실행기가 결과를 버린다. 프로그램 상한 + 60,000 이상이어야 한다 | 차트(진단을 켜는 값) | 위와 같음. 여유가 1분보다 짧으면 91 |
 | `OLIVE_DIAGNOSIS_RUN_TOKENS` | 실행 하나의 예산(토큰). 예 `200000`. 감독은 장부에 적고, 도는 동안의 사용량은 프로그램이 지킨다 | 차트(진단을 켜는 값) | 위와 같음 |
@@ -926,11 +939,11 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 | `OLIVE_AUTHOR_ASSIGN_DEADLINE_MS` | 작성 배정 시각부터 실행의 기한까지(ms). 예 `2700000`(45분). 40분(`2400000`)보다 커야 한다: 작성 프로그램의 단계 상한을 더한 값(`src/supervisor/runtime/author-assign.ts`의 `AUTHOR_DEADLINE_MIN_MS`)이다. 이 시간 동안 진단도 기다린다 | 차트(작성을 켜는 값) | 작성 꺼짐. 둘 가운데 하나만 있거나, 1~9자리 양의 정수가 아니거나, 40분 이하면 91 |
 | `OLIVE_AUTHOR_RUN_TOKENS` | 작성 실행 하나의 예산(토큰). 감독은 장부에 적고 관리자 입력의 예산 합 한도에 더한다. 도는 동안의 사용량은 감독이 강제하지 않는다 | 차트(작성을 켜는 값) | 위와 같음(기한의 40분 조건은 빼고) |
 | `OLIVE_REVIEW_ASSIGN_DEADLINE_MS` | 자체 리뷰의 배정 시각부터 실행의 기한까지(ms). 예 `1500000`(25분). 20분(`1200000`)보다 커야 한다: 역할 프로그램의 단계 상한을 더한 값(`src/supervisor/runtime/review-assign.ts`의 `REVIEW_DEADLINE_MIN_MS`)이다. 이 시간 동안 진단도 기다린다 | 차트(자체 리뷰를 켜는 값) | 자체 리뷰 꺼짐. 둘 가운데 하나만 있거나, 1~9자리 양의 정수가 아니거나, 20분 이하이거나, 작성이 꺼져 있으면 91 |
-| `OLIVE_REVIEW_RUN_TOKENS` | 자체 리뷰 실행 하나의 예산(토큰). 감독은 장부에 적고 관리자 입력의 예산 합 한도에 더한다. 도는 동안의 사용량은 감독이 강제하지 않는다 | 차트(자체 리뷰를 켜는 값) | 위와 같음(기한의 20분 조건은 빼고) |
+| `OLIVE_REVIEW_RUN_TOKENS` | 자체 리뷰 실행 하나의 예산(토큰). `100000` 이상이어야 한다: 가장 큰 리뷰 한 번의 어림 68,000에 여유를 둔 값(`src/supervisor/runtime/review-assign.ts`의 `REVIEW_RUN_TOKENS_MIN`)이다. 감독은 장부에 적고 관리자 입력의 예산 합 한도에 더한다. 도는 동안의 사용량은 감독이 강제하지 않는다 | 차트(자체 리뷰를 켜는 값) | 위와 같음(기한의 20분 조건은 빼고). `100000`보다 작아도 91 |
 | `OLIVE_READER_ASSIGN_DEADLINE_MS` | 격리 읽기의 배정 시각부터 실행의 기한까지(ms). 권하는 값은 `480000`(8분)이다. 7분(`420000`) 이상이어야 한다: 역할 프로그램의 단계 상한에 여유를 더한 값(`src/supervisor/runtime/reader-assign.ts`의 `READER_DEADLINE_MIN_MS`)이다. 이 시간 동안 진단과 작성도 기다린다 | 차트(격리 읽기를 켜는 값) | 격리 읽기 꺼짐. 둘 가운데 하나만 있거나, 1~9자리 양의 정수가 아니거나, 7분보다 짧거나, 진단이 꺼져 있으면 91 |
-| `OLIVE_READER_RUN_TOKENS` | 격리 읽기 실행 하나의 예산(토큰). 예 `200000`. 이 값은 예약량이다: 감독은 장부에 적고 관리자 입력의 예산 합 한도에 더한다. 사용량은 역할 프로그램이 이 값과 상관없이 제 고정 상한(`src/reader/limits.ts`의 `READER_LIMITS.tokens`)으로 판정한다 | 차트(격리 읽기를 켜는 값) | 위와 같음(기한의 7분 조건은 빼고). 역할의 고정 상한보다 작아도 91 |
+| `OLIVE_READER_RUN_TOKENS` | 격리 읽기 실행 하나의 예산(토큰). 예 `200000`. 이 값은 예약량이다: 감독은 장부에 적고 관리자 입력의 예산 합 한도에 이 값의 두 배를 더한다(입력 하나가 PR과 이슈를 하나씩 읽힐 수 있다). 사용량은 역할 프로그램이 이 값과 상관없이 제 고정 상한(`src/reader/limits.ts`의 `READER_LIMITS.tokens`)으로 판정한다 | 차트(격리 읽기를 켜는 값) | 위와 같음(기한의 7분 조건은 빼고). 역할의 고정 상한보다 작아도 91 |
 | `OLIVE_PULL_REVIEW_ASSIGN_DEADLINE_MS` | 공개 PR 리뷰의 배정 시각부터 실행의 기한까지(ms). 권하는 값은 `1320000`(22분)이다. 20분(`1200000`)보다 커야 한다: 역할이 내놓은 상한(`src/reviewer/pull-limits.ts`의 `PULL_LIMITS`)이다. 이 시간 동안 다른 작업자도 기다린다 | 차트(공개 PR 리뷰를 켜는 값) | 공개 PR 리뷰 꺼짐. 둘 가운데 하나만 있거나, 1~9자리 양의 정수가 아니거나, 20분 이하이거나, 진단이 꺼져 있으면 91 |
-| `OLIVE_PULL_REVIEW_RUN_TOKENS` | 공개 PR 리뷰 실행 하나의 예산(토큰). 감독은 장부에 적고 관리자 입력의 예산 합 한도에 더한다. 도는 동안의 사용량은 감독이 강제하지 않는다 | 차트(공개 PR 리뷰를 켜는 값) | 위와 같음(기한의 20분 조건은 빼고) |
+| `OLIVE_PULL_REVIEW_RUN_TOKENS` | 공개 PR 리뷰 실행 하나의 예산(토큰). `100000` 이상이어야 한다: 가장 큰 리뷰 한 번의 어림 68,000에 여유를 둔 값(`src/supervisor/runtime/review-assign.ts`의 `REVIEW_RUN_TOKENS_MIN`)이다. 감독은 장부에 적고 관리자 입력의 예산 합 한도에 더한다. 도는 동안의 사용량은 감독이 강제하지 않는다 | 차트(공개 PR 리뷰를 켜는 값) | 위와 같음(기한의 20분 조건은 빼고). `100000`보다 작아도 91 |
 
 서명 키는 경로만 환경에서 읽고 PEM 값은 감독에만 붙인 Secret 파일에서 읽는다(아래 "공개 저장소"). 실제 현관의 키 둘도 같다: 환경은 파일 경로만 주고, 키 내용은 기록·오류 글에 싣지 않는다.
 
@@ -956,7 +969,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 - **조립에 넘기는 것:** 필수 이웃은 현관 하나(`front-door`, D-222. 관측 중계가 감독에 붙는 길이 생기면 그 조각에서 다시 넣는다), 배정의 출처는 계약의 출처 이름 둘(`admin`·`alert`, `frontDoorOriginOf`), 현관 네임스페이스(`OLIVE_FRONTDOOR_NAMESPACE`, 연결 서버의 현관 신원 대조).
 - **현관 답 기다림:** 링크가 현관에 묻는 답(정지 기록·작업 조회)은 복원 단계 기한(30초)보다 5초 짧은 25초까지 기다린다. 붙었지만 답하지 않는 현관이면 1단계(정지 기록)는 모름이고 다음 주기에 같은 단계를 다시 부른다(재시작 없음). 4단계(작업 조회)는 답 없는 게시를 `unknown`으로 적고 넘어가며, 게시 여럿이 기한 하나를 나눠 쓰므로 둘 이상이 멎으면 단계 기한을 넘겨 96이다(`boot.md` "현관(O08)").
 - **운영 연결은 olive 밖의 허용도 필요하다:** 감독 env와 현관 재료는 homelab 차트의 `frontDoor.live`가 렌더한다. 운영 연결에는 homelab 차트 CI와 봇 링크의 운영 이름 허용도 필요하다(둘 다 실제 현관을 시험 클러스터 이름에서만 받는다).
-- **출력 생산자는 둘이다:** 출력 송신기(`src/supervisor/frontdoor/outputs.ts`)와 감독이 스스로 만든 답 글을 저장·등록하는 내부 연산(`src/supervisor/frontdoor/reply-candidates.ts`, D-233, 장부 판 17)을 부르는 곳은 시험 클러스터의 고정 답 도구(아래 "시험 고정 답")와 request_reply 처리기 후보(`src/supervisor/frontdoor/reply-tool.ts`) 둘이다. 처리기 후보와 그 다시 내기 루프(`src/supervisor/frontdoor/output-retry.ts`)는 세션 정책과 실제 현관이 함께 있을 때만 조립에 이어진다(세션 실행기의 `tool_call` 처리, `src/supervisor/runtime/boot.md` "세션 입출력 받기·보내기", `test/supervisor/frontdoor/outputs.test.ts`의 정적 시험). 게시 도구의 처리기(`src/supervisor/frontdoor/publication-tool.md`)도 송신기를 만들고, 작성과 자체 리뷰가 모두 켜진 감독에만 이어진다. 기본은 꺼짐이라 게시 후보는 나가지 않는다. 현관의 후보 내용 조회는 자체 등록, 작업자 결과 보고, 낸 게시 후보의 변경 묶음 세 갈래로 판정한다(`src/contract/v2.md` "후보 내용 조회", `boot.md`).
+- **출력 생산자는 셋이다:** 출력 송신기(`src/supervisor/frontdoor/outputs.ts`)와 감독이 스스로 만든 답 글을 저장·등록하는 내부 연산(`src/supervisor/frontdoor/reply-candidates.ts`, D-233, 장부 판 17)을 부르는 곳은 시험 클러스터의 고정 답 도구(아래 "시험 고정 답"), request_reply 처리기 후보(`src/supervisor/frontdoor/reply-tool.ts`), 고정 안내(`src/supervisor/frontdoor/blocked-notice.ts`. 쓸 계정이 없다는 안내는 `OLIVE_ACCOUNT_SWITCHING=on`일 때만, 앞 세션이 끝맺지 못한 말의 안내는 늘) 셋이다. 처리기 후보와 그 다시 내기 루프(`src/supervisor/frontdoor/output-retry.ts`)는 세션 정책과 실제 현관이 함께 있을 때만 조립에 이어진다(세션 실행기의 `tool_call` 처리, `src/supervisor/runtime/boot.md` "세션 입출력 받기·보내기", `test/supervisor/frontdoor/outputs.test.ts`의 정적 시험). 게시 도구의 처리기(`src/supervisor/frontdoor/publication-tool.md`)도 송신기를 만들고, 작성과 자체 리뷰가 모두 켜졌거나 공개 PR 리뷰가 켜진 감독에만 이어진다. 기본은 꺼짐이라 게시 후보는 나가지 않는다. 현관의 후보 내용 조회는 자체 등록, 작업자 결과 보고, 낸 게시 후보(변경 묶음, 공개 PR 리뷰의 내용) 세 갈래로 판정한다(`src/contract/v2.md` "후보 내용 조회", `boot.md`).
 - **답 글은 봇의 공개 검사가 막을 꼴을 가려 나간다:** 봇은 Discord에 올리기 전에 글을 검사하고, 하나라도 걸리면 답 전체를 버린다. 그래서 request_reply 처리기가 답을 보관하기 전에 `src/supervisor/frontdoor/public-check.ts`를 지난다. 진단 설정과 무관하게 늘 한다. 가린 뒤 봇과 같은 판정의 사본으로 다시 보고, 그래도 걸리면 안내 글을 낸다. 관측 중계와 진단 메모는 이것을 지나지 않는다(진단은 파드 주소를 봐야 한다).
   - **가려서 내는 것:** 이메일, 사설 IP, `/home/`·`/Users/`·`/root/` 경로, 17~20자리 숫자, tailnet 이름과 주소를 `[masked:종류]`로 바꾼다. 이런 값이 든 답에서는 접속 정보(`사용자:비밀번호@주소`)의 `@` 앞도 통째로 가린다.
   - **답 전체가 안내 글이 되는 것:** GitHub 토큰, `sk-` 키, 개인 키의 머리줄, `"refresh_token":` 칸 가운데 하나라도 있는 답이다. 봇의 꼴은 비밀의 머리나 이름만 짚으므로 그 자리만 가리면 나머지가 나간다. 조각으로 쪼갠 tailnet 이름과 주소, 비밀번호에 `/`나 `@`가 든 것처럼 어디까지인지 알 수 없는 접속 정보도 같다. `https://…/pkg@1.2.3`처럼 경로에 `@`가 든 주소도 이것과 구별되지 않는다.
@@ -971,7 +984,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 시험 클러스터에서 실제 현관이 감독의 답 글을 끝까지(후보 조회 → 봇의 조립·발송) 확인하게 하는 시험 도구다(D-233). 코드는 진입점(`settingsFromEnv`의 `OLIVE_TEST_REPLY`), 도구(`src/supervisor/frontdoor/test-reply.ts`), 조립(`boot.ts`의 `testReplyOn`), 장부 판 18(`0018-frontdoor-test-reply-marks`)이다.
 
 - **켜기:** `OLIVE_TEST_REPLY=on`이고 `OLIVE_ENVIRONMENT`가 시험 클러스터 이름 **`vm`**과 글자까지 같고 실제 현관(`OLIVE_LIVE_FRONTDOOR=on`)이며 시험 현관 대역이 꺼졌을 때만이다. 하나라도 아니면 아무 파일도 읽기 전에 **91**이다. `OLIVE_TEST_JOBS`를 요구하지도 켜지도 않고 관리 소켓 명령도 그대로다(`test-reply` 명령은 없다). 켜졌는지는 기동 기록 `test_reply mode=on|off`에 남는다. 실제 현관을 받는 운영 이름(`prod`)에서도 이 값의 `on`은 91이다(위 "실제 현관"의 "시험 길은 `vm` 하나뿐이다").
-- **하는 일:** 허용 기간에 실제 현관에서 새로 `queued`로 확정된 `admin` 입력 한 건마다 고정 문구 하나(`{"v":1,"text":"시험 답입니다."}`, 37바이트)의 답 글을 그 입력에 낸다. 자유 문구·목적지·작업자·모델을 받지 않는다. 입력을 적용하는 트랜잭션에 대기 표식(판 18: 그때의 두 세대, 호출 키, 한 번 배정한 출력 `job_id`)을 함께 적고, 수신 처리는 바로 `job_status`로 답한다. 링크 밖의 처리 루프(박자 주기, 한 바퀴 4건까지)가 표식으로 답 글 내부 연산을 부른다. 허용 전에 받은 입력(과거 대기열)·`alert` 입력·재전달·`refused`에는 표식이 없다.
+- **하는 일:** 허용 기간에 실제 현관에서 새로 `queued`로 확정된 `admin` 입력 한 건마다 고정 문구 하나(`{"v":1,"text":"시험 답입니다."}`, 37바이트)의 답 글을 그 입력에 낸다. 자유 문구·목적지·작업자·모델을 받지 않는다. 입력을 적용하는 트랜잭션에 대기 표식(판 18: 그때의 두 세대, 호출 키, 한 번 배정한 출력 `job_id`)을 함께 적고, 수신 처리는 바로 `job_status`로 답한다. 링크 밖의 처리 루프(박자 주기, 한 바퀴 4건까지)가 표식으로 답 글 내부 연산을 부른다. 허용 전에 받은 입력(과거 대기열)·`alert` 입력·재전달·`refused`에는 표식이 없다. 고정 안내와는 한 말에 하나만 나간다: 먼저 등록된 쪽이 있으면 다른 쪽은 그 말을 고르지 않는다.
 - **내는 조건:** 지금 링크가 인증·`agreed`이고 조립의 접수 문이 열려 있을 때(복원 완료·정지 없음·끝내는 중 아님)만이다. 실행 직전에 입력(같은 현관·기한·취소·잊음)과 두 세대가 표식 그대로인지 다시 본다. 세대가 바뀌었거나(정지·풀기 뒤) 입력이 닫혔으면 내지 않는다. 다시 낼 때는 표식의 `job_id`로 묻고(`job_lookup`) 현관이 모를 때만 같은 본문을 다시 싣는다. 현관이 확정하지 않았거나(`pending`) 답이 없으면 그 표식의 다음 조회와 기록 줄을 1, 2, 4, … 박자 간격(상한 64박자, 운영 박자로 약 1분)으로 미루고, 결과 갈래가 바뀌면 1박자부터 다시 센다. 재시작 뒤 첫 조회는 바로 한다. 재시작 뒤에도 허용과 링크가 모두 유효할 때만 같은 표식을 이어 간다.
 - **함정:** 장부 판 18은 한 방향이다. 판 18 장부를 예전 이미지로 열지 않는다(`too_new`). 시험 허용을 끌 때는 판 18을 아는 이미지에서 값만 끈다.
 
@@ -988,7 +1001,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 시험 클러스터의 시험 작업 하나가 배정까지 갈 수 있게, 배정 정책의 빈 칸 셋(실행 계획·요청 한도·배정 전 사실)을 시험 값에서만 채운다(O-D). 코드는 `src/supervisor/runtime/test-assign.ts`, 실행 계획·요청 한도를 넣는 곳은 진입점(`settingsFromEnv`), 사실 공급자를 고르는 곳은 조립(`boot.ts`, 설정 `testAssign`)이다.
 
 - **켜기:** `OLIVE_TEST_JOBS=on`일 때만이다(시험 현관 대역의 켜짐과 따로 본다). **운영 값(없음·빈 값·`off`)에서는 바뀐 것이 없다:** 실행 계획 없음, 요청 한도 `{ admin: 0, alert: 0 }`(배정 박자가 `policy_rejected`), 배정 전 사실은 모두 모름. 기동 기록 `test_assign mode=off|on plans=<수> requestBudget=admin:<수>,alert:<수>`에 남는다(`test/entrypoints.test.ts`).
-- **T1 역할은 진단(`diagnosis`)이다.** D-118의 고정 프로그램(모델 없음)을 돌린다. 고정 계정의 방식이 구독 하나라(`OLIVE_ACCOUNT_NAME`, D-126) 구독을 받는 역할이어야 하고(`roles/policy.ts`에서 진단·작성 둘), 진단은 작성 역할(`code_author`)이 아니다. 실행 계획은 이 역할 하나뿐이다. 다른 역할의 부탁은 고정 T1 부탁이 아니라서 그보다 앞의 배정 전 사실에서 멈춘다: 앞 실행 사실이 `true`면 `refused`/`prior_run_end_unconfirmed`, `false`면 다섯 이름, 실행·점유 읽기 실패면 여섯 이름의 `evidence_missing`으로 보류된다.
+- **T1 역할은 진단(`diagnosis`)이다.** D-118의 고정 프로그램(모델 없음)을 돌린다. 고정 계정의 방식이 구독 하나라(`OLIVE_ACCOUNT_NAME`, D-126) 구독을 받는 역할이어야 하고(`roles/policy.ts`의 방식 목록), 진단은 작성 역할(`code_author`)이 아니다. 실행 계획은 이 역할 하나뿐이다. 다른 역할의 부탁은 고정 T1 부탁이 아니라서 그보다 앞의 배정 전 사실에서 멈춘다: 앞 실행 사실이 `true`면 `refused`/`prior_run_end_unconfirmed`, `false`면 다섯 이름, 실행·점유 읽기 실패면 여섯 이름의 `evidence_missing`으로 보류된다.
 - **시험 숫자(T1 실측 뒤 조정):** 한 자리(`TEST_ASSIGN_NUMBERS`)에서만 정한다.
 
 | 값 | 시험 숫자 | 까닭과 함정 |
@@ -1015,7 +1028,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 
 ### 감독을 다시 띄우기 전에
 
-**감독이나 세션 파드를 다시 띄우면 본체가 답을 쓰고 있던 말은 답 없이 끝난다.** 역할을 켜거나 끌 때도, 이미지만 바꿀 때도 같다. 말은 본체에 들어간 때 처리한 것으로 적히고, 다시 뜬 감독은 앞 세션을 정지한 뒤 새 세션에 그다음 말부터 준다(`src/ledger/restore.ts`, `test/e2e/session-roundtrip.test.ts`의 갈래 4). 아직 보내지 않은 말은 새 세션이 받는다. **보내는 중이던 말은 본체에 닿지 않았어도 넣은 것으로 칠 수 있어, 그 답도 나오지 않을 수 있다.**
+**감독이나 세션 파드를 다시 띄우면 본체가 답을 쓰고 있던 말은 답 없이 끝난다.** 역할을 켜거나 끌 때도, 이미지만 바꿀 때도 같다. 말은 본체에 들어간 때 처리한 것으로 적힌다. 새 세션이 열리면 감독이 그 말에 "대화가 새로 시작돼 이 말의 답을 끝내지 못했어요."로 시작하는 안내를 하나 낸다(`src/supervisor/dispatch/session-loop.md` "앞 세션이 끝맺지 못한 말의 안내"). **시작 구분이 꺼져 있으면(아래 "시작 알림의 목적") 시작만 알리고 끊긴 말에는 이 안내가 없다.** 다시 뜬 감독은 앞 세션을 정지한 뒤 새 세션에 그다음 말부터 준다(`src/ledger/restore.ts`, `test/e2e/session-roundtrip.test.ts`의 갈래 4). 아직 보내지 않은 말은 새 세션이 받는다. **보내는 중이던 말은 본체에 닿지 않았어도 넣은 것으로 칠 수 있어, 그 답도 나오지 않을 수 있다.**
 
 - **멈추기:** 첫 교체 전부터 마지막 교체까지 새 부탁을 보내지 않는다. 대신 막아 주는 관리 명령은 없다(`src/supervisor/admin/protocol.ts`의 `ADMIN_COMMANDS`). 경보가 보낸 입력은 이것으로 멈추지 않는다. 교체 직전에 아래를 다시 보고, **교체 앞뒤로 들어온 경보와 말은 현관의 최종 답과 하나씩 견줘 답이 없는 것은 다시 부탁한다.** 확인한 직후에 들어온 것까지 막는 방법은 없다.
 - **최종 답이 나왔는지는 현관에서 본다.** 보낸 말마다 답이 있어야 한다. **함정:** 작업자에게 맡긴 말은 "시작했다"는 알림이 먼저 나온다. 그것은 최종 답이 아니다.
@@ -1034,6 +1047,40 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 - **기록:** `diagnosis_assign`(숫자), `worker_tools`(이었는가, 활성 진단 실행기 수), `worker_cancel`(취소의 전달). 질문과 메모의 글은 어느 기록에도 없다.
 - **종단 시험:** `test/e2e/diagnosis-roundtrip.test.ts`.
 
+### 진단 메모 보관
+
+`OLIVE_MEMO_KEEP=on` 이면 완료된 진단의 메모가 `OLIVE_RESULT_DIR` 아래 `memos/` 에 30일 남는다. 무엇을 싣고 빼는지, 언제 사라지는지는 `src/supervisor/memos/memos.md` 에 있다. 본체가 메모를 찾게 하려면 아래 "지난 일 찾기" 를 켠다.
+
+- **켜기 전에:** 결과 볼륨에 최대 16MiB(메모 1,000개)가 더 든다. 볼륨이 꽉 차면 감독이 뜨지 못하므로 여유를 먼저 본다. 원문은 7일이면 지워지지만, 모델이 바꿔 말한 글은 메모에 30일 남을 수 있다. 처음 켜면 지난 7일 안에 끝난 진단도 담긴다.
+- **끄는 순서:** ① `purge` 로 띄운다. ② 기록에 `memo_keep` 의 `outcome=purged` 가 나올 때까지 기다린다. 남은 줄과 파일이 0이라는 뜻이다. 1분에 50개씩 지워 1,000개면 20분쯤이고, 오래 꺼져 있다 떴거나 시계가 뛰었으면 한 시간이 더 걸린다. ③ `off` 로 바꾼다. 바로 `off` 로 바꾸면 남은 메모는 저마다의 30일까지 남는다.
+- **결과 볼륨이 꽉 차 감독이 94(`result_dir:unwritable`)로 뜨지 못하면** `purge` 로 띄운다. 쓰기 시험이 실패할 때 메모부터 50개씩 지우고 다시 시험한다. 지우지 못한 메모가 있어도 나머지를 한 번씩 해 보므로, 뜨는 시간이 남은 메모의 수만큼 는다. 그래도 94면 볼륨을 채운 것이 메모가 아니거나, 메모를 지우지 못하거나, 장부에도 쓰지 못하는 것이다: 볼륨을 늘리거나 다른 파일을 치운다.
+- **메모를 다시 켜면** 지운 메모 가운데 원문의 기한이 남은 진단은 다시 담긴다.
+- **이미지를 되돌리지 못한다:** 이 판의 감독이 한 번 뜨면 켜지 않았어도 장부가 판 21이 되고, 앞 이미지의 감독은 `too_new` 로 뜨지 못한다(`src/ledger/ledger.md` "마이그레이션").
+
+### 지난 일 찾기
+
+관리자가 지난 진단이나 장애를 물으면 본체가 `search_memory` 로 찾아 답한다. 읽기만 한다. 범위와 상한, 모름과 없음의 구별은 `src/supervisor/memory/search-memory.md` 에 있다.
+
+- **원인을 물으려면 메모 보관도 켠다.** 메모 없이 켜면 장애 색인만 찾는다: 진단마다의 때, PR 번호, 결과이고 원인을 적은 글은 없다. 메모 범위에는 "보관하지 않음"(`memos_not_kept`)으로 답한다.
+- **켜는 순서:** ① 감독에 `OLIVE_SEARCH_MEMORY=on`. 기록 `search_memory_tool` 의 `linked` 가 `true` 인지 본다. `memos` 는 메모 범위까지 찾는지다. ② 세션 실행기와 본체의 이미지도 이 판인지 본 뒤 본체 init의 인자 `search-memory`(차례는 위 "본체 init"의 표). 거꾸로 하면 감독을 켤 때까지 `unknown_tool` 이고 대화는 이어진다.
+- **끄는 순서:** ① 본체 init의 인자를 뺀다. ② 감독의 `OLIVE_SEARCH_MEMORY` 를 뺀다. 찾기를 꺼도 메모는 남는다: 메모까지 지우려면 위 "진단 메모 보관" 의 끄는 순서를 이어서 한다.
+- **이미지를 되돌리기 전에** 인자부터 뺀다. 앞 판의 본체 init은 이 인자를 몰라 81로 끝난다.
+- **켜기 전에:** 지난 30일의 메모가 대화에 다시 나올 수 있다. 메모는 검증하지 않은 글이고, 답에는 그렇게 밝히게 되어 있다. 경보로 시작한 턴에서는 찾지 않는다.
+- **종단 시험:** `test/e2e/diagnosis-roundtrip.test.ts` 의 "지난 일 찾기".
+
+### 시작 알림의 목적
+
+**맡긴 일이 끝나기 전에 보내는 첫 알림을 현관이 답으로 읽지 않게 한다.** 스위치는 둘이고 기본은 모두 꺼짐이다: 감독의 `OLIVE_REPLY_START`와 본체 init의 맨 끝 인자 `reply-start`. 둘 다 켜야 `purpose: "start"`가 나간다. 하나만 켜면 나가는 글은 모두 `answer`다.
+
+- **시작인 것:** `start_worker`로 맡긴 일이 끝나기 전에 그 일로 처음 보내는 알림뿐이다. 결과를 담은 글, 되묻는 글, 맡기지 못했거나 거뒀다는 글은 답이다. 본체가 `request_reply`의 `purpose`에 적고(`src/session/tool-wire.ts`의 `withStarts`), 칸이 없으면 답이다. 연결기와 제어가 내는 실패 글에는 칸이 없다.
+- **켜는 차례:** ① `start`를 받는 현관을 배포하고 앞 판의 현관이 모두 내려갔는지 본다. ② 이 감독을 꺼진 채, 이 본체를 인자 없이 올린다. ③ `OLIVE_REPLY_START=on`(기록 `reply_start`의 `mode=on`). ④ 본체 init의 맨 끝 인자 `reply-start`. 이 인자를 모르는 앞 판의 본체에 주면 81로 끝나 뜨지 않는다.
+- **끄는 차례:** 감독의 `OLIVE_REPLY_START` → 본체 init의 인자 `reply-start` → 이미지. **현관을 앞 판으로 되돌릴 때는 감독의 스위치를 먼저 끈다:** 받지 않는 현관은 시작 알림을 거절하고, 그 알림은 사람에게 가지 않는다. 감독이 다시 뜨므로 진행 중인 말은 위 "감독을 다시 띄우기 전에"를 따른다.
+- **이미 낸 알림은 낸 때의 목적을 따른다.** 스위치를 꺼도 `start`로 낸 것은 `start`로 다시 나가고 내용도 준다(`src/supervisor/frontdoor/reply-candidates.ts`의 `issuedPurpose`). **함정:** 이 함수가 없는 앞 판의 감독으로 되돌리면 그 알림의 내용을 주지 못한다. 현관이나 감독을 되돌리기 전에 스위치를 끄고, 이미 낸 알림이 모두 게시됐는지 본다.
+- **본체가 칸을 잘못 적으면:**
+  - 답을 `start`로 적음: 글은 그대로 게시되지만 현관이 답으로 세지 않아 완료 표시가 달리지 않는다. 그 말이 세션의 마지막 말인 채 세션이 바뀌면 답을 끝내지 못했다는 안내가 하나 더 나간다.
+  - 시작 알림에 칸을 빼거나 `answer`로 적음: 이 기능이 없을 때와 같다. 현관이 글의 낱말로 가르고, 틀리면 일이 끝나기 전에 완료 표시가 달린다.
+- **거절:** 켠 감독은 `start`·`answer`가 아닌 `purpose`를 `malformed_argument`로 거절한다. 꺼진 감독은 이 칸을 보지 않는다. 꺼진 본체의 연결기는 이 칸이 든 답을 감독에 넘기지 않고 `unknown_field`로 거절하며 답 호출로 세지 않는다.
+
 ### 작성 배정
 
 관리자의 "고쳐 줘"를 작성 작업자에게 맡기는 길을 켠다. 설명은 `src/supervisor/runtime/author-assign.md`다. 결과는 보관한 변경 묶음이고 이 배정은 PR을 만들지 않는다(초안 PR의 부탁은 아래 "자체 리뷰 배정").
@@ -1051,36 +1098,37 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 
 ### 자체 리뷰 배정
 
-작성이 낸 변경을 작성과 다른 모델이 한 번 보게 맡긴다. 같은 회사의 모델이라 같은 실수를 함께 놓칠 수 있다. **기본은 꺼짐이고, 지금은 켜도 접수가 `account_not_allowed`로 끝난다:** 리뷰어의 자격을 정하지 않았다. 켜고 끄는 차례, 거절의 뜻, 진단이 기다리는 시간은 `src/supervisor/runtime/review-assign.md`에 있다.
+작성이 낸 변경을 작성과 다른 모델이 한 번 보게 맡긴다. 같은 회사의 모델이라 같은 실수를 함께 놓칠 수 있다. **기본은 꺼짐이다.** 구독 자격으로만 돈다. 켜고 끄는 차례, 거절의 뜻, 진단이 기다리는 시간은 `src/supervisor/runtime/review-assign.md`에 있다.
 
-- **켜기:** 작성이 켜진 감독에 환경 `OLIVE_REVIEW_*` 둘을 넣는다. `OLIVE_PROFILE_REVISIONS`에 `pr_review` 칸(진단과 같은 값)이, `OLIVE_TARGETS`에 역할 표가 정한 대상 `reviewer`가 없으면 91이다.
+- **켜기:** 작성이 켜진 감독에 환경 `OLIVE_REVIEW_*` 둘을 넣는다. `OLIVE_PROFILE_REVISIONS`에 `pr_review` 칸(진단과 같은 값)이, `OLIVE_TARGETS`에 역할 표가 정한 대상 `reviewer`가 없으면 91이다. 등록표에 그 대상의 활성 리뷰 실행기가 없으면 감독은 뜨고 리뷰만 꺼진다(기록 `review_tools`의 `reviewExecutors`가 0).
 - **켜거나 끄기 전에:** **새 부탁을 멈추고, 진행 중인 말의 최종 답이 모두 나온 뒤에 감독이나 세션 파드를 다시 띄운다.** 마지막 교체까지 멈춘 채로 둔다. 기다리지 못한 말은 답 없이 끝나므로 교체 뒤에 다시 부탁한다. 보는 법은 위 "감독을 다시 띄우기 전에"에 있다.
-- **초안 PR의 부탁:** 이 스위치가 켜진 감독에만 게시 도구 `request_publication`이 생긴다(기록 `publication_tool`). 본체는 다섯째 인자를 `publish`로 바꿔야 부른다. 검증과 리뷰의 통과가 같은 묶음에 있는 변경만 나간다(`src/supervisor/frontdoor/publication-tool.md`).
+- **초안 PR의 부탁:** 이 스위치가 켜진 감독만 게시 도구 `request_publication`으로 변경을 낸다(기록 `publication_tool`). 본체는 다섯째 인자를 `publish`로 바꿔야 부른다. 검증과 리뷰의 통과가 같은 묶음에 있는 변경만 나간다(`src/supervisor/frontdoor/publication-tool.md`).
 - **끄는 차례:** 본체 init의 다섯째 인자를 `author`로 → 감독의 `OLIVE_REVIEW_*`(이미지는 그대로) → 관리 명령 `status`의 `queued`가 `0`인지, `holds`의 `runs`와 `slotHolds`에 `executor/pr_review/`로 시작하는 `executorId`가 없는지 확인(`truncated`가 `false`일 때만 믿는다) → 등록표의 리뷰 줄과 리뷰 실행기 → 감독 이미지. `queued`가 양수면 되돌리지 않고 0을 기다린다. 예외 하나는 `src/supervisor/runtime/review-assign.md` "끄기"에 있다. **함정:** 이 확인 없이 감독 이미지를 되돌리면, 시작하지 않은 리뷰가 작업자 자리를 묶어 진단이 멈춘다. `holds`에는 시작하지 않은 리뷰가 보이지 않는다.
 
 ### 격리 읽기 배정
 
-공개 PR 하나의 글을 도구 없는 작업자에게 읽힌다. **기본은 꺼짐이다.** 부탁의 꼴, 결과, 켜고 끄는 차례는 `src/supervisor/runtime/reader-assign.md`에 있다.
+공개 PR이나 이슈 하나의 글을 도구 없는 작업자에게 읽힌다. **기본은 꺼짐이다.** 부탁의 꼴, 결과, 켜고 끄는 차례는 `src/supervisor/runtime/reader-assign.md`에 있다.
 
 - **켜기:** 진단이 켜진 감독에 환경 `OLIVE_READER_*` 둘을 넣는다. 작성은 꺼져 있어도 된다. `OLIVE_PROFILE_REVISIONS`에 `isolated_reader` 칸(진단과 같은 값)이, `OLIVE_TARGETS`에 역할 표가 정한 대상 `reader`가 없으면 91이다. 등록표에 그 대상의 활성 읽기 실행기가 없으면 감독은 뜨고 읽기만 꺼진다.
 - **켜거나 끄기 전에:** **새 부탁을 멈추고, 진행 중인 말의 최종 답이 모두 나온 뒤에 감독이나 세션 파드를 다시 띄운다.** 마지막 교체까지 멈춘 채로 둔다. 기다리지 못한 말은 답 없이 끝나므로 교체 뒤에 다시 부탁한다. 보는 법은 위 "감독을 다시 띄우기 전에"에 있다.
+- **이슈는 역할, 감독, 본체가 모두 이슈를 아는 판일 때만 읽힌다.** 섞이면 이슈만 거절되거나 버려지고 PR은 읽힌다(`src/supervisor/runtime/reader-assign.md` "판이 섞였을 때").
 - **같은 입력에서 읽기와 작성은 하나만 받는다.** 먼저 부탁한 것이 취소됐거나 끝났어도 같다.
-- **올리는 차례:** 읽기 이미지와 실행기 → 새 본체 이미지(읽기 인자 없이) → 감독의 `OLIVE_READER_*` → 기록 `reader_tools`의 `linked`가 `true`인지 확인 → 본체 init의 맨 끝 인자 `reading`. 본체만 켜면 읽힐 수 있다고 말하고 늘 거절당한다. 이 인자를 모르는 앞 판의 본체 이미지에 주면 81로 끝나 뜨지 않는다. **함정:** 앞 판의 본체는 `isolated_reader` 부탁을 막지 않는다. 감독의 읽기를 먼저 켜면 읽기의 지시가 없는 본체의 부탁이 접수될 수 있다.
+- **올리는 차례:** 읽기 이미지와 실행기 → 새 본체 이미지(읽기 인자 없이) → 감독의 `OLIVE_READER_*` → 기록 `reader_tools`의 `linked`가 `true`인지 확인 → 본체 init의 인자 `reading`(차례는 위 "본체 init"의 표). 본체만 켜면 읽힐 수 있다고 말하고 늘 거절당한다. 이 인자를 모르는 앞 판의 본체 이미지에 주면 81로 끝나 뜨지 않는다. **함정:** 앞 판의 본체는 `isolated_reader` 부탁을 막지 않는다. 감독의 읽기를 먼저 켜면 읽기의 지시가 없는 본체의 부탁이 접수될 수 있다.
 - **끄는 차례:** 읽기를 맡긴 말의 진단까지 끝남 → 본체 init의 인자 `reading`(되돌릴 때도 감독에서 읽기를 끌 때까지 새 본체 이미지를 둔다) → 감독의 `OLIVE_READER_*`(이미지는 그대로) → 관리 명령 `runs`에 `isolated_reader`의 `queued`가 0건이고 `holds`의 `runs`와 `slotHolds`에 `executor/isolated_reader/`로 시작하는 `executorId`가 없는지 확인(둘 다 `truncated`가 `false`일 때만 믿는다) → 등록표의 읽기 줄과 실행기 → 감독 이미지. **함정:** 이 확인 없이 이미지를 되돌리면 시작하지 않은 읽기가 작업자 자리를 묶을 수 있다.
 - **기록:** `reader_assign`(숫자), `reader_tools`(`linked`: 읽기의 부탁을 이었는가. `readerExecutors`: 대상 `reader`의 활성 읽기 실행기 수).
 - **종단 시험:** `test/e2e/reader-roundtrip.test.ts`.
 
 ### 공개 PR 리뷰 배정
 
-공개 PR 하나의 두 커밋을 고정해 리뷰 작업자에게 맡기고 판정과 수만 받는다. **기본은 꺼짐이고 아직 켜지 않는다:** 역할 표가 리뷰의 자격 방식을 비워 두어, 켜도 부탁이 `account_not_allowed`로 끝난다. 부탁의 꼴, 결과, 켜고 끄는 차례는 `src/supervisor/runtime/pull-assign.md`에 있다.
+공개 PR 하나의 두 커밋을 고정해 리뷰 작업자에게 맡기고 판정과 수만 받는다. 지적은 본체를 거치지 않고 현관의 게시 후보로만 나간다. **기본은 꺼짐이다.** 구독 자격으로만 돈다. 부탁의 꼴, 결과, 켜고 끄는 차례는 `src/supervisor/runtime/pull-assign.md`에 있다.
 
 - **켜는 값:** 진단이 켜진 감독에 환경 `OLIVE_PULL_REVIEW_*` 둘을 넣는다. 작성과 자체 리뷰는 꺼져 있어도 된다. `OLIVE_PROFILE_REVISIONS`에 `pr_review` 칸(진단과 같은 값)이, `OLIVE_TARGETS`에 대상 `reviewer`가 없으면 91이다. 등록표에 그 대상의 활성 리뷰 실행기가 없으면 감독은 뜨고 PR 리뷰만 꺼진다.
-- **관리자의 말에 PR이 적혀 있어야 맡긴다:** 링크(`https://github.com/<소유 계정>/<저장소>/pull/<번호>`)나 `<소유 계정>/<저장소>#<번호>` 하나다. 번호만 말하거나 다른 PR이면 감독이 `pull_not_named`로 거절하고 본체가 되묻는다.
+- **관리자의 말에 PR이 적혀 있어야 맡긴다:** 링크(`https://github.com/<소유 계정>/<저장소>/pull/<번호>`)나 `<소유 계정>/<저장소>#<번호>` 하나다. 번호만 말하거나, 다른 PR이거나, 번호 뒤에 다른 숫자가 이어지면 감독이 `pull_not_named`로 거절하고 본체가 되묻는다.
 - **실행기가 먼저다:** 리뷰 실행기의 이미지와 프로필의 `inputFile`(`"bundle_or_pull_request"`)을 감독의 설정보다 먼저 바꾼다. 감독은 실행기가 받을 수 있는지 미리 알지 못해, 늦으면 부탁이 리뷰 없이 닫힌다.
-- **켜거나 끄기 전에:** 새 부탁을 멈추고, 진행 중인 말의 최종 답이 모두 나온 뒤에 감독이나 세션 파드를 다시 띄운다. 보는 법은 위 "감독을 다시 띄우기 전에"에 있다.
+- **PR에 다는 것은 현관이다:** 끝난 리뷰를 본체가 `request_publication`으로 부탁하면 감독이 후보 하나를 낸다. 이 스위치가 함께 켜고 따로 끄는 값은 없다. 댓글 리뷰만 달리고 승인이나 병합은 없다(`src/supervisor/frontdoor/publication-tool.md` "PR 리뷰 후보").
+- **켜거나 끄기 전에:** 새 부탁을 멈추고, 진행 중인 말의 최종 답이 모두 나온 뒤에 감독이나 세션 파드를 다시 띄운다. 보는 법은 위 "감독을 다시 띄우기 전에"에 있다. **끄거나 감독 이미지를 바꿀 때는 이미 낸 리뷰가 현관에서 `posted`나 `not_posted`로 확정될 때까지도 기다린다:** 그 전에 끄면 그 리뷰는 PR에 달리지 않는다.
 - **끄는 차례:** 본체 init의 인자 `pull-review` → 감독의 `OLIVE_PULL_REVIEW_*`(이미지는 그대로) → 관리 명령 `runs`에 `pr_review`의 `queued`가 0건이고 `holds`의 `runs`와 `slotHolds`에 `executor/pr_review/`로 시작하는 `executorId`가 없는지 확인(둘 다 `truncated`가 `false`일 때만 믿는다) → 감독 이미지. 자체 리뷰를 켠 채 이것만 끌 때는 앞의 둘까지다. **함정:** 두 명령은 자체 리뷰의 줄과 구별하지 않는다.
 - **기록:** `pull_review_assign`(숫자), `pull_review_tools`(`linked`: PR 리뷰의 부탁을 이었는가. `reviewExecutors`: 대상 `reviewer`의 활성 리뷰 실행기 수), `pull_pin`(PR을 고정하지 못했을 때의 `kind`와 `why`. `not_named`는 관리자가 말한 PR과 인자가 다른 것이고 `why`가 없다. 저장소와 번호는 남기지 않는다).
-- **남은 일:** 리뷰의 자격 방식을 정하는 것(`src/supervisor/roles/policy.ts`), 지적을 PR에 게시하는 것.
 - **종단 시험:** `test/e2e/pull-review-roundtrip.test.ts`.
 
 ### 감독 관리 통로
@@ -1155,7 +1203,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 - **잘림(`truncated`):** 답 한 줄이 4,096바이트를 넘으면 뒤의 줄부터 뺀다. 끝난 것의 오래된 것, 대기의 오래된 것 차례로 빠지고 도는 것이 끝까지 남는다. 끝나지 않은 실행을 장부에서 64줄(`RUNS_LIMITS.open`)까지만 읽고 멈춘 것도 `true`다. 끝난 것이 열을 넘어 싣지 않은 것은 잘림이 아니다.
 - **감독의 상태를 바꾸지 않는다:** 장부 읽기는 실패해도 장부를 고장으로 표시하지 않고 접수 허가를 버리지 않는 `peekRuns` 하나이고, 기록을 남기지 않는다. 함정: 끝난 줄을 고르는 훑기는 실행 표 크기만큼 돈다(`status`의 개수와 같다).
 
-**계정.** 관리자가 구독 계정과 API 키의 상태를 보고, 역할 하나가 잠시 쓸 계정을 고르고, 잠금과 거절을 푸는 길이다. 읽기 둘과 장부 쓰기마다 명령 하나다. 고르기는 장부에 적기만 하고 도는 실행을 바꾸지 않는다. **답의 `switching`이 `false`면 고른 것이 실제 실행에 쓰이지 않는다**(배정과 본체는 `OLIVE_ACCOUNT_NAME`의 고정 계정으로 돈다).
+**계정.** 관리자가 구독 계정과 API 키의 상태를 보고, 역할 하나가 잠시 쓸 계정을 고르고, 잠금과 거절을 푸는 길이다. 읽기 둘과 장부 쓰기마다 명령 하나다. 고르기는 장부에 적기만 하고 도는 실행을 바꾸지 않는다. **답의 `switching`이 `false`면 고른 것이 실제 실행에 쓰인다고 말할 수 없다.** 역할 하나의 명령(`account-use`, `account-auto`, `account-resume`)과 목록의 역할 줄(`seats`)은 그 역할의 값이다: `OLIVE_ACCOUNT_SWITCHING=on`이면 진단과 본체는 `true`, 중계의 자격으로 모델을 부르는 역할은 `false`다. 역할이 없는 `account-unlock`은 모든 역할이 바뀔 때만 `true`라 지금은 늘 `false`다. 본체에 고른 계정은 **다음 새 대화부터** 쓰인다: 도는 대화는 그대로이고, 고른 기한 안에 새 대화가 열리고 그때 그 계정을 쓸 수 있어야 바뀐다. 새 대화는 늦어도 하루 교체(`src/supervisor/dispatch/session-loop.md` "하루 교체") 때 열리므로 짧게 고른 것은 쓰이지 않고 끝날 수 있다. 자기 실패로 계정이 막힌 대화는 감독이 바로 끝내므로 그때도 새 대화가 열린다. 목록의 본체 다음 후보는 저절로 바뀌는 상한(60분에 한 번)과 앞 계정으로 돌아가는 규칙을 세지 않아, 실제로 여는 계정과 다를 수 있다.
 | 명령과 인자 | 하는 일 | 성공의 `outcome` |
 |---|---|---|
 | `accounts` | 등록된 계정과 장부에 남은 계정 전부, 역할마다의 다음 후보와 수동 선택 | (목록 한 줄) |
@@ -1169,8 +1217,13 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 - **등록 설정:** `src/supervisor/accounts/registry.ts`가 읽는다(꼴과 거절은 `src/supervisor/accounts/account-judge.md` "등록 설정"). 설정이 없으면 답의 `source`가 `fixed`이고, 등록은 고정 계정(`OLIVE_ACCOUNT_NAME`)이 있으면 그 하나, 없으면 0개다.
 - **등록 밖의 계정:** 등록에서 빠져도 장부의 잠금, 대기, 선택은 그대로 남고 목록에 `registered: false`로 보인다. 같은 이름을 다시 등록하면 처음 본 때(`seenAt`, `since`) 그대로 이어지고, 잠긴 계정은 고를 수 없다. 등록 밖이어도 풀 수 있다.
 - **푸는 범위가 다르다:** 잠금 풀기는 대기를, 대기 풀기는 잠금을 풀지 않는다. 한도, 지출 한도, 소진, 보류는 실제 일의 성공이나 시각으로만 풀리고 비상 정지는 이 명령들이 닿지 않는다.
+- **실패와 성공을 적는 것은 `OLIVE_ACCOUNT_RECORD=on`일 때뿐이다**(`src/supervisor/accounts/record.ts`). 끄면 새로 적지 않고, 이미 적힌 상태는 목록에 남는다. 적는 것은 자기 계정으로 모델을 부르는 역할의 실패뿐이다: 결과가 확정된 진단과, 까닭 이름을 실어 보낸 본체의 턴. 본체의 까닭은 실패를 알리는 고정 글이 실어 온다(`src/supervisor/runtime/boot.md` "실패한 턴의 까닭").
+- **적힌 한도는 그 계정의 모델이 다시 답하면 목록에서 사라진다.** 세는 것은 한도 뒤에 시작한 진단이 끝까지 쓴 메모와, 한도 뒤에 받은 말에 본체의 모델이 쓴 답 글이나 부른 작업자·게시 도구다. 실패를 알리는 고정 글은 세지 않는다(`src/supervisor/accounts/account-judge.md` "성공을 적는 곳"). 그래서 풀린 한도도 그 계정의 다음 답이나 진단까지 목록에 남을 수 있다. 확인할 때가 지난 줄은 고르기를 막지 않는다.
+- **적힌 상태가 바꾸는 것은 이 명령들의 답과, `OLIVE_ACCOUNT_SWITCHING=on`일 때 작업자 배정과 본체의 새 세션의 계정이다.** 답에서는 목록의 막힘과 다음 후보, `account-use`의 거절(`method_locked`, `account_waiting`)과 `effect`. 적은 기록과 적지 못한 까닭은 감독 로그 `account_record` 한 줄이다. `OLIVE_ACCOUNT_SWITCHING=on`이면 잠깐 적지 못한 실패는 `retrying` 한 줄을 남기고 적힐 때까지 다시 적으며, 그동안 진단과 격리 읽기의 배정과 본체의 새 세션은 기다린다. 본체의 새 세션이 기다리는 까닭은 감독 로그 `session_beat`의 `reason`에 있다. 계정이 모두 막혔거나(`all_blocked`), 거절로 기다리거나(`account_waiting`), 60분 상한에 걸린(`account_switch_capped`) 동안 온 관리자의 말에는 감독이 안내를 내고(로그 `blocked_notice`), 그 밖의 까닭이면 답 없이 기다린다.
 - **거절당한 계정을 다시 고르는 것은 해제가 아니다**(`account_waiting`). 다른 계정은 고를 수 있고, 거절보다 뒤에 고른 그 계정만 쓰인다. 고른 때가 거절의 때를 지나지 않았으면 `clock_behind`로 거절한다: 적어도 거절을 넘지 못하는 선택이라서다. 거절이 막 적혔으면 다음 박자 뒤에 다시 부른다.
-- **고른 때는 공유 시계가 이미 확정한 하한이다**(`src/supervisor/runtime/shared-clock.ts`의 `floor`). 선택 기간도 그때부터 세므로 `until`이 벽시계로 센 값보다 조금 이를 수 있다. 그 뒤에 적히는 거절은 하한보다 이르지 않아, 시계가 물러나도 거절을 모르고 고른 선택이 그 거절을 넘지 못한다. 하한이 아직 없으면 `clock_unavailable`이고 쓰지 않는다. 계정 명령은 하한을 올리지 않는다: 벽시계가 튄 순간에 불러도 다음 박자의 배정, 재전송, 수명 갱신은 부르지 않은 때와 같다.
+- **`OLIVE_ACCOUNT_SWITCHING=on`이면 감독 로그에 1분마다 상태 줄이 나온다:** 계정마다 `account_watch`(잠김, 넘어감, 거절. 넘어감은 본체의 맨 앞 계정과 본체에 직접 고른 계정의 한도다), 본체에 `account_watch_main`(모두 막힘). 바깥의 경보가 글자로 읽으므로 꼴을 바꾸려면 그쪽과 함께 바꾼다(`src/supervisor/accounts/account-judge.md` "알림이 읽는 상태 줄").
+- **감독 로그에 1분마다 안내 줄 `account_note` 하나가 나온다:** 수동 선택 중인가, 구독 토큰의 만료가 30일 안인가, 발급 기록을 모르는가를 0과 1로만 적는다. `OLIVE_ACCOUNT_SWITCHING`과 상관없이 나온다. 바깥의 변환이 글자로 읽으므로 꼴을 바꾸려면 그쪽과 함께 바꾼다(같은 문서 "하루 글이 읽는 안내 줄").
+- **고른 때는 공유 시계가 이미 확정한 하한이다**(`src/supervisor/runtime/shared-clock.ts`의 `floor`). 선택 기간도 그때부터 세므로 `until`이 벽시계로 센 값보다 조금 이를 수 있다. 같은 감독이 그 뒤에 받는 거절은 하한보다 이르지 않아, 시계가 물러나도 거절을 모르고 고른 선택이 그 거절을 넘지 못한다. 감독이 다시 뜨면 하한이 0부터라 이 보장이 끊긴다: `OLIVE_ACCOUNT_SWITCHING=on`이면 거절을 적을 때 다시 뜨기 전의 선택을 거절의 때로 낮추고(목록의 `pickedAt`도 바뀐다), 적기만 켠 감독은 낮추지 않는다. 하한이 아직 없으면 `clock_unavailable`이고 쓰지 않는다. 계정 명령은 하한을 올리지 않는다: 벽시계가 튄 순간에 불러도 다음 박자의 배정, 재전송, 수명 갱신은 부르지 않은 때와 같다.
 - **한도에 걸린 계정은 고를 수 있다.** 답의 `effect`가 `blocked`면 적혔지만 그 계정이 지금 막혀 있다는 뜻이고, 그동안 역할은 자동 순서를 따른다. 그 역할에 풀지 않은 거절이 있으면 자동 순서로 가지 않고 계속 기다린다(`idle`이 `account_waiting`).
 - **쓰기 전에 계정 표를 먼저 읽는다:** 계정 표가 없는 옛 장부나 고장 난 장부면 `ledger_unreadable`이고 쓰기를 부르지 않는다. 읽지 않고 쓰면 장부 전체가 고장으로 표시되고 감독이 끝난다.
 - **기록:** 쓰기 요청마다 감독 로그 `admin_account` 한 줄(`command`, `account`, `seat`, `result`, `reason`)이다. 등록에도 장부에도 없는 이름은 옮기지 않는다: 잘못 붙여 넣은 글일 수 있다.
@@ -1200,7 +1253,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 | 0 | 실행 목록: `runs` 한 줄을 stdout에 | 없음 |
 | 3 | 실행 목록: 복원 5단계 전. 장부를 읽지 않는다 | `restore_not_done` |
 | 1 | 실행 목록을 읽지 못했거나 거절했다 | `ledger_unreadable`, `out_of_range`(정한 이름 밖의 역할), `read_threw`, `malformed`, `disabled`(포트 없음: 조립 밖의 시험에서만) |
-| 0 | 계정: 읽기는 `olive-accounts/v1` 한 줄, 쓰기는 `olive-account-action/v1` 한 줄을 stdout에. 할 일이 없었던 `nothing_to_*`도 0이다 | 없음 |
+| 0 | 계정: 읽기는 `olive-accounts/v2` 한 줄, 쓰기는 `olive-account-action/v1` 한 줄을 stdout에. 할 일이 없었던 `nothing_to_*`도 0이다 | 없음 |
 | 3 | 계정: 복원 5단계 전. 장부를 부르지 않는다 | `restore_not_done` |
 | 1 | 계정을 통로가 거절했다. 적힌 것 없음 | `malformed`, `account_unknown`, `account_not_registered`, `account_disabled`, `method_not_allowed`, `credits_disabled`, `not_in_order`, `method_locked`, `account_waiting`, `clock_behind`, `duration_out_of_range`, `unlock_subscription_only`(뜻은 `protocol.ts`의 `REFUSED_REASONS`), `not_alive`, `late`, `disabled`(포트 없음) |
 | 1 | 계정을 장부가 거절했다. 적힌 것 없음 | `ledger_refused:<장부의 거절 이름>` |

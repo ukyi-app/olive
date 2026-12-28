@@ -34,7 +34,7 @@
 //   실패의 글이 나가지 않고 다음 말이 그 세션에 들어간다. 되돌린 뒤의 Stop과 실패는 그 뒤에 와도 알린다. 새 연결기가 그 턴에 또 들어온
 //   입력의 TURN_START를 받으면 시작을 본 것으로 알아 되돌릴 수 있다.
 // - TURN_END(StopFailure): Claude Code는 이 훅의 답을 무시하고 그 턴을 다시 하지 않는다. 모델이 답할 수 없으므로, 답 호출이 0번이면 연결기가
-//   request_reply로 정한 글(FAILURE_NOTICES)을 보낸다. TURN_START로 시작을 본 턴의 첫 StopFailure에만 보낸다: 시작을 보지 못한 턴은 앞의 답
+//   request_reply로 정한 글(FAILURE_NOTICES)과 그 오류 이름(noticeArgs)을 보낸다. TURN_START로 시작을 본 턴의 첫 StopFailure에만 보낸다: 시작을 보지 못한 턴은 앞의 답
 //   호출을 모르거나 사람의 입력이 연 턴이 아닐 수 있어, 보내면 한 입력에 글이 둘 나갈 수 있다.
 //   함정: 제어는 호출을 받은 때 마지막으로 넣은 입력에 답을 묶는다. 늦게 보내면 다음 입력의 답이 되므로 이 훅 안에서 바로 보낸다.
 // - 턴이 시작할 때와 끝날 때(놓아준 Stop과 모든 StopFailure, 위의 알리지 않는 Stop은 빼고) 제어에 알린다(TURN_REPORT). 제어는 이것으로
@@ -44,8 +44,8 @@ import { join } from "node:path";
 import { VALUE_MAX_BYTES } from "../contract/session-io/index.ts";
 import { STOP_FAILURE_ERRORS } from "../contract/v1/index.ts";
 import { RUN_NAME, TOOL_SOCKET } from "../session/relay-layout.ts";
-import { encodeToolRequest, notPosted, supervisorFailure, AUTHOR_TOOLS, type ListedTool, PUBLISH_TOOLS, TOOLS, type ToolError, type ToolName, type ToolReply, withPulls, withReading } from "../session/tool-wire.ts";
-import { encodeTurnReport, FAILURE_KINDS, FAILURE_NOTICES, opens, TURN_FAILURE_FIELD, TURN_REPORT, turnIdOf, type TurnReport } from "../session/turn-report.ts";
+import { encodeToolRequest, notPosted, supervisorFailure, AUTHOR_TOOLS, type ListedTool, PUBLISH_TOOLS, TOOLS, type ToolError, type ToolName, type ToolReply, withMemory, withPulls, withReading, withStarts } from "../session/tool-wire.ts";
+import { encodeTurnReport, FAILURE_KINDS, FAILURE_NOTICES, noticeArgs, opens, TURN_FAILURE_FIELD, TURN_REPORT, turnIdOf, type TurnReport } from "../session/turn-report.ts";
 import { AUTHOR, type BodySwitches, READING, REVIEW } from "./config.ts";
 import { callTool } from "./socket.ts";
 
@@ -83,7 +83,9 @@ const toolError = (code: ToolError) => ({ content: [{ type: "text", text: JSON.s
 export function createMcpServer(deps: McpDeps) {
   const listed: readonly ListedTool[] = deps.changes === undefined ? TOOLS : { author: AUTHOR_TOOLS, publish: PUBLISH_TOOLS }[deps.changes];
   const readable = deps.reading === true ? withReading(listed) : listed;
-  const tools = deps.pulls === true ? withPulls(readable) : readable;
+  const working = deps.pulls === true ? withPulls(readable) : readable;
+  const searchable = deps.memory === true ? withMemory(working) : working;
+  const tools = deps.starts === true ? withStarts(searchable) : searchable;
   // 끈 역할의 부탁. start_worker는 모든 목록에 있어 이름만 보면 끈 본체의 부탁도 감독까지 간다.
   // 함정: 읽기를 켜면 start_worker에 저장소의 칸이 생겨 작성의 부탁도 스키마에 맞는다. 감독이 작성을 받고 있으면 접수되므로, 작성을 끈 본체는 여기서 막는다.
   const offRoles: readonly unknown[] = [
@@ -158,7 +160,7 @@ export function createMcpServer(deps: McpDeps) {
       const unanswered = mine && !late && turn === prompt && marks.replies === 0;
       if (mine) endTurn(prompt);
       if (unanswered) deps.log("답 없이 끝난 턴이라 실패를 알리는 글을 보낸다");
-      const sent = unanswered ? forward(REPLY_TOOL, new TextEncoder().encode(JSON.stringify({ text: FAILURE_NOTICES[FAILURE_KINDS[error]] }))) : null;
+      const sent = unanswered ? forward(REPLY_TOOL, noticeArgs(FAILURE_NOTICES[FAILURE_KINDS[error]], error)) : null;
       // 감독의 답은 훅의 시한보다 늦을 수 있다. Claude Code를 붙잡지 않는다.
       hookAnswer(id, {});
       await sent;
@@ -237,6 +239,15 @@ export function createMcpServer(deps: McpDeps) {
       uncount();
       deps.log(`도구 ${name}: too_large`);
       return answer(id, toolError("too_large"));
+    }
+    // 끈 본체의 스키마에는 이 칸이 없지만 감독은 받는다. 넘기면 끈 본체의 글이 시작 알림으로 나갈 수 있어, 감독이 모르는 칸에 내는 거절을 여기서 낸다.
+    // 함정: 칸만 빼고 넘기면 거절돼야 할 글이 게시된다. 감독처럼 먼저 온 모르는 칸을 댄다.
+    if (name === REPLY_TOOL && deps.starts !== true && Object.hasOwn(args, "purpose")) {
+      bytes.fill(0);
+      uncount();
+      deps.log(`도구 ${name}: unknown_field`);
+      const field = Object.keys(args).find((key) => key !== "text");
+      return answer(id, { content: [{ type: "text", text: JSON.stringify({ outcome: "refused", tool: name, reason: "unknown_field", field }) }], isError: true });
     }
     answer(id, await forward(name, bytes, uncount));
   }

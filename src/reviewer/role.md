@@ -39,7 +39,7 @@
 | `secrets` | 나갈 글의 비밀을 본다 | `secret_in_request`, `secret_in_title`, `secret_in_body`, `secret_in_path`, `secret_in_file`(`code:` 는 비밀의 종류) |
 | `material` | 리뷰어에게 줄 자료를 만든다 | `material_too_large` 등 [reviewer.md](reviewer.md)의 자료의 까닭 |
 | `reviewer` | Claude Code를 한 번 돌린다 | 아래 "리뷰어가 답하지 못한 까닭" |
-| `review` | 리뷰어의 답을 검사한다 | `other_bundle`, `pass_with_serious` 등 [reviewer.md](reviewer.md)의 결과의 까닭 |
+| `review` | 리뷰어의 답을 검사한다 | `other_bundle`, `pass_with_serious`, `pass_unchecked`(반례를 적지 않은 파일이 있는 통과) 등 [reviewer.md](reviewer.md)의 결과의 까닭 |
 | `processes` | 남은 프로세스가 0개가 될 때까지 3초 동안 다시 센다 | `reviewer_running`, `reviewer_unknown`(세지 못했다) |
 | `output` | 실행 폴더를 지우고 종료 메시지 파일을 비운 뒤 결과를 낸다 | 없으면 `pass` 다. `changes_requested`, `cannot_review`, `state_not_cleared`(폴더나 종료 메시지 파일에 남은 것이 있다), `cancelled` |
 
@@ -75,7 +75,7 @@
 - **`findings:`** 지적의 수다. 예: `2 (P0 0, P1 1, P2 0, P3 1)`.
 - **`finding 1/2:`** `P1 file 2 new 10-12 | 제목` 이다. `file` 은 묶음의 `entries` 에서 몇 번째인지이고 1부터 센다. 파일 전체에 대한 지적은 줄이 없다. **제목은 모델이 쓴 글이라 믿지 않는 글로 다룬다.** 비밀로 보이면 `withheld` 다.
 - **`findings_left_out:`** 항목의 상한(20개) 때문에 뺀 지적의 수다. 심각한 것부터 싣고 뒤를 뺀다.
-- **설명, 고치는 법, 파일 이름은 싣지 않는다.** 이름표 없는 비밀이 들면 검사가 알아보지 못한다. 제목에도 그런 값이 남을 수 있다.
+- **설명, 고치는 법, 파일 이름, 파일마다 찾아본 반례는 싣지 않는다.** 이름표 없는 비밀이 들면 검사가 알아보지 못한다. 제목에도 그런 값이 남을 수 있다.
 
 ## 띄우기
 

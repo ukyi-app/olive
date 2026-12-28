@@ -258,7 +258,7 @@ test("0이 아닌 값으로 끝나면 결과가 좋아도 끝남이 아니다", 
 const LIMITED = [START, line({ type: "assistant", session_id: SESSION, error: "rate_limit", message: { model: "<synthetic>", content: [] } }), line({ type: "result", subtype: "success", is_error: true, session_id: SESSION, api_error_status: 429, result: "x" })];
 const UNSEEN: readonly [string, readonly Step[], AuthorEnd][] = [
   ["좋은 출력은 받지 않는다", FINE, { kind: "failed", reason: "invalid_stream" }],
-  ["출력에 보인 자격은 그 이름으로 남는다", [START, line(result(SESSION, { structured_output: { ...OUTPUT, summary: `값은 ${TOKEN_MARK}` } }))], { kind: "failed", reason: "credential_in_output" }],
+  ["출력에 보인 자격은 그 이름으로 남는다", [START, line(calls(SESSION, "StructuredOutput")), line(result(SESSION, { structured_output: { ...OUTPUT, summary: `값은 ${TOKEN_MARK}` } }))], { kind: "failed", reason: "credential_in_output" }],
   ["이미 읽은 한도는 그 이름으로 남는다", LIMITED, { kind: "limited", cause: "rate_limit", resetsAt: null }],
 ];
 for (const [name, steps, expected] of UNSEEN) {
@@ -310,10 +310,12 @@ test("모델이 자격을 출력에 적으면 출력을 버린다", async () => 
     { summary: `값은 ${TOKEN_MARK}` },
     { summary: spaced },
     { summary: TOKEN.slice(5, 25) },
+    // 결과에 실을 때 떼이는 글자다.
+    { status: "needs_input", question: TOKEN.slice(5, 21).match(/.{1,4}/g)!.join("\u200b"), options: ["가", "나"] },
     { risks: [{ text: "x", path: TOKEN_MARK, line: 0 }] },
     { status: "needs_input", question: "어느 쪽?", options: ["가", TOKEN_MARK] },
   ];
-  for (const leak of leaks) expect((await run([START, line(result(SESSION, { structured_output: { ...OUTPUT, ...leak } }))])).end, JSON.stringify(leak)).toEqual({ kind: "failed", reason: "credential_in_output" });
+  for (const leak of leaks) expect((await run([START, line(calls(SESSION, "StructuredOutput")), line(result(SESSION, { structured_output: { ...OUTPUT, ...leak } }))])).end, JSON.stringify(leak)).toEqual({ kind: "failed", reason: "credential_in_output" });
 });
 
 test("실패한 끝과 기록에는 Claude Code가 쓴 글이 실리지 않는다", async () => {

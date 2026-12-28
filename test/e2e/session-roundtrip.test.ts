@@ -19,11 +19,13 @@ import { callTool } from "../../src/body/socket.ts";
 import { assembleCandidate, type CandidateChunkReply } from "../../src/contract/v2/index.ts";
 import { TOOL_SOCKET } from "../../src/session/relay-layout.ts";
 import { encodeToolRequest } from "../../src/session/tool-wire.ts";
+import { interruptedText } from "../../src/supervisor/frontdoor/blocked-notice.ts";
+import { executorKey, loopbackTime } from "../supervisor/runtime/boot-world.ts";
 import { fakeHcFiles, startOf } from "../session/fake-body.ts";
 import { writeNetDir } from "../session/proc-net-fixture.ts";
 import {
   answered, answeredSession, arrivals, beats, bodyInit, CHART_PROXY, cleanUp, count, ME, MODEL_ENV_KEYS, modelResults, proxy, replies, running, SECRET, sessionExecutor, sessionPod, sha256, SHORT_CONNECTOR_LIMIT,
-  STOP_GENERATION, supervisor, textOf, until, world,
+  STOP_GENERATION, firstBoot, supervisor, textOf, until, world,
 } from "./session-world.ts";
 
 afterEach(cleanUp);
@@ -47,8 +49,9 @@ test("세션 한 바퀴: session_start → 접수·자격 → 첫 idle 뒤 시�
   await sup.log.next((e) => e.event === "session_input" && e.fields.reason === "no_pending_input", "running이 된 세션", 15_000);
   expect(count(supLog(), (e) => e.event === "session_beat" && e.fields.kind === "sent")).toBe(1);
   expect(execSaid("session_start를 접수했다")).toBe(1);
-  // 자격 파일은 참조(지문)를 만들 때와 값을 보낼 때 읽는다. 읽는 자리는 고정 계정의 그 키 하나다.
-  expect(new Set(sup.credentialReads)).toEqual(new Set(["acct-a/CLAUDE_CODE_OAUTH_TOKEN"]));
+  // 자격 파일은 참조(지문)를 만들 때와 값을 보낼 때 읽는다. 읽는 자리는 고정 계정의 그 키와, 1분마다의 안내 줄이 보는 발급 기록이다. 이 세계는
+  // 발급 기록의 자리에도 자격 값을 준다: 아래에서 어느 기록에도 그 값이 없는지 본다.
+  expect(new Set(sup.credentialReads)).toEqual(new Set(["acct-a/TOKEN_ISSUE", "acct-a/CLAUDE_CODE_OAUTH_TOKEN"]));
   expect(exec.log).toContainEqual(expect.stringMatching(new RegExp(`자격 값을 본체에 넘겼다\\(상대 pid \\d+, uid ${ME}\\)`)));
   expect(body.log).toContain("olive body-init: 자격 값을 받았다");
   expect(execSaid("본체의 첫 idle을 봤다")).toBe(1);
@@ -224,11 +227,11 @@ const goodTurn = (text: string) => {
   const prompt_id = `g${++turns}`;
   return [["turn_start", { prompt_id }], ["request_reply", { text }], ["turn_end", { event: "Stop", prompt_id, stop_hook_active: "false" }]];
 };
-async function podSession() {
+async function podSession(over: Parameters<typeof supervisor>[5] = {}, diagnosis?: Parameters<typeof supervisor>[2], accounts?: Parameters<typeof supervisor>[6], disk?: Parameters<typeof supervisor>[3], time?: Parameters<typeof supervisor>[4]) {
   const w = world();
   const probe = sessionExecutor(w, 9);
   expect(await probe.proc.exited).toBe(94);
-  const sup = await supervisor(w, readFileSync(join(w.dirs.store, "storage-id"), "utf8").trim());
+  const sup = await supervisor(w, readFileSync(join(w.dirs.store, "storage-id"), "utf8").trim(), diagnosis, disk, time, over, accounts);
   const pod = sessionPod(w, sup.port);
   await running(sup);
   // 낸 말 하나와 그 말에 나간 글.
@@ -297,9 +300,9 @@ test("사용 한도: 그 세션에 더 넣지 않고 새 세션도 바로 열지
   expect(s.sessions()).toBe(1);
 }, 60_000);
 
-test("턴의 까닭: 까닭 칸이 든 답 글이 오면 감독의 기록에 실행 ID와 이름 한 줄이 남고 글은 그대로 한 번 나간다", async () => {
-  const s = await podSession();
-  // 연결기는 이 칸을 싣지 않으므로 도구 소켓에 직접 넣는다. 턴의 시작만 알려 그 말에 아직 답이 없게 둔다.
+for (const accountRecord of [false, true]) test(`턴의 까닭(계정에 적기 ${accountRecord ? "켬" : "끔"}): 까닭 칸이 든 답 글이 오면 감독의 기록에 실행 ID와 이름 한 줄이 남고 글은 그대로 한 번 나간다`, async () => {
+  const s = await podSession(accountRecord ? { accountRecord } : {});
+  // 턴을 끝내지 않고 까닭만 보내려고 도구 소켓에 직접 넣는다. 턴의 시작만 알려 그 말에 아직 답이 없게 둔다.
   const input = await s.sup.front.submit([["turn_start", { prompt_id: "direct" }]]);
   await s.sup.log.next((e) => e.event === "session_receipt" && e.fields.inputJobId === input.jobId && e.fields.kind === "applied", "입력의 반영");
   const [run] = await readdir(s.w.dirs.relay);
@@ -314,6 +317,176 @@ test("턴의 까닭: 까닭 칸이 든 답 글이 오면 감독의 기록에 실
   expect(replies(s.sup, input.jobId)).toBe(1);
   const output = s.sup.front.received.all().find((e) => e.header.action === "reply_candidate")!;
   expect(await s.sup.front.textIn(output)).toBe("지금은 답하지 못했어요.");
+  if (accountRecord) await until(() => fields("account_record").length > 0, "계정에 적은 기록");
+  expect(fields("account_record")).toEqual(accountRecord ? [{ runId: runId!, source: "turn", outcome: "recorded", cause: "rate_limit", reason: null }] : []);
+  const accounts = s.sup.ledger.peekAccounts();
+  expect(accounts.known && accounts.value.states.map((row) => [row.method, row.block?.state, row.cause])).toEqual(accountRecord ? [["subscription", "limited", "rate_limit"]] : []);
+  // 끈 감독의 장부에도 앞서 적힌 한도가 있을 수 있다.
+  if (!accountRecord) {
+    const now = Date.now();
+    expect(s.sup.ledger.recordAccountFailure({ runId: runId as string, cause: "rate_limit", block: { state: "limited", recheckAt: now + 30 * 60_000 }, failedAt: now, now })).toMatchObject({ ok: true });
+  }
+  const before = s.sup.ledger.peekAccounts();
+  // 막힌 것으로 적힌 계정으로도 대화가 이어진다.
+  expect((await s.say(goodTurn("이어서"))).text).toBe("이어서");
+  // 도구 없이 글로만 답한 턴도 한도를 지운다. 끈 감독은 계정 표를 그대로 둔다.
+  const beats = fields("beat").length;
+  await until(() => fields("beat").length > beats + 5, "답 뒤의 박자");
+  const after = s.sup.ledger.peekAccounts();
+  if (accountRecord) expect(after.known && after.value.states.map((row) => row.block)).toEqual([null]);
+  else expect(after).toEqual(before);
+  expect(fields("account_record").map((f) => f.outcome)).toEqual(accountRecord ? ["recorded", "cleared"] : []);
+}, 60_000);
+
+for (const [who, turn] of [
+  ["연결기", failedTurn("rate_limit")],
+  // 답을 다 한 뒤 실패해 그 말에는 실패 글이 없다. 까닭은 제어가 다음 말의 글에 싣는다.
+  ["제어", [["turn_start", { prompt_id: "told" }], ["request_reply", { text: "답" }], ["turn_end", { event: "StopFailure", prompt_id: "told", error: "rate_limit" }]]],
+] as const) test(`턴의 까닭: ${who}의 글이 실은 한도가 계정에 한 번 적히고, 그 뒤에 온 말의 글은 그 한도를 다시 적지 않는다`, async () => {
+  const s = await podSession({ accountRecord: true });
+  const fields = (event: string) => s.sup.log.all().filter((e) => e.event === event).map((e) => e.fields);
+  await s.say(turn as unknown[][]);
+  const limited = () => {
+    const accounts = s.sup.ledger.peekAccounts();
+    return accounts.known ? accounts.value.states.map((row) => [row.block?.state, row.cause, row.failedAt]) : null;
+  };
+  const waiting = [await s.say(goodTurn("하나"))];
+  await until(() => fields("account_record").some((f) => f.outcome === "recorded"), "계정에 적은 기록");
+  const first = limited();
+  expect(first).toEqual([["limited", "rate_limit", expect.any(Number)]]);
+  waiting.push(await s.say(goodTurn("둘")));
+  for (const input of waiting) expect(input.text).toStartWith("지금은 답할 수 없어요. 모델 사용이 제한돼 있어요.");
+  const expected = who === "연결기" ? ["rate_limit", "unknown", "unknown"] : ["rate_limit", "unknown"];
+  await until(() => fields("account_record").length === expected.length, "나머지 글의 기록");
+  expect(fields("turn_failure").map((f) => f.error)).toEqual(expected);
+  expect(fields("account_record").map((f) => f.outcome)).toEqual(expected.map((error) => (error === "unknown" ? "no_state" : "recorded")));
+  expect(limited()).toEqual(first);
+}, 60_000);
+
+const registryOf = (names: string[]) => ({
+  schema: "olive-account-registry/v1",
+  creditsEnabled: false,
+  accounts: names.map((name) => ({ name, enabled: true, methods: ["subscription"] })),
+  orders: { orchestrator: { subscriptions: names }, diagnosis: { credits: [], subscriptions: names }, isolated_reader: { subscriptions: names.slice(0, 1) } },
+});
+
+test("계정을 고르는 감독: 한도에 걸린 세션을 감독이 바로 끝내 다음 계정의 새 세션이 다음 말에 답하고, 그 계정도 걸리면 세션을 끝낸 뒤 감독이 직접 안내한다", async () => {
+  const [first, second] = ["acct-a", "acct-b"];
+  const s = await podSession({ accountRecord: true, accountSwitching: true }, undefined, registryOf([first, second]));
+  const stops = () => beats(s.sup, "stopped").map((e) => e.fields.stops);
+  const used = () => {
+    const runs = s.sup.ledger.listRuns();
+    return runs.known ? runs.value.filter((run) => run.kind === "session").sort((a, b) => a.queueSeq - b.queueSeq).map((run) => run.credential.account) : null;
+  };
+  const failed = await s.say(failedTurn("rate_limit"));
+  expect(failed.text).toBe("지금은 답하지 못했어요. 모델 사용이 제한돼 있어요.");
+  await until(() => stops().length === 1, "막힌 세션의 정지");
+  // 파드가 다시 뜨는 동안 온 말은 새 세션이 받는다.
+  const good = await s.say(goodTurn("다음 계정의 답"));
+  expect(good.text).toBe("다음 계정의 답");
+  expect(used()).toEqual([first, second]);
+
+  const again = await s.say(failedTurn("rate_limit"));
+  expect(again.text).toBe("지금은 답하지 못했어요. 모델 사용이 제한돼 있어요.");
+  await until(() => stops().length === 2, "둘째 세션의 정지");
+  const last = await s.sup.front.submit(goodTurn("닿지 않는다"));
+  const notice = await s.sup.front.received.next((e) => e.header.action === "reply_candidate" && (e.body as { input_job_id?: unknown }).input_job_id === last.jobId, "감독의 안내", 20_000);
+  expect(await s.sup.front.textIn(notice)).toBe("지금은 답할 수 없어요. 모델 사용이 제한돼 있어요. 이 말은 처리하지 않았으니 나중에 다시 보내 주세요.");
+
+  for (const input of [failed, good, again]) expect(arrivals(s.w, input.bytes)).toBe(1);
+  expect(arrivals(s.w, last.bytes)).toBe(0);
+  for (const input of [failed, good, again, last]) expect(replies(s.sup, input.jobId)).toBe(1);
+  expect(stops()).toEqual(["account_blocked:stop_sent", "account_blocked:stop_sent"]);
+  expect([used(), s.sessions()]).toEqual([[first, second], 2]);
+}, 90_000);
+
+for (const [when, texts] of [
+  ["보관소가 돌아오면 그 글이 나간 뒤에", ["지금은 답하지 못했어요. 모델 사용이 제한돼 있어요."]],
+  ["그 말이 취소돼 글을 낼 수 없게 되면 그때", []],
+] as const) {
+  test(`계정을 고르는 감독: 실패 글을 보관하지 못해 다시 내는 동안에는 막힌 세션을 끝내지 않고, ${when} 끝낸다`, async () => {
+    const disk = { locked: false, probeEveryMs: 60_000 };
+    const s = await podSession({ accountRecord: true, accountSwitching: true }, undefined, registryOf(["acct-a"]), disk);
+    const logged = (event: string) => s.sup.log.all().filter((e) => e.event === event).map((e) => e.fields);
+    const stops = () => beats(s.sup, "stopped").map((e) => e.fields.stops);
+    disk.locked = true;
+    const failed = await s.sup.front.submit(failedTurn("rate_limit"));
+    await until(() => logged("account_record").length === 1, "계정 실패의 기록");
+    await Bun.sleep(1_200);
+    expect({ recorded: logged("account_record").map((f) => f.outcome), stops: stops(), ended: logged("reply_follow") }).toEqual({ recorded: ["recorded"], stops: [], ended: [] });
+    if (texts.length > 0) disk.locked = false;
+    else await s.sup.front.statusOf({ job_id: randomUUID(), input_job_id: failed.jobId }, "input_cancel");
+    await until(() => stops().length === 1, "막힌 세션의 정지");
+    const mine = s.sup.front.received.all().filter((e) => e.header.action === "reply_candidate" && (e.body as { input_job_id?: unknown }).input_job_id === failed.jobId);
+    expect(mine).toHaveLength(texts.length);
+    disk.locked = false;
+    expect(await Promise.all(mine.map((output) => s.sup.front.textIn(output)))).toEqual([...texts]);
+    expect(stops()).toEqual(["account_blocked:stop_sent"]);
+  }, 60_000);
+}
+
+test("계정을 고르는 감독: 실패 글을 끝내 보관하지 못하고 그 턴의 끝 보고도 오지 않으면, 계정이 막혔다고 적은 때부터 10분에 막힌 세션을 끝내고 다음 계정이 다음 말에 답하며, 글을 받지 못한 말에는 끝내지 못했다는 안내가 나간다", async () => {
+  // 쓰기 시험은 이 시험 동안 돌지 않는다: 답 글만 보관하지 못하는 고장에서는 그 시험이 통과한다.
+  const disk = { locked: false, probeEveryMs: 3_600_000 };
+  const real = loopbackTime();
+  let ahead = 0;
+  const s = await podSession({ accountRecord: true, accountSwitching: true }, undefined, registryOf(["acct-a", "acct-b"]), disk, { ...real, mono: () => real.mono() + ahead });
+  const logged = (event: string) => s.sup.log.all().filter((e) => e.event === event).map((e) => e.fields);
+  const stops = () => beats(s.sup, "stopped").map((e) => e.fields.stops);
+  // 감독의 단조 시계만 민다. 박자의 기한도 이 시계로 재므로 박자가 끝나고 쉬는 사이에 민다. 그 뒤 박자 다섯을 기다린다.
+  const pass = async (ms: number) => {
+    const from = real.mono() + ahead;
+    await s.sup.log.next((e) => e.event === "beat_time" && (e.fields.startedMs as number) > from, "다음 박자");
+    ahead += ms;
+    const count = logged("beat_time").length;
+    await until(() => logged("beat_time").length >= count + 5, "민 뒤의 박자");
+  };
+
+  disk.locked = true;
+  // 도구 소켓에 실패 글만 직접 넣는다. 끝 보고(turn_end)는 제어에 닿지 않은 것이 된다.
+  const failed = await s.sup.front.submit([["turn_start", { prompt_id: "lost-end" }]]);
+  await s.sup.log.next((e) => e.event === "session_receipt" && e.fields.inputJobId === failed.jobId && e.fields.kind === "applied", "입력의 반영");
+  const [run] = await readdir(s.w.dirs.relay);
+  const text = "지금은 답하지 못했어요. 모델 사용이 제한돼 있어요.";
+  const reply = await callTool(join(s.w.dirs.relay, run!, TOOL_SOCKET), encodeToolRequest("request_reply", new TextEncoder().encode(JSON.stringify({ text, turn_failure: "rate_limit" }))));
+  expect(reply.kind === "error" ? reply : JSON.parse(new TextDecoder().decode(reply.value))).toMatchObject({ outcome: "unknown" });
+  await until(() => logged("account_record").length === 1, "계정 실패의 기록");
+
+  await pass(10 * 60_000 - 60_000);
+  expect({ recorded: logged("account_record").map((f) => f.outcome), stops: stops(), ended: logged("reply_follow") }).toEqual({ recorded: ["recorded"], stops: [], ended: [] });
+  await pass(60_000);
+  expect(stops()).toEqual(["account_blocked:stop_sent"]);
+  expect(logged("replies_overdue")).toEqual([{ runId: logged("turn_failure")[0]!.runId!, waitedMs: expect.any(Number) }]);
+
+  disk.locked = false;
+  expect((await s.say(goodTurn("다음 계정의 답"))).text).toBe("다음 계정의 답");
+  await until(() => replies(s.sup, failed.jobId) > 0, "앞 말의 안내");
+  const notices = s.sup.front.received.all().filter((e) => e.header.action === "reply_candidate" && (e.body as { input_job_id?: unknown }).input_job_id === failed.jobId);
+  expect(await Promise.all(notices.map((e) => s.sup.front.textIn(e)))).toEqual([interruptedText(false)]);
+  expect([stops(), s.sessions()]).toEqual([["account_blocked:stop_sent"], 2]);
+}, 60_000);
+
+test("맡긴 뒤 실패한 턴: 시작을 알린 말에 결과를 전하지 못한다는 글이 하나 더 나가고, 맡긴 일을 거두고 답까지 한 말에는 더 나가지 않는다", async () => {
+  // 등록만 되고 붙지 않은 진단 실행기다. 감독은 부탁을 실제로 접수하고 작업자를 기다린다.
+  const settings = { programLimitMs: 300_000, assignDeadlineMs: 420_000, runTokens: 200_000, outputTokens: 12_000, queryLimit: 60, requestTokens: 200_000, briefProfile: "profile-1" };
+  const s = await podSession({}, { settings, worker: { storeId: randomUUID(), publicKeyRaw: executorKey().raw } });
+  const start = ["start_worker", { role: "diagnosis", task: { purpose: "diagnose", brief: "파드가 왜 재시작했나" } }];
+  const texts = async (jobId: string) => {
+    const mine = s.sup.front.received.all().filter((e) => e.header.action === "reply_candidate" && (e.body as { input_job_id?: unknown }).input_job_id === jobId);
+    return Promise.all(mine.map((output) => s.sup.front.textIn(output)));
+  };
+  const [begin, end] = failedTurn("server_error");
+  const told = await s.sup.front.submit([begin!, start, ["request_reply", { text: "조사를 시작했어요." }], ["cancel_worker", { ref: "$ref" }], ["request_reply", { text: "결과를 받지 못했어요." }], end!]);
+  await until(() => replies(s.sup, told.jobId) === 2, "거둔 뒤의 답");
+  const [again, failed] = failedTurn("rate_limit");
+  const left = await s.sup.front.submit([again!, start, ["request_reply", { text: "조사를 시작했어요." }], failed!]);
+  await until(() => replies(s.sup, left.jobId) === 2, "남은 일을 알리는 글");
+  expect(modelResults(s.w).filter((r) => r.name === "start_worker").map(textOf)).toEqual([0, 1].map(() => expect.objectContaining({ outcome: "ok", phase: "waiting_assignment" })));
+  expect(await texts(told.jobId)).toEqual(["조사를 시작했어요.", "결과를 받지 못했어요."]);
+  expect(await texts(left.jobId)).toEqual([
+    "조사를 시작했어요.",
+    "지금은 답하지 못했어요. 모델 사용이 제한돼 있어요. 맡긴 일의 결과는 전해 드리지 못하니, 필요하면 다시 부탁해 주세요.",
+  ]);
 }, 60_000);
 
 test("사용 한도: 앞 턴의 끝 훅이 그 턴 도중에 다시 와도 그 뒤의 말은 모델에 닿지 않는다", async () => {
@@ -365,6 +538,64 @@ test("게시 전에 거절된 답만 있고 오류로 끝난 턴: 그 말에 실
   expect(textOf(modelResults(s.w).find((r) => r.name === "request_reply"))).toMatchObject({ outcome: "refused", reason: "malformed_argument" });
   expect(input.text).toBe("지금은 답하지 못했어요. 모델 사용이 제한돼 있어요.");
   expect(replies(s.sup, input.jobId)).toBe(1);
+}, 60_000);
+
+for (const fault of ["value_missing", "value_mismatch"] as const) {
+  test(`감독이 답의 값을 받지 못함(${fault}): 같은 답을 다시 보내면 게시는 하나이고, 두 번째도 거절되면 게시 없이 한 번만 되돌린 뒤 턴이 끝나 다음 말에 답한다`, async () => {
+    const s = await podSession();
+    const refused = { outcome: "refused", tool: "request_reply", reason: fault, field: null };
+    const answers = () => modelResults(s.w).filter((r) => r.name === "request_reply").map(textOf);
+    const ends = () => modelResults(s.w).filter((r) => r.name === "turn_end").map((r) => (textOf(r) as { decision?: string }).decision ?? "pass");
+
+    s.w.valueFaults.push(fault);
+    const [start, reply, end] = goodTurn("하나");
+    const first = await s.say([start!, reply!, reply!, end!]);
+    await until(() => ends().length === 1, "첫 턴의 끝");
+    expect(answers()).toEqual([refused, expect.objectContaining({ outcome: "ok" })]);
+    expect(first.text).toBe("하나");
+    expect(ends()).toEqual(["pass"]);
+
+    s.w.valueFaults.push(fault, fault);
+    const [begin, lost, stop] = goodTurn("닿지 않는다");
+    const again = [stop![0], { ...(stop![1] as object), stop_hook_active: "true" }];
+    const second = await s.sup.front.submit([begin!, lost!, lost!, stop!, again]);
+    await until(() => ends().length === 3, "둘째 턴의 끝");
+    expect(answers().slice(2)).toEqual([refused, refused]);
+    expect(ends().slice(1)).toEqual(["block", "pass"]);
+
+    // 셋째 말의 글은 앞의 두 말에 더 나갈 글보다 뒤에 나간다.
+    const third = await s.say(goodTurn("셋"));
+    expect(third.text).toBe("셋");
+    expect([first, second, third].map((input) => replies(s.sup, input.jobId))).toEqual([1, 0, 1]);
+    expect([first, second, third].map((input) => arrivals(s.w, input.bytes))).toEqual([1, 1, 1]);
+  }, 60_000);
+}
+
+// 스위치를 끈 감독은 꺼진 채 뜬 감독이다: 켠 채 낸 글의 목적을 그 스위치로 짐작하면 내용을 주지 못한다.
+test("시작 알림의 목적: 켠 본체와 감독에서 한 말의 시작 알림은 start, 결과는 answer로 나간다. 감독만 끄고 다시 띄워도 이미 낸 start의 내용을 주고, 그 뒤 본체가 적은 목적은 거절 없이 answer로 나간다", async () => {
+  const w = world(undefined, { starts: true });
+  const storeId = await firstBoot(w);
+  const sup = await supervisor(w, storeId, undefined, undefined, undefined, { replyStart: true });
+  const relay = proxy();
+  relay.target.port = sup.port;
+  sessionPod(w, await relay.listening);
+  await running(sup);
+  const outputs = (from: typeof sup, jobId: string) => from.front.received.all().filter((e) => e.header.action === "reply_candidate" && (e.body as { input_job_id?: unknown }).input_job_id === jobId);
+  const purposes = (from: typeof sup, jobId: string) => outputs(from, jobId).map((e) => (e.body as { purpose: string }).purpose);
+  const input = await sup.front.submit([["request_reply", { text: "조사를 시작했어요", purpose: "start" }], ["request_reply", { text: "조사 결과예요" }]]);
+  await until(() => replies(sup, input.jobId) === 2, "시작 알림과 결과");
+  expect(purposes(sup, input.jobId)).toEqual(["start", "answer"]);
+  const [start, answer] = outputs(sup, input.jobId);
+  expect([await sup.front.textIn(start!), await sup.front.textIn(answer!)]).toEqual(["조사를 시작했어요", "조사 결과예요"]);
+
+  await sup.stop();
+  const off = await supervisor(w, storeId);
+  relay.target.port = off.port;
+  await running(off);
+  expect(await off.front.textIn(start!)).toBe("조사를 시작했어요");
+  const next = await off.front.submit([["request_reply", { text: "다시 시작했어요", purpose: "start" }]]);
+  await answered(off, next.jobId);
+  expect(purposes(off, next.jobId)).toEqual(["answer"]);
 }, 60_000);
 
 test("세션 파드 교체와 감독 재시작이 겹침: 새 세대의 깨짐 보고와 복원의 unknown_running이 함께 있어도 정지는 하나이고 새 세션도 하나다", async () => {

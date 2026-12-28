@@ -8,15 +8,17 @@ import { randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { VALUE_MAX_BYTES } from "../../src/contract/session-io/index.ts";
+import { REPLY_PURPOSES } from "../../src/contract/v2/index.ts";
 import { callTool } from "../../src/body/socket.ts";
 import { AUTHOR, READING, RESEND_ERRORS, REVIEW } from "../../src/body/config.ts";
 import { PROTOCOL_VERSIONS } from "../../src/body/mcp.ts";
 import { createPublicationTool, REQUEST_PUBLICATION } from "../../src/supervisor/frontdoor/publication-tool.ts";
 import { createRequestReply, REQUEST_REPLY } from "../../src/supervisor/frontdoor/reply-tool.ts";
 import { handleToolCall, TOOL_NAMES as SUPERVISOR_TOOLS } from "../../src/supervisor/scheduler/tools.ts";
+import { SEARCH_MEMORY } from "../../src/supervisor/memory/search-memory.ts";
 import { serveTools } from "../../src/session/tool-socket.ts";
 import { TARGET_NAMES } from "../../src/author/request.ts";
-import { QUESTIONS } from "../../src/reader/request.ts";
+import { QUESTIONS, TARGET_KINDS } from "../../src/reader/request.ts";
 import { READ_TARGET_NAMES } from "../../src/reader/targets.ts";
 import {
   AUTHOR_TOOLS,
@@ -31,8 +33,10 @@ import {
   TOOL_REQUEST_MAX_BYTES,
   ToolFrameReader,
   TOOLS,
+  withMemory,
   withPulls,
   withReading,
+  withStarts,
 } from "../../src/session/tool-wire.ts";
 import { readText } from "../files.ts";
 import { scratch } from "../executor/support.ts";
@@ -48,18 +52,19 @@ const realTimer = (ms: number, fire: () => void) => {
   return () => clearTimeout(handle);
 };
 
-test("도구 목록: 이름은 감독에 처리기가 있는 것뿐이고, 게시 도구는 초안 PR까지 켠 목록에만 있다. 관리 설정의 허용과 제어가 나르는 이름은 가장 넓은 목록과 같다", async () => {
+test("도구 목록: 이름은 감독에 처리기가 있는 것뿐이고, 게시 도구는 초안 PR이나 공개 PR 리뷰를 켠 목록에만, 지난 일을 찾는 도구는 그것을 켠 목록에만 있다. 관리 설정의 허용과 제어가 나르는 이름은 가장 넓은 목록과 같다", async () => {
   const base = [REQUEST_REPLY, ...SUPERVISOR_TOOLS].toSorted();
   const all = [...base, REQUEST_PUBLICATION].toSorted();
-  expect([TOOLS, AUTHOR_TOOLS, PUBLISH_TOOLS].map((tools) => tools.map((tool): string => tool.name).toSorted())).toEqual([base, base, all]);
+  const widest = [...all, SEARCH_MEMORY].toSorted();
+  expect([TOOLS, AUTHOR_TOOLS, PUBLISH_TOOLS, withReading(TOOLS), withPulls(TOOLS), withPulls(PUBLISH_TOOLS), withMemory(TOOLS), withMemory(PUBLISH_TOOLS)].map((tools) => tools.map((tool): string => tool.name).toSorted())).toEqual([base, base, all, base, all, all, [...base, SEARCH_MEMORY].toSorted(), widest]);
   const settings = JSON.parse(await readText("config/claude/managed-settings.json")) as { permissions: { allow: string[] } };
-  expect(settings.permissions.allow.toSorted()).toEqual(all.map((name) => `mcp__olive__${name}`).toSorted());
-  expect(TOOL_NAMES.toSorted()).toEqual(all);
+  expect(settings.permissions.allow.toSorted()).toEqual(widest.map((name) => `mcp__olive__${name}`).toSorted());
+  expect(TOOL_NAMES.toSorted()).toEqual(widest);
 });
 
 // 감독 처리기가 인자를 거절한 이유와 칸. 문맥은 처리기가 인자를 보기 전의 확인을 모두 지나는 값이다.
 const UUID = "00000000-0000-4000-8000-000000000001";
-async function refusal(tool: string, args: Record<string, unknown>, more: object = {}): Promise<{ reason: string; field: string | null } | null> {
+async function refusal(tool: string, args: Record<string, unknown>, more: { starts?: boolean } & Record<string, unknown> = {}): Promise<{ reason: string; field: string | null } | null> {
   if (tool === REQUEST_REPLY) {
     const reply = createRequestReply({
       session: {
@@ -68,6 +73,7 @@ async function refusal(tool: string, args: Record<string, unknown>, more: object
         processingInput: () => ({ known: true, value: UUID }),
       },
       stop: () => ({ known: true, stopped: false }),
+      ...(more.starts === undefined ? {} : { starts: more.starts }),
       replies: {} as never,
     });
     const answer = (await reply.call({}, args)).answer;
@@ -90,15 +96,22 @@ interface Schema {
 const filled = (schema: Schema): Record<string, unknown> =>
   Object.fromEntries(Object.entries(schema.properties).map(([key, inner]) => [key, "properties" in inner ? filled(inner) : "x"]));
 
-test("고치는 일을 켠 도구 목록: start_worker에 고를 수 있는 저장소 이름의 선택 칸 하나만 더 있고, 꺼진 목록에는 그 칸이 없다", () => {
-  expect(JSON.stringify(TOOLS)).not.toContain("target");
+test("고치는 일을 켠 도구 목록: start_worker에 고를 수 있는 저장소 이름과 진단의 ref, 선택 칸 둘만 더 있고 감독이 받는 칸이다. 꺼진 목록에는 두 칸이 없다", async () => {
+  for (const name of ["target", "diagnosis_ref"]) expect(JSON.stringify(TOOLS)).not.toContain(name);
   const same = AUTHOR_TOOLS.map((tool) => {
     if (tool.name !== "start_worker") return tool;
-    const { target, ...properties } = tool.inputSchema.properties as Record<string, unknown>;
+    const { target, diagnosis_ref, ...properties } = tool.inputSchema.properties as Record<string, unknown>;
+    expect(diagnosis_ref).toEqual({ type: "string", description: expect.stringContaining(`role이 ${AUTHOR.role}이고`) });
     expect(target).toEqual({ type: "string", enum: [...TARGET_NAMES], description: expect.stringContaining(`role이 ${AUTHOR.role}일 때만`) });
     return { ...tool, inputSchema: { ...tool.inputSchema, properties } };
   });
   expect(JSON.stringify(same)).toBe(JSON.stringify(TOOLS));
+  const full = { ...filled(AUTHOR_TOOLS.find(({ name }) => name === "start_worker")!.inputSchema as never), role: AUTHOR.role, target: TARGET_NAMES[0], task: { purpose: AUTHOR.purpose, brief: "x" } };
+  const { diagnosis_ref: _, ...without } = full as Record<string, unknown>;
+  // 뒤의 포트가 없어 모름으로 끝난다: 인자의 검사는 지났다.
+  for (const args of [full, without]) expect(await refusal("start_worker", args, { author: {} })).toBeNull();
+  // 작성을 켜지 않은 감독은 이 칸을 모르는 칸으로 거절한다.
+  expect(await refusal("start_worker", { diagnosis_ref: UUID, role: "diagnosis", task: { purpose: "x", brief: "x" } })).toEqual({ reason: "unknown_field", field: "diagnosis_ref" });
 });
 
 test("초안 PR까지 켠 도구 목록: start_worker에 ref 칸이 더 있고 task가 선택이며, 게시 도구의 인자는 ref 하나다. 리뷰의 두 칸과 게시의 인자는 감독이 받는 꼴이다", async () => {
@@ -127,29 +140,32 @@ test("초안 PR까지 켠 도구 목록: start_worker에 ref 칸이 더 있고 t
   for (const field of ["approval", "approved", "receipt", "repository"]) expect(await tool.call({}, { ref: UUID, [field]: "x" })).toMatchObject({ reason: "unknown_field", field });
 });
 
-test("격리 읽기를 켠 도구 목록: start_worker에만 읽기의 칸이 더해지고 그 밖의 도구와 role의 칸은 그대로다. 읽기의 칸은 닫힌 이름과 번호뿐이고 감독이 받는 네 칸이다", async () => {
+test("격리 읽기를 켠 도구 목록: start_worker에만 읽기의 칸이 더해지고 그 밖의 도구와 role의 칸은 그대로다. 읽기의 칸은 닫힌 이름과 번호뿐이고 감독이 받는 다섯 칸이다", async () => {
   type Start = { properties: Record<string, { type: string; enum?: readonly string[]; description?: string }>; required: readonly string[]; additionalProperties: boolean };
   const start = (tools: readonly { name: string; inputSchema: object }[]) => tools.find(({ name }) => name === "start_worker")!.inputSchema as Start;
-  for (const [off, more] of [[TOOLS, []], [AUTHOR_TOOLS, []], [PUBLISH_TOOLS, ["ref"]]] as const) {
+  for (const [off, more] of [[TOOLS, []], [AUTHOR_TOOLS, ["diagnosis_ref"]], [PUBLISH_TOOLS, ["diagnosis_ref", "ref"]]] as const) {
     const before = JSON.stringify(off);
     const on = withReading(off);
     expect(JSON.stringify(off)).toBe(before);
     const rest = (tools: readonly { name: string }[]) => tools.filter(({ name }) => name !== "start_worker");
     expect(JSON.stringify(rest(on))).toBe(JSON.stringify(rest(off)));
     const { properties, required, additionalProperties } = start(on);
-    expect([Object.keys(properties).toSorted(), required, additionalProperties]).toEqual([["number", "question", "role", "target", "task", ...more].toSorted(), ["role"], false]);
+    expect([Object.keys(properties).toSorted(), required, additionalProperties]).toEqual([["kind", "number", "question", "role", "target", "task", ...more].toSorted(), ["role"], false]);
     expect(properties.role as object).toEqual(start(off).properties.role!);
     // 진단과 변경의 부탁에 드는 칸은 설명만 바뀐다.
     const { description, ...task } = properties.task!;
     expect(task as object).toEqual(start(off).properties.task!);
     expect(description).toContain(READING.role);
-    expect(description!.includes(REVIEW.role)).toBe(more.length > 0);
+    expect(description!.includes(REVIEW.role)).toBe((more as readonly string[]).includes("ref"));
     expect(properties.target).toEqual({ type: "string", enum: expect.any(Array), description: expect.stringContaining(READING.role) });
     expect(new Set(properties.target!.enum)).toEqual(new Set([...(off === TOOLS ? [] : TARGET_NAMES), ...READ_TARGET_NAMES]));
     expect(properties.number as object).toEqual({ type: "integer", minimum: 1, description: expect.stringContaining(`role이 ${READING.role}일 때만`) });
+    // 넣지 않은 부탁은 PR이다. 이 말이 빠지면 모델이 이슈의 번호만 넣고 PR을 읽힌다.
+    expect(properties.kind as object).toEqual({ type: "string", enum: [...TARGET_KINDS], description: expect.stringContaining("넣지 않으면 PR이다") });
+    expect(properties.kind!.description).toContain(`role이 ${READING.role}일 때만`);
     expect(properties.question as object).toEqual({ type: "string", enum: [...QUESTIONS], description: expect.stringContaining(`role이 ${READING.role}일 때만`) });
     // 읽기의 부탁에는 task가 없다. 다른 role에 늘 있어야 한다는 말이 남으면 모델이 읽기에도 task를 붙여 거절당한다.
-    if (more.length > 0) expect(properties.ref!.description).not.toContain("task");
+    if (properties.ref !== undefined) expect(properties.ref.description).not.toContain("task");
   }
   // 켠 감독이 받는 칸과 견준다. 장부가 없어 인자를 지난 부탁은 거절이 아니라 모름으로 끝난다.
   const ports = { reader: { admit: () => ({ known: false }) } };
@@ -159,6 +175,7 @@ test("격리 읽기를 켠 도구 목록: start_worker에만 읽기의 칸이 �
     const { [field]: _, ...rest } = args;
     expect(await refusal("start_worker", rest, ports), field).toEqual({ reason: "malformed_argument", field });
   }
+  for (const kind of TARGET_KINDS) expect(await refusal("start_worker", { ...args, kind }, ports), kind).toBeNull();
   for (const field of ["task", "ref"]) expect(await refusal("start_worker", { ...args, [field]: "x" }, ports), field).toEqual({ reason: "unknown_field", field });
 });
 
@@ -169,8 +186,12 @@ test("공개 PR 리뷰를 켠 도구 목록: start_worker에만 저장소와 번
     const before = JSON.stringify(off);
     const on = withPulls(off);
     expect(JSON.stringify(off)).toBe(before);
-    const rest = (tools: readonly { name: string }[]) => tools.filter(({ name }) => name !== "start_worker");
+    const rest = (tools: readonly { name: string }[]) => tools.filter(({ name }) => name !== "start_worker" && name !== REQUEST_PUBLICATION);
     expect(JSON.stringify(rest(on))).toBe(JSON.stringify(rest(off)));
+    // 끝난 리뷰를 달아 달라는 부탁도 인자는 작업의 ref 하나다. 초안 PR을 켠 목록에서는 같은 도구의 설명이 둘을 말한다.
+    const publishing = on.filter(({ name }) => name === REQUEST_PUBLICATION);
+    expect<unknown>(publishing.map(({ inputSchema }) => inputSchema)).toEqual([{ type: "object", properties: { ref: { type: "string" } }, required: ["ref"], additionalProperties: false }]);
+    expect(["초안 PR", "공개 PR 리뷰"].map((word) => publishing[0]!.description.includes(word))).toEqual([off.some(({ name }) => name === REQUEST_PUBLICATION), true]);
     const [{ properties, required, additionalProperties }, old] = [start(on), start(off).properties];
     expect([Object.keys(properties).toSorted(), required, additionalProperties]).toEqual([[...new Set([...Object.keys(old), "repository", "number"])].toSorted(), ["role"], false]);
     for (const [name, field] of Object.entries(old)) if (!["task", "ref", "number"].includes(name)) expect([name, properties[name]]).toEqual([name, field]);
@@ -191,6 +212,23 @@ test("공개 PR 리뷰를 켠 도구 목록: start_worker에만 저장소와 번
     expect(await refusal("start_worker", rest, ports), field).toEqual({ reason: "malformed_argument", field });
   }
   for (const field of ["ref", "task", "target", "question"]) expect(await refusal("start_worker", { ...args, [field]: "x" }, ports), field).toEqual({ reason: "unknown_field", field });
+});
+
+test("시작 알림의 목적을 켠 도구 목록: request_reply에만 선택 칸 하나가 더해지고 끈 목록은 바이트까지 그대로다. 고를 수 있는 값은 계약의 목적과 같고 켠 감독이 받는 값이다", async () => {
+  for (const off of [TOOLS, AUTHOR_TOOLS, PUBLISH_TOOLS, withPulls(withReading(PUBLISH_TOOLS))]) {
+    const before = JSON.stringify(off);
+    const on = withStarts(off);
+    expect(JSON.stringify(off)).toBe(before);
+    const pick = (tools: readonly { name: string }[], own: boolean) => tools.filter(({ name }) => (name === REQUEST_REPLY) === own);
+    expect(JSON.stringify(pick(on, false))).toBe(JSON.stringify(pick(off, false)));
+    const [now, old] = [on, off].map((tools) => tools.find(({ name }) => name === REQUEST_REPLY)!.inputSchema as { properties: Record<string, unknown>; required: string[] });
+    const { purpose, ...properties } = now!.properties;
+    expect({ ...now, properties }).toEqual(old as never);
+    expect(purpose).toEqual({ type: "string", enum: [...REPLY_PURPOSES], description: expect.stringMatching(/결과를 담은 글, 되묻는 글.*answer/) });
+  }
+  // 글이 비어 거절된다: 목적의 검사는 지났다.
+  for (const purpose of REPLY_PURPOSES) expect(await refusal(REQUEST_REPLY, { text: "", purpose }, { starts: true })).toEqual({ reason: "malformed_argument", field: "text" });
+  expect(await refusal(REQUEST_REPLY, { text: "", purpose: "Start" }, { starts: true })).toEqual({ reason: "malformed_argument", field: "purpose" });
 });
 
 test("도구 목록: 각 도구의 필수 칸·닫힌 객체가 감독 처리기의 인자 검사와 같다", async () => {

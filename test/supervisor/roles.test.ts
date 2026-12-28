@@ -61,12 +61,12 @@ describe("역할 표", () => {
     }
   });
 
-  test("설계가 정한 값만 있다: 대상은 diagnosis·reader·author·reviewer 넷, 리뷰의 방식은 자격을 정하기 전이라 비어 있고 기억은 대상도 없다. 계정의 진짜 값은 진단만 받는다", () => {
+  test("설계가 정한 값만 있다: 대상은 diagnosis·reader·author·reviewer 넷, 기억은 대상도 방식도 없다. 계정의 진짜 값은 진단만 받는다", () => {
     expect(ROLES.map((role) => [role, ROLE_POLICIES[role].target, [...ROLE_POLICIES[role].methods], ROLE_POLICIES[role].credential])).toEqual([
       ["diagnosis", "diagnosis", ["api_key", "subscription"], "account"],
       ["isolated_reader", "reader", ["subscription"], "placeholder"],
       ["code_author", "author", ["subscription"], "placeholder"],
-      ["pr_review", "reviewer", [], "placeholder"],
+      ["pr_review", "reviewer", ["subscription"], "placeholder"],
       ["memory_curator", null, [], "placeholder"],
     ]);
   });
@@ -109,13 +109,17 @@ describe("인수 시험", () => {
   });
 
   test("리뷰·기억 미등록 보류", () => {
-    for (const [role, reason] of [["pr_review", "target_mismatch"], ["memory_curator", "no_fixed_target"]] as const) {
+    const subscription = { account: "acct-a", method: "subscription" } as const;
+    const barred = { kind: "none", reason: "method_not_allowed" } as const;
+    for (const [role, reason, account] of [["pr_review", "target_mismatch", { kind: "fixed", account: subscription }], ["memory_curator", "no_fixed_target", barred]] as const) {
       // 등록행이 없을 때
       expect(judgeAssignment({ role }, readerConnection(role), context({ registrations: [] })), role).toEqual({ kind: "held", reason });
       // 허용 표·등록행·hello·연결을 다 갖춰도 표의 대상이 없거나 다른 대상이면 보류다.
       const full = context({ allowed: [{ target: "reader", roles: [role] }], registrations: [registration({ role })] });
       expect(judgeAssignment({ role }, readerConnection(role), full), role).toEqual({ kind: "held", reason });
-      expect(selectAccount(role, [{ account: "acct-a", method: "subscription" }]), role).toEqual({ kind: "none", reason: "method_not_allowed" });
+      expect(selectAccount(role, [subscription]), role).toEqual(account);
+      // 리뷰의 프로그램은 구독 자격만 받아, API 키는 고르지 않는다.
+      expect(selectAccount(role, [{ account: "acct-a", method: "api_key" }]), role).toEqual(barred);
     }
     // 대상이 정해진 역할도 등록행이 없거나 비활성이면 보류다.
     expect(judgeAssignment({ role: "isolated_reader" }, readerConnection(), context({ registrations: [] }))).toEqual({ kind: "held", reason: "not_registered" });

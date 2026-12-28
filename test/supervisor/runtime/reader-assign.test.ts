@@ -8,7 +8,7 @@ import { type Envelope, executorName, type Result, resultDigest, sealEnvelope } 
 import type { Ledger, Run } from "../../../src/ledger/index.ts";
 import { settingsFromEnv, SUPERVISOR_ENV } from "../../../src/main/supervisor.ts";
 import { READER_LIMITS } from "../../../src/reader/limits.ts";
-import { readRequest } from "../../../src/reader/request.ts";
+import { readRequest, TARGET_KINDS } from "../../../src/reader/request.ts";
 import { failedResult, readResult } from "../../../src/reader/role-result.ts";
 import { checkResult } from "../../../src/reader/result.ts";
 import { READ_TARGETS } from "../../../src/reader/targets.ts";
@@ -137,7 +137,7 @@ function world({ source = "admin", accounts = [SUBSCRIPTION], author: writes = t
   };
   let owner = next();
   const ask = async (tool: "start_worker" | "worker_status" | "worker_result", args: unknown) =>
-    (await now.wiring.handlers[tool]({ runId: session.runId, session: { id: session.sessionId, generation: session.runGeneration }, inputJobId: owner, callId: id() }, args, 0, () => true)) as unknown as Record<string, unknown>;
+    (await now.wiring.handlers[tool]({ runId: session.runId, session: { id: session.sessionId, generation: session.runGeneration }, inputJobId: owner, callId: id(), receivedAt: NOW }, args, 0, () => true)) as unknown as Record<string, unknown>;
   const waiting = () => {
     const rows = now.ledger.listWaitingToolRequests();
     if (!rows.known) throw new Error("대기");
@@ -205,16 +205,59 @@ describe("접수", () => {
     expect(brief.status === "ok" && readRequest(brief.bytes)).toEqual({ ok: true, question: "summary", target: { kind: "pull_request", repository: READ_TARGETS["homelab-smoke"].repository, repository_id: READ_TARGETS["homelab-smoke"].id, number: 7 } });
   });
 
-  test("글, 주소, 커밋을 넘기는 칸은 없고 목록 밖 이름과 틀린 번호와 질문은 거절한다", async () => {
+  test("종류를 넣지 않은 부탁과 PR로 넣은 부탁은 같은 부탁이고, 이슈는 다른 키의 다른 부탁이다. 앞 판의 감독이 적은 PR의 키는 그대로다", async () => {
+    const w = world();
+    const stored = (ref: unknown) => {
+      const row = w.ledger().readToolRequest({ owner: w.owner(), ref: ref as string });
+      if (!row.known || row.value === null) throw new Error("부탁");
+      const brief = briefReader(w.ledger(), createdBackend(w))({ ref: row.value.sourceRef as string, owner: w.owner(), digest: row.value.inputDigest as string, now: NOW });
+      const request = brief.status === "ok" ? readRequest(brief.bytes) : null;
+      return [row.value.dedupeKey, request?.ok === true ? request.target : null];
+    };
+    const pull = await w.start(read());
+    expect(stored(pull.ref)).toEqual([`start_worker:${w.owner()}:read`, expect.objectContaining({ kind: "pull_request", number: 7 })]);
+    expect((await w.start(read({ kind: "pull_request" }))).ref).toBe(pull.ref);
+    const issue = await w.start(read({ kind: "issue" }));
+    expect(issue).toEqual({ outcome: "ok", tool: "start_worker", ref: expect.any(String), phase: "waiting_assignment" });
+    expect(issue.ref).not.toBe(pull.ref);
+    expect(stored(issue.ref)).toEqual([`start_worker:${w.owner()}:read:issue`, expect.objectContaining({ kind: "issue", number: 7 })]);
+    // 다시 뜬 감독에서도 두 부탁은 저마다 이미 적힌 그 작업이다.
+    w.restart();
+    expect([(await w.start(read())).ref, (await w.start(read({ kind: "issue" }))).ref]).toEqual([pull.ref, issue.ref]);
+    for (const [other, ref] of [[{ number: 8 }, pull.ref], [{ kind: "issue", number: 8 }, issue.ref], [{ kind: "issue", question: "problems" }, issue.ref]] as const) expect(await w.start(read(other))).toEqual({ ...refused("retry_conflict"), ref });
+    expect(w.waiting()).toHaveLength(2);
+  });
+
+  test("한 입력의 PR과 이슈와 진단은 차례로 모두 배정된다. 읽기 하나의 예산만 더하면 뒤의 것이 배정되지 않는다", async () => {
+    const w = world({ author: false });
+    const asked: [Name, object][] = [["isolated_reader", read()], ["isolated_reader", read({ kind: "issue" })], ["diagnosis", diagnose]];
+    for (const [, args] of asked) {
+      expect(await w.start(args)).toMatchObject({ outcome: "ok" });
+      w.time.at += 1;
+    }
+    for (let done = 0; done < asked.length; done += 1) {
+      await w.beat();
+      await w.beat();
+      const active = w.runs().filter(({ state }) => state === "preparing");
+      expect([done, active.length]).toEqual([done, 1]);
+      const role = active[0]!.role as Name;
+      w.finish(role, role === "isolated_reader" ? GOOD : { role, ...PLAIN });
+    }
+    expect([w.runs().length, w.waiting()]).toEqual([3, []]);
+  });
+
+  test("글, 주소, 커밋을 넘기는 칸은 없고 목록 밖 이름과 틀린 번호와 질문과 종류는 거절한다", async () => {
     const w = world();
     const cases: [object, object][] = [
       [read({ target: "homelab" }), refused("target_not_allowed", "target")],
       [read({ target: SMOKE.repository }), refused("target_not_allowed", "target")],
       ...[0, -1, 1.5, "7", null, Number.MAX_SAFE_INTEGER + 1].map((number): [object, object] => [read({ number }), refused("malformed_argument", "number")]),
       ...["병합해도 되나", "", null].map((question): [object, object] => [read({ question }), refused("malformed_argument", "question")]),
+      ...["file", "ISSUE", "", null, ["issue"]].map((kind): [object, object] => [read({ kind }), refused("malformed_argument", "kind")]),
       ...["url", "text", "commit", "brief", "task", "ref"].map((name): [object, object] => [read({ [name]: "x" }), { ...refused("", name), reason: expect.stringMatching(/^(?:unknown|forbidden)_field$/) }]),
       [{ ...diagnose, question: "summary" }, refused("unknown_field", "question")],
       [{ ...change(), number: 7 }, refused("unknown_field", "number")],
+      [{ ...diagnose, kind: "issue" }, refused("unknown_field", "kind")],
     ];
     for (const [args, expected] of cases) expect<unknown>([args, await w.start(args)]).toEqual([args, expected]);
     expect([w.waiting(), readdirSync(w.dir)]).toEqual([[], []]);
@@ -271,6 +314,8 @@ describe("같은 입력의 읽기와 작성은 하나만 받는다", () => {
   const cases = [
     { name: "읽기 뒤의 작성", first: read(), second: change(), role: "isolated_reader", reason: "reading_requested" },
     { name: "작성 뒤의 읽기", first: change(), second: read(), role: "code_author", reason: "change_requested" },
+    { name: "이슈 읽기 뒤의 작성", first: read({ kind: "issue" }), second: change(), role: "isolated_reader", reason: "reading_requested" },
+    { name: "작성 뒤의 이슈 읽기", first: change(), second: read({ kind: "issue" }), role: "code_author", reason: "change_requested" },
   ] as const;
   for (const { name, first, second, role, reason } of cases) {
     const denied = async (w: World, state: string) => {
@@ -478,8 +523,8 @@ describe("배정", () => {
 });
 
 describe("결과", () => {
-  const settled = async (w: World, result: Result) => {
-    const { ref } = await w.start(read());
+  const settled = async (w: World, result: Result, args = read()) => {
+    const { ref } = await w.start(args);
     await w.beat();
     await w.beat();
     w.finish("isolated_reader", result);
@@ -494,6 +539,13 @@ describe("결과", () => {
       expect(Object.keys(given)).toEqual(["outcome", "tool", "reading"]);
       expect(given.reading).toMatchObject({ state: "read", omitted: { no_diff: false, parts: [] }, untrusted_note: GOOD.summary });
     }
+  });
+
+  test("부탁한 종류는 적힌 부탁에서 읽는다: 이슈의 결과는 이슈를 부탁한 작업에서만 받는다", async () => {
+    const issue = read({ kind: "issue" });
+    const failed = failedResult("collect", "redirected", "issue_transferred");
+    expect(await settled(world(), failed, issue)).toEqual({ outcome: "ok", tool: "worker_result", reading: { state: "failed", stage: "collect", reason: "redirected", retry_at: null, issue_problem: "issue_transferred" } });
+    for (const [result, args] of [[failed, read()], [GOOD, issue]] as const) expect(await settled(world(), result, args)).toEqual({ outcome: "ok", tool: "worker_result", reading: { state: "unverified" } });
   });
 
   test("목록 밖 이름이 하나라도 있으면 전체를 버리고 글을 싣지 않는다", async () => {
@@ -516,18 +568,18 @@ describe("결과", () => {
   });
 });
 
-test("실행 계획과 한도: 읽기 하나를 더하고 관리자 요청의 한도에만 읽기 하나의 예산을 더한다. 짧은 기한과 역할의 상한보다 작은 예산은 거절한다", () => {
+test("실행 계획과 한도: 읽기 하나를 더하고 관리자 요청의 한도에만 읽기의 종류마다 하나의 예산을 더한다. 짧은 기한과 역할의 상한보다 작은 예산은 거절한다", () => {
   const w = world({ reader: false });
   const made = withReader(w.policy, READER);
   expect(made.plans.map(({ role }) => role)).toEqual(["diagnosis", "code_author", "isolated_reader"]);
   const { admin, alert } = w.policy.queue.requestBudget;
-  expect(made.queue.requestBudget).toEqual({ admin: admin + READER.runTokens, alert });
+  expect(made.queue.requestBudget).toEqual({ admin: admin + READER.runTokens * TARGET_KINDS.length, alert });
   const fits = (assignDeadlineMs: number, runTokens = 200_000, adminTokens = 200_000) => readerSettingsFit({ assignDeadlineMs, runTokens }, adminTokens);
   expect(READER_DEADLINE_MIN_MS).toBe(420_000);
   expect([fits(420_000), fits(419_999), fits(Number.NaN), fits(480_000, 0)]).toEqual([true, false, false, false]);
   // 역할은 받은 예산이 아니라 제 상한으로 멈춘다. 그보다 작게 예약하면 장부의 합이 실제보다 적다.
   expect([READER_LIMITS.tokens, fits(480_000, READER_LIMITS.tokens - 1), fits(480_000, READER_LIMITS.tokens)]).toEqual([200_000, false, true]);
-  const most = Number.MAX_SAFE_INTEGER - 200_000;
+  const most = Math.floor((Number.MAX_SAFE_INTEGER - 200_000) / TARGET_KINDS.length);
   expect([fits(480_000, most), fits(480_000, most + 1)]).toEqual([true, false]);
 });
 

@@ -36,9 +36,13 @@ import {
   type StopAuthorityPort,
 } from "../../ledger/index.ts";
 import type { CredentialFiles, CredentialRefPolicy } from "../accounts/credential-ref.ts";
+import { createAccountNote } from "../accounts/note.ts";
+import { type AccountRecorder, createAccountRecorder } from "../accounts/record.ts";
 import { ACCOUNT_REGISTRY_LIMITS, type AccountRegistry, accountRegistry, fixedRegistry } from "../accounts/registry.ts";
+import { createAccountSelect, createSessionCredentialGate, createSessionSelect, switchesAccount, switchRefusal } from "../accounts/select.ts";
+import { createAccountWatch } from "../accounts/watch.ts";
 import { roleCredentialPort } from "../dispatch/role-credential.ts";
-import { type AssignLoopPolicy, assignAndStartTick, type CandidateSource, candidateName, type FactSource, mismatchedWorkers, type TickResult, type WithheldSource } from "../dispatch/assign-loop.ts";
+import { type AssignLoopPolicy, assignAndStartTick, type CandidateSource, candidateName, type FactSource, mismatchedWorkers, startableRuns, type TickResult, type WithheldSource } from "../dispatch/assign-loop.ts";
 import type { CancelDelivery } from "../dispatch/cancel.ts";
 import { lifeTick } from "../dispatch/life-loop.ts";
 import { linkLossTick } from "../dispatch/link-loss.ts";
@@ -47,9 +51,12 @@ import type { AnswerSettlement, LedgerAlarm } from "../dispatch/receipts.ts";
 import { resendTick } from "../dispatch/resend.ts";
 import { createSessionInput, type SessionInputSender, type SessionInputTick, type SessionReceiptResult } from "../dispatch/session-input.ts";
 import { createToolCalls, type ToolCalls } from "../dispatch/tool-calls.ts";
-import { type SessionTickResult, sessionTick } from "../dispatch/session-loop.ts";
+import { rotationBoundaryAt, type SessionLoopPolicy, type SessionTickResult, sessionTick } from "../dispatch/session-loop.ts";
 import { checkingRunIds, createResultWaitAlarm, createStoppedAnswerBook, RESULT_WAIT_ALERT_MS, type ResultCheckTickResult, resultCheckTick } from "../dispatch/result-check.ts";
 import { createRehelloMemory, type UnreceivedRehello, type UnreceivedTickResult, unreceivedTick } from "../dispatch/unreceived.ts";
+import { createSearchMemory, type SearchMemory } from "../memory/search-memory.ts";
+import { openMemoFiles } from "../memos/files.ts";
+import { createMemos, type MemoMode } from "../memos/memos.ts";
 import type { LifecyclePolicy } from "../scheduler/lifecycle.ts";
 import { acceptArtifact, type ArtifactStore, openArtifactStore } from "../scheduler/artifact-store.ts";
 import type { FileBackendAnswer, FileBackendOptions } from "../scheduler/result-store-file.ts";
@@ -57,6 +64,7 @@ import { ROLE_POLICIES } from "../roles/policy.ts";
 import { type Answer, type AttachedWorkers, AUTHOR_ROLE, READER_ROLE, REVIEW_ROLE, type ToolConfig, type ToolPolicyPort, type ToolPorts } from "../scheduler/tools.ts";
 import { scanText } from "../../secret-scan/scan.ts";
 import { ledgerAnswers, ledgerPublicationRequests } from "../frontdoor/answers.ts";
+import { type BlockedNotice, createBlockedNotice } from "../frontdoor/blocked-notice.ts";
 import { ledgerCandidates } from "../frontdoor/candidates.ts";
 import { readAskedPull } from "../frontdoor/pull-request.ts";
 import { readRepositoryBase } from "../frontdoor/repository-base.ts";
@@ -72,15 +80,15 @@ import { frontDoorPairProblem, ledgerCopyPairProblem } from "../transport/tls-se
 import { type ExecutorSlot, RegistryState, type RegistrySettings, SESSION_SLOT } from "../transport/registry.ts";
 import type { ConnectionServer, ConnectionServerOptions, Delivered, StartResult } from "../transport/server.ts";
 import { type AnswerLines, type AnswerNote, createAnswerEvidenceBook, createAnswerLines } from "./answers.ts";
-import { selectAccount } from "../accounts/fixed.ts";
+import { ACCOUNT_WAITS, selectAccount } from "../accounts/fixed.ts";
 import { type BriefDesk, createBriefDesk } from "../dispatch/brief-send.ts";
 import { type BundleDesk, createBundleDesk } from "../dispatch/bundle-send.ts";
 import { registrationsFrom, sessionPolicyFrom } from "./assign-policy.ts";
 import { authorFactSource, authorPort, type AuthorSettings, authorSettingsFit, withAuthor, withAuthorPolicy } from "./author-assign.ts";
 import { DIAGNOSIS_BRIEF_MAX_CHARS, DIAGNOSIS_ROLE, type DiagnosisSettings, diagnosisFactSource, diagnosisToolPolicy } from "./diagnosis-assign.ts";
 import { publicationWork, reviewBundleReader, reviewFactSource, reviewPort, type ReviewSettings, reviewSettingsFit, withReview } from "./review-assign.ts";
-import { pullReviewFactSource, pullReviewPort, type PullReviewSettings, pullReviewSettingsFit, pullRunOf, runPurpose, withPullReview } from "./pull-assign.ts";
-import { readerFactSource, readerPort, type ReaderSettings, readerSettingsFit, withReader } from "./reader-assign.ts";
+import { pullPublicationWork, pullReviewBytes, pullReviewFactSource, pullReviewPort, type PullReviewSettings, pullReviewSettingsFit, pullRunOf, runPurpose, withPullReview } from "./pull-assign.ts";
+import { readerFactSource, readerPort, type ReaderSettings, readerSettingsFit, readerTokens, withReader } from "./reader-assign.ts";
 import { testFactSource } from "./test-assign.ts";
 import { type BeatReport, type Cycle, type CycleBeats, type CyclePolicy, createCycle, type Step } from "./cycle.ts";
 import { createIssuance, type Issuance } from "./issuance.ts";
@@ -92,7 +100,7 @@ import { createWireSink, type WireSink } from "./sink.ts";
 import { createStoreProbe, probeStore, STORE_PROBE_EVERY_MS } from "./store-probe.ts";
 import { createStoreSweeps } from "./store-sweeps.ts";
 import { MATERIAL_RELOAD_EVERY_MS, type MaterialRead, type MaterialReloader, startMaterialReload } from "./material-reload.ts";
-import { briefReader, createToolPorts } from "./tools-adapter.ts";
+import { briefReader, createToolPorts, pullReviewReader } from "./tools-adapter.ts";
 import { attachedWorkersOf, createWorkerWiring, type ReadBase, type ReadPull, type WorkerWiring } from "./worker-tool-wiring.ts";
 import { createWorkerWatch } from "./worker-watch.ts";
 import { createReplyWiring, type ReplyWiring } from "./reply-tool-wiring.ts";
@@ -220,9 +228,21 @@ export interface SupervisorSettings {
   // 장부 사본 작업(D-266)의 네임스페이스. 있을 때만 연결 서버에 사본 내주기(transport/ledger-copy-socket.ts)를 잇는다. 없으면 사본 작업
   // 인증서는 identity_mismatch로 거절된다(기본 꺼짐). 꼴이 틀리면 설정 오류다.
   readonly ledgerCopyNamespace?: string;
-  // 계정 등록 설정(accounts/registry.ts)의 파일 경로. 관리 통로의 계정 명령만 본다: 배정과 세션은 assign.accounts의 고정 계정으로 돈다.
+  // 계정 등록 설정(accounts/registry.ts)의 파일 경로. 관리 통로의 계정 명령과 계정 바꾸기(accountSwitching)가 본다. 세션은 assign.accounts의 고정 계정으로 돈다.
   // 없으면 그 고정 계정 하나가 등록이다. 있는데 읽지 못하거나 틀리면 설정 오류다: 고정 계정으로 물러나면 관리자가 보는 등록이 배포한 설정과 달라진다.
   readonly accountRegistryFile?: string;
+  // 모델의 실패를 계정 상태로 적는가(accounts/record.ts). 참일 때만 그 부품을 만든다. 적힌 상태는 accountSwitching이 참일 때만 배정의 계정을 바꾼다.
+  readonly accountRecord?: boolean;
+  // 작업자의 배정이 장부의 상태를 보고 고른 계정을 쓰는가(accounts/select.ts). accountRecord가 참일 때만 받는다. 없으면 고정 계정이다.
+  readonly accountSwitching?: boolean;
+  // 진단 메모를 30일 남기는가(memos/memos.ts). 없으면 새로 담지 않는다. purge는 담지 않고 남은 것을 모두 지운다. 이미 담긴 메모의 만료와 잊기는 이 값과
+  // 상관없이 돈다.
+  readonly memoKeep?: Exclude<MemoMode, "off">;
+  // 지난 일을 찾는 도구(memory/search-memory.ts)를 세션에 잇는가. 참이고 실제 현관과 세션 정책이 있을 때만 잇는다. 진단 배정과는 따로다. 메모는 memoKeep이
+  // on일 때만 찾는다.
+  readonly searchMemory?: boolean;
+  // 본체가 시작 알림이라고 적은 글을 현관에 목적 start로 내는가(frontdoor/reply-tool.ts의 starts). 현관이 그 목적을 받을 때만 켠다.
+  readonly replyStart?: boolean;
 }
 
 export type LogFields = Readonly<Record<string, string | number | boolean | null>>;
@@ -406,16 +426,16 @@ const UTF8 = new TextDecoder("utf-8", { fatal: true });
 // 등록표 문서의 활성 실행기 행을 실행기 이름으로. 적용(RegistryState.apply)이 받아들인 같은 바이트에서만 부른다.
 // 필수 이웃에는 세션 실행기만 넣고 작업자 실행기는 넣지 않는다: 필수 이웃이면 작업자 하나가 없거나 늦는 것만으로 대화 접수가 닫히고,
 // 필수 실행기가 둘이 되어 2단계 앞에서 세션 실행기를 기다리지도 않는다. 빠진 작업자의 앞 실행은 장부의 실행 줄이 계속 자리를 막는다(boot.md).
-// pullReviewers와 readers는 역할 표의 대상까지 맞는 행만이다: 다른 대상의 실행기에는 배정하지 못해, 그것만 보고 켜면 부탁을 받아 두고 끝내 맡기지 못한다.
-function activeExecutors(content: Uint8Array): { readonly sessions: string[]; readonly workers: string[]; readonly diagnosis: string[]; readonly authors: string[]; readonly reviewers: string[]; readonly pullReviewers: string[]; readonly readers: string[] } {
+// reviewers와 readers는 역할 표의 대상까지 맞는 행만이다: 다른 대상의 실행기에는 배정하지 못해, 그것만 보고 켜면 부탁을 받아 두고 끝내 맡기지 못한다.
+function activeExecutors(content: Uint8Array): { readonly sessions: string[]; readonly workers: string[]; readonly diagnosis: string[]; readonly authors: string[]; readonly reviewers: string[]; readonly readers: string[] } {
   const doc = JSON.parse(UTF8.decode(content)) as { executors: { role: ExecutorSlot; instance: string; storage: string; active: boolean; target: string }[] };
   const active = doc.executors.filter((row) => row.active === true);
   const placed = (role: Role) => active.filter((row) => row.role === role && row.target === ROLE_POLICIES[role].target);
   const names = (rows: typeof active) => rows.map((row) => executorName(row.role, row.instance, row.storage));
-  return { sessions: names(active.filter((row) => row.role === SESSION_SLOT)), workers: names(active.filter((row) => row.role !== SESSION_SLOT)), diagnosis: names(active.filter((row) => row.role === DIAGNOSIS_ROLE)), authors: names(active.filter((row) => row.role === AUTHOR_ROLE)), reviewers: names(active.filter((row) => row.role === REVIEW_ROLE)), pullReviewers: names(placed(REVIEW_ROLE)), readers: names(placed(READER_ROLE)) };
+  return { sessions: names(active.filter((row) => row.role === SESSION_SLOT)), workers: names(active.filter((row) => row.role !== SESSION_SLOT)), diagnosis: names(active.filter((row) => row.role === DIAGNOSIS_ROLE)), authors: names(active.filter((row) => row.role === AUTHOR_ROLE)), reviewers: names(placed(REVIEW_ROLE)), readers: names(placed(READER_ROLE)) };
 }
 
-// 배정 박자가 맡기지 못한 부탁과 시작하지 않은 실행 가운데 까닭이 작업자 실행기 쪽에 있는 것. key는 같은 항목을 박자마다 되풀이해 적지 않게 묶는 이름이다.
+// 배정 박자가 맡기지 못한 부탁과 시작하지 않은 실행 가운데 까닭이 작업자 실행기나 고를 계정 쪽에 있는 것. key는 같은 항목을 박자마다 되풀이해 적지 않게 묶는 이름이다.
 function executorHolds(result: TickResult): { readonly key: string; readonly fields: LogFields }[] {
   const out: { key: string; fields: LogFields }[] = [];
   for (const start of result.kind === "ran" ? result.starts : (result.closed ?? [])) {
@@ -423,7 +443,10 @@ function executorHolds(result: TickResult): { readonly key: string; readonly fie
     if (start.outcome === "policy_stale" || start.outcome === "author_off" || start.outcome === "review_off" || start.outcome === "pull_off" || start.outcome === "reader_off" || start.outcome === "executor_absent" || start.outcome === "policy_mismatch" || start.outcome === "profile_mismatch" || start.outcome === "deadline_too_close" || start.outcome === "bundle_unusable") out.push({ key: start.runId, fields: { runId: start.runId, reason: start.outcome, closed: start.closed } });
   }
   for (const request of result.kind === "ran" ? result.requests : []) {
-    if (request.outcome !== "skipped" || request.pick.kind !== "held" || request.pick.reason !== "no_executor") continue;
+    if (request.outcome !== "skipped" || request.pick.kind !== "held") continue;
+    // 고정 계정이 없는 까닭은 기동 기록(assign_inputs)에 있다. 여기는 고를 계정을 기다리는 까닭만 적는다.
+    if (request.pick.reason === "no_account" && (ACCOUNT_WAITS as readonly string[]).includes(request.pick.account)) out.push({ key: request.ref, fields: { ref: request.ref, reason: request.pick.account } });
+    if (request.pick.reason !== "no_executor") continue;
     out.push({ key: request.ref, fields: { ref: request.ref, reason: request.pick.reason, holds: tally(request.pick.holds.map((hold) => hold.reason)) } });
   }
   return out;
@@ -572,7 +595,8 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   if (settings.review !== undefined && (settings.author === undefined || !reviewSettingsFit(settings.review, settings.assign.queue.requestBudget.admin + settings.author.runTokens))) return fail("config", SUPERVISOR_EXIT.config, "review");
   const adminTokens = settings.assign.queue.requestBudget.admin + (settings.author?.runTokens ?? 0) + (settings.review?.runTokens ?? 0);
   if (settings.reader !== undefined && (settings.diagnosis === undefined || !readerSettingsFit(settings.reader, adminTokens))) return fail("config", SUPERVISOR_EXIT.config, "reader");
-  if (settings.pullReview !== undefined && (settings.diagnosis === undefined || !pullReviewSettingsFit(settings.pullReview, adminTokens + (settings.reader?.runTokens ?? 0)))) return fail("config", SUPERVISOR_EXIT.config, "pullReview");
+  if (settings.pullReview !== undefined && (settings.diagnosis === undefined || !pullReviewSettingsFit(settings.pullReview, adminTokens + (settings.reader === undefined ? 0 : readerTokens(settings.reader))))) return fail("config", SUPERVISOR_EXIT.config, "pullReview");
+  if (settings.accountSwitching === true && settings.accountRecord !== true) return fail("config", SUPERVISOR_EXIT.config, "accountSwitching:record_off");
   const testReplyOn = settings.testReply === true && liveFront !== null;
   const waitAlarm = createResultWaitAlarm(waitLimit);
   // 결과 없음 판정의 근거(실행기의 failed_stopped 답, D-147). 답 줄이 적고 결과 검사 박자가 읽는다. 프로세스에 하나다.
@@ -626,6 +650,10 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     registeredAccounts = parsed.registry;
     log("account_registry", { accounts: new Set(registeredAccounts.registered.map((row) => row.account)).size, seats: Object.keys(registeredAccounts.orders).length, creditsEnabled: registeredAccounts.creditsEnabled });
   }
+  if (settings.accountSwitching === true) {
+    const refusal = switchRefusal(registeredAccounts, ["diagnosis", ...(settings.reader === undefined ? [] : (["isolated_reader"] as const)), "orchestrator"], settings.credentials);
+    if (refusal !== null) return fail("config", SUPERVISOR_EXIT.config, `accountSwitching:${refusal}`);
+  }
 
   // 2. 재료. 바이트로 읽어 넘긴다. 비었거나 읽지 못하면 소켓을 열기 전에 끝낸다. TLS 세 파일은 기동 뒤 9가 주기마다 다시 읽는다.
   if (signal.aborted) return aborted("before_material");
@@ -670,7 +698,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   const author = settings.author !== undefined && executors.diagnosis.length > 0 && executors.authors.length > 0 ? settings.author : null;
   const review = settings.review !== undefined && author !== null && executors.reviewers.length > 0 ? settings.review : null;
   const reader = settings.reader !== undefined && executors.diagnosis.length > 0 && executors.readers.length > 0 ? settings.reader : null;
-  const pullReview = settings.pullReview !== undefined && executors.diagnosis.length > 0 && executors.pullReviewers.length > 0 ? settings.pullReview : null;
+  const pullReview = settings.pullReview !== undefined && executors.diagnosis.length > 0 && executors.reviewers.length > 0 ? settings.pullReview : null;
   const authorPolicy = author === null ? settings.assign : withAuthor(settings.assign, author);
   const reviewPolicy = review === null ? authorPolicy : withReview(authorPolicy, review);
   const readerPolicy = reader === null ? reviewPolicy : withReader(reviewPolicy, reader);
@@ -689,7 +717,8 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   if (settings.author !== undefined) log("author_tools", { linked: author !== null && liveFront !== null && sessionPolicy !== null, authorExecutors: executors.authors.length });
   if (settings.review !== undefined) log("review_tools", { linked: review !== null && liveFront !== null && sessionPolicy !== null, reviewExecutors: executors.reviewers.length });
   if (settings.reader !== undefined) log("reader_tools", { linked: reader !== null && liveFront !== null && sessionPolicy !== null, readerExecutors: executors.readers.length });
-  if (settings.pullReview !== undefined) log("pull_review_tools", { linked: pullReview !== null && liveFront !== null && sessionPolicy !== null, reviewExecutors: executors.pullReviewers.length });
+  if (settings.pullReview !== undefined) log("pull_review_tools", { linked: pullReview !== null && liveFront !== null && sessionPolicy !== null, reviewExecutors: executors.reviewers.length });
+  if (settings.searchMemory === true) log("search_memory_tool", { linked: liveFront !== null && sessionPolicy !== null, memos: settings.memoKeep === "on" });
   // 세션 틀 디코더(값 틀을 받는 디코더)를 쓸 배포 대상. 정책이 없으면 비어 모든 연결이 봉투만 받는다(transport/server.ts의 sessionTargets).
   const sessionTargets = sessionPolicy === null ? [] : settings.registry.targets.filter((entry) => entry.roles.includes(SESSION_SLOT)).map((entry) => entry.target);
 
@@ -724,8 +753,14 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     closeLedger();
     return fail("ledger", SUPERVISOR_EXIT.ledger, `result_dir:${backend.reason}`);
   }
+  const memoFiles = openMemoFiles(settings.resultDir, deps.createResultBackend);
+  const memos = createMemos({ ledger, backend: backend.backend, files: memoFiles, mode: settings.memoKeep ?? "off", clock: shared, callsOpen: (now) => toolCalls?.unfinished(now) ?? false, log });
   // 함정: 장부의 잠금을 쥔 뒤에만 시험한다. 시험 기록의 자리는 하나라, 같은 폴더를 쓰는 앞 감독이 아직 살아 있으면 서로의 기록을 지운다.
-  if (!probeStore(backend.backend)) {
+  // 지우기 모드면 쓰지 못할 때 메모부터 지우고 다시 시험한다: 메모가 볼륨을 채웠으면 그것을 지울 감독이 여기서 끝나 버린다.
+  // 이때 장부에 적는 메모의 닫은 때는 아래의 정리가 읽는 마지막 시각(peekLastSeenAt)에 들지 않는다.
+  let writable = probeStore(backend.backend);
+  while (!writable && memos.makeRoom()) writable = probeStore(backend.backend);
+  if (!writable) {
     closeLedger();
     return fail("ledger", SUPERVISOR_EXIT.ledger, "result_dir:unwritable");
   }
@@ -743,7 +778,31 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     artifacts = made.store;
   }
   // 정리를 부르는 곳은 주기(loop)다. 여기서 만드는 까닭은 장부에 아직 아무것도 적지 않은 때의 마지막 시각을 읽어야 하기 때문이다.
-  const sweeps = createStoreSweeps({ ledger, backend: backend.backend, ...(artifacts === undefined ? {} : { artifacts }), clock: shared, monoNow: deps.monoNow, log });
+  const sweeps = createStoreSweeps({ ledger, backend: backend.backend, ...(artifacts === undefined ? {} : { artifacts }), memos: memos.sweep, clock: shared, monoNow: deps.monoNow, log });
+  const accountRecorder: AccountRecorder | null =
+    settings.accountRecord === true
+      ? createAccountRecorder({
+          ledger,
+          backend: backend.backend,
+          clock: shared,
+          callsOpen: (now) => toolCalls?.unfinished(now) ?? false,
+          repliesDue: (runId, now) => toolCalls?.unfinished(now) === true || replyWiring?.unregistered(runId) === true,
+          switching: settings.accountSwitching === true,
+          monoNow: () => deps.monoNow(),
+          log,
+          onOverdue: (note) => log("replies_overdue", note),
+        })
+      : null;
+  // 배정 박자에만 넘긴다. 부탁의 접수는 assignPolicy의 고정 계정으로 본다: 고른 계정으로 보면 모두 막힌 동안의 부탁을 기다리지 않고 거절한다.
+  const loopPolicy: AssignLoopPolicy =
+    settings.accountSwitching === true && accountRecorder !== null
+      ? { ...assignPolicy, selectAccount: createAccountSelect({ ledger, registry: registeredAccounts, clock: shared, failurePending: accountRecorder.awaitFailures, startable: (now) => startableRuns(ledger, assignPolicy, now), fixed: make.selectAccount }) }
+      : assignPolicy;
+  // 세션 박자에만 넘긴다. 도구의 접수와 세션 입력은 sessionPolicy의 고정 계정과 실행기 이름만 본다.
+  const sessionLoopPolicy: SessionLoopPolicy | null =
+    sessionPolicy !== null && settings.accountSwitching === true && accountRecorder !== null
+      ? { ...sessionPolicy, selectAccount: createSessionSelect({ ledger, registry: registeredAccounts, clock: shared, failurePending: accountRecorder.awaitFailures, dayStart: rotationBoundaryAt }) }
+      : sessionPolicy;
   // 서버는 아래에서 시작한다. 복원 포트 둘(이웃, 점유)은 2단계에서만 서버를 읽고, 2단계는 서버가 선 뒤의 주기에서만 부른다.
   let server: ConnectionServer | null = null;
   const table = () => {
@@ -931,6 +990,14 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     }
   };
 
+  const noteSettledResults = (report: BeatReport): void => {
+    if ((accountRecorder === null && memos.keeper === null) || report.kind !== "ran" || report.resultCheck.kind !== "returned" || report.resultCheck.result.kind !== "ran") return;
+    for (const run of report.resultCheck.result.runs) if (run.outcome === "judged") {
+      if (settings.accountSwitching !== true) accountRecorder?.resultSettled(run.runId);
+      memos.keeper?.resultSettled(run.runId);
+    }
+  };
+
   // 결과 기다림 경보(D-151)와 결과 기다림 조회의 등록부 정리. 경보는 실행마다 이 프로세스에서 한 줄만 남긴다(result-check.ts의
   // createResultWaitAlarm). 감시 목록은 박자 뒤에 장부의 관측 읽기로 본 checking 실행이다(checkingRunIds): 접수가 닫혀 결과 검사가
   // 판정하지 않는 동안에도 센다. 그 읽기는 실패해도 장부 건강·허가를 바꾸지 않고, 읽지 못한 박자는 세지도 잊지도 않는다.
@@ -1016,6 +1083,10 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     executors.diagnosis.length === 0
       ? null
       : createWorkerWatch({ role: "diagnosis", attached: attachedWorkers, heldSince: () => ledger.peekWorkerSlotSince(), now: shared.peek, monoNow: () => deps.monoNow(), log });
+  // 계정 바꾸기를 켠 감독이 1분마다 적는 구독 계정의 상태 줄. 정지 중에도 적는다: 멈추면 바깥의 경보가 풀린 것을 알지 못한다.
+  const accountWatch = settings.accountSwitching === true ? createAccountWatch({ ledger, registry: registeredAccounts, clock: shared, monoNow: () => deps.monoNow(), log }) : null;
+  // 계정 바꾸기를 꺼도 적는다: 토큰은 계정이 하나여도 만료된다.
+  const accountNote = createAccountNote({ ledger, registry: registeredAccounts, switching: settings.accountSwitching === true, files: deps.credentialFiles, dir: settings.credentials.dir, clock: shared, log });
 
   // 5. 순서기를 서버보다 먼저 만든다: 정책이 범위 밖이면 소켓을 열기 전에 끝낸다. 박자 여섯은 아래에서 만드는 객체에 부를 때 위임한다.
   let wire: WireSink | null = null;
@@ -1029,6 +1100,8 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   let replyWiring: ReplyWiring | null = null;
   // 작업자 도구 넷의 잇기 조각. 진단 설정과 활성 진단 실행기까지 있을 때만 만든다. 없으면 넷은 unknown_tool이다.
   let workerTools: WorkerWiring | null = null;
+  // 지난 일을 찾는 도구. 켠 감독에서만 만든다.
+  let searchMemory: SearchMemory | null = null;
   // 박자는 보내기를 깨우기만 하고 기다리지 않는다: 원문 요청기의 묻기(SOURCE_ASSEMBLY_BUDGET_MS까지)를 박자 기한에 넣지 않는다.
   // 겹친 깨우기는 송신기가 tick_running으로 건너뛴다. 끝 차례가 시작되면 깨우지 않는다.
   const kickSessionInput = (executorId: string): void => {
@@ -1050,7 +1123,10 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     // 실행기의 failed_stopped 답은 답 줄이 같은 자리(stoppedAnswers)에 적는다(result-check.md "결과 없음 판정").
     resultCheck: (now) => {
       judgedAt = now;
-      return make.ticks.resultCheck({ ledger, intake, beatValid: effectsOpen, stopped: stoppedAnswers }, now);
+      const checked = make.ticks.resultCheck({ ledger, intake, beatValid: effectsOpen, stopped: stoppedAnswers }, now);
+      // 같은 박자의 배정과 세션 박자보다 먼저 넘긴다: 앞의 감독이 받은 결과는 이 감독의 기억에 없어, 박자 뒤에 넘기면 그 실패를 모른 채 계정을 고른다.
+      if (settings.accountSwitching === true && checked.kind === "ran") for (const run of checked.runs) if (run.outcome === "judged") accountRecorder?.resultSettled(run.runId);
+      return checked;
     },
     life: (clock, input) =>
       make.ticks.life(
@@ -1068,17 +1144,18 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       return make.ticks.unreceived({ ledger, evidence: answered.evidence, withheld: answered.withheld, intake, observationsSettled: unreceivedSettled, beatValid: effectsOpen, rehello }, now);
     },
     assign: async (now) => {
-      const result = await make.ticks.assign(assignPorts(), assignPolicy, now);
+      const result = await make.ticks.assign(assignPorts(), loopPolicy, now);
       noteHolds(result);
       if (sessionPolicy !== null) {
         let session: SessionTickResult | null = null;
         try {
-          session = await make.ticks.session(sessionPorts(), sessionPolicy, now);
+          session = await make.ticks.session(sessionPorts(), sessionLoopPolicy, now);
         } catch {
           session = null;
         }
         log("session_beat", sessionSummary(session));
         kickSessionInput(sessionPolicy.executorId);
+        blockedNotice?.beat();
       }
       return result;
     },
@@ -1142,7 +1219,10 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     random: deps.random,
     signer: signing.signer,
     sink: need(wire).sink,
+    unsettled: (runId: string, at: number) => sessionInput?.unsettled(runId, at) ?? [],
     beatValid: effectsOpen,
+    ...(blockedNotice === null ? {} : { blocked: blockedNotice.notice }),
+    ...(accountRecorder?.sessionBlocked === undefined ? {} : { accountBlocked: accountRecorder.sessionBlocked }),
   });
   let cycle: Cycle;
   try {
@@ -1158,6 +1238,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       observe: (report) => {
         log("beat", summarize(report));
         alertConflicts(report);
+        noteSettledResults(report);
         watchResultWait(report);
       },
     });
@@ -1178,6 +1259,9 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   let frontRestartReady = false;
   // 시험 고정 답의 처리 루프(시험 허용일 때만). 수신 처리는 기다리지 않고, 입력을 받은 뒤 한 바퀴를 깨우기만 한다.
   let testReply: TestReply | null = null;
+  // 고정 안내(세션 정책이 있고 실제 현관일 때만). 쓸 계정이 없다는 안내는 세션 박자의 blocked 포트가 여는데, 그 포트는 계정을 고르는 감독의 박자만
+  // 부른다. 앞 세션이 끝맺지 못한 말의 안내와 이어 묻기는 고르지 않는 감독에서도 돈다.
+  let blockedNotice: BlockedNotice | null = null;
   const noteRestart = (inbound: Inbound | null) => {
     const signal = frontEffects?.restart() ?? null;
     if (signal === null || frontRestartReady) return;
@@ -1218,6 +1302,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       const candidates = ledgerCandidates({
         ledger,
         backend: backend.backend, ...(artifacts === undefined ? {} : { artifacts }),
+        ...(pullReview === null ? {} : { reviews: pullReviewBytes(ledger, pullReviewReader(ledger, backend.backend), ledgerClock) }),
         gate: candidateIntake,
         now: ledgerClock,
         observe: (note) => log("frontdoor_candidate", note.kind === "limited" ? { kind: note.kind } : { kind: note.kind, cause: note.cause }),
@@ -1235,6 +1320,18 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
           everyMs: timing.beatEveryMs,
           setTimer: deps.setTimer,
           observe: (note) => log("test_reply", note.kind === "skipped" ? { kind: note.kind, reason: note.reason } : { kind: note.kind, outcome: note.outcome, reason: note.reason }),
+        });
+      }
+      if (sessionPolicy !== null) {
+        blockedNotice = createBlockedNotice({
+          ledger,
+          backend: backend.backend,
+          gate: intake,
+          current: currentLink,
+          now: ledgerClock,
+          floor: () => shared.floor(),
+          random: deps.random,
+          observe: (note) => log("blocked_notice", { step: note.step, outcome: note.outcome, reason: note.reason }),
         });
       }
       receiver = make.frontDoorReceiver({
@@ -1386,6 +1483,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       clock: shared,
       files: deps.credentialFiles,
       policy: settings.credentials,
+      ...(settings.accountSwitching === true ? { sessionAccount: createSessionCredentialGate(ledger) } : {}),
       briefs,
       ...(bundles === null ? {} : { bundles }),
       observe: (note) =>
@@ -1425,7 +1523,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       table: () => live.table(),
       restorer: published,
       ledger,
-      results: { backend: backend.backend, ledger, ...(artifacts === undefined ? {} : { artifacts }) },
+      results: { backend: backend.backend, ledger, ...(artifacts === undefined ? {} : { artifacts }), ...(accountRecorder === null ? {} : { onStored: accountRecorder.resultStored }) },
       random: deps.random,
       signer: signing.signer,
       clock: shared,
@@ -1499,29 +1597,39 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
           ...(pullReview === null ? {} : { pull: { port: pullReviewPort(ledger, storedBrief, assignPolicy), readPull } }),
           ...(readBase === null ? {} : { author: { port: authorPort(ledger, storedBrief, assignPolicy.originOf, assignPolicy.accounts), readBase } }),
           ledger, ports: { ...ports, ...reviewing, ...reading, workers: { attached: attachedWorkers } }, now: ledgerClock, monoNow: () => deps.monoNow(), setTimer: deps.setTimer, programLimitMs: diagnosis.programLimitMs });
-        if (review !== null && artifacts !== undefined) {
+        // 자체 리뷰를 맡기지 못하는 감독은 변경을 낼 근거가 없어, 변경의 작업을 없는 작업으로 답한다.
+        const changes = review !== null && artifacts !== undefined;
+        if (changes || pullReview !== null) {
+          const changeWork: ReturnType<typeof publicationWork> = changes ? publicationWork(ledger, ports.ledger.readResult, storedBrief, ledgerClock) : () => ({ known: true, value: null });
           publication = createPublicationWiring({
             ledger,
-            work: publicationWork(ledger, ports.ledger.readResult, storedBrief, ledgerClock),
-            artifacts,
+            work: pullReview === null ? changeWork : pullPublicationWork(pullReviewReader(ledger, backend.backend), ledgerClock, changeWork),
+            ...(changes ? { artifacts } : {}),
             outputs: { ledger, gate: intake, current: currentLink, now: ledgerClock, random: deps.random },
             replyWaitMs: frontReplyWaitMs,
             monoNow: () => deps.monoNow(),
           });
-          log("publication_tool", { linked: true });
+          log("publication_tool", { linked: true, ...(pullReview === null ? {} : { changes, pullReviews: true }) });
         }
       }
+      if (settings.searchMemory === true) searchMemory = createSearchMemory({ ledger, files: memoFiles, memosKept: settings.memoKeep === "on", originOf: assignPolicy.originOf, clock: shared, monoNow: () => deps.monoNow(), setTimer: deps.setTimer });
       // request_reply의 내부 연산 의존은 시험 고정 답과 같은 값이다(문은 접수 문, 링크는 지금 링크, 결과 보관소는 같은 백엔드).
       // 다시 내기 루프의 쉼은 시험 고정 답의 쉼과 같은 값(박자 주기, 두 배씩, 상한 BACKOFF_MAX_BEATS 박자)이다. 관리자가 정할 값(J9)이다.
       replyWiring = createReplyWiring({
         ledger,
         replies: { ledger, backend: backend.backend, gate: intake, current: currentLink, now: ledgerClock, random: deps.random },
-        // 진단 결과(남이 쓴 로그가 섞인 글)가 세션에 들어오는 조립에서만 답 글에 비밀 검사를 건다. 대화만 되는 조립의 답은 봇이 막을 꼴만 본다.
-        ...(linked ? { screen: scanText } : {}),
+        // 진단 결과나 지난 메모(남이 쓴 로그가 섞인 글)가 세션에 들어오는 조립에서만 답 글에 비밀 검사를 건다. 대화만 되는 조립의 답은 봇이 막을 꼴만 본다.
+        ...(linked || searchMemory !== null ? { screen: scanText } : {}),
+        ...(settings.replyStart === true ? { starts: true } : {}),
         pace: { everyMs: timing.beatEveryMs, maxBeats: BACKOFF_MAX_BEATS, setTimer: deps.setTimer },
         observe: (note) => log("reply_follow", note),
-        onTurnFailure: ({ runId, error }) => log("turn_failure", { runId, error }),
+        onTurnFailure: (failure) => {
+          log("turn_failure", { runId: failure.runId, error: failure.error });
+          accountRecorder?.turnFailed(failure);
+        },
+        ...(accountRecorder === null ? {} : { onModelReply: accountRecorder.modelReplied }),
       });
+      const modelTools = { ...workerTools?.handlers, ...publication, ...searchMemory?.handlers };
       toolCalls = make.toolCalls({
         ledger,
         gate: intake,
@@ -1529,7 +1637,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
         wire: live,
         clock: shared,
         random: deps.random,
-        handlers: { ...replyWiring.handlers, ...workerTools?.handlers, ...publication },
+        handlers: { ...replyWiring.handlers, ...(accountRecorder === null ? modelTools : accountRecorder.watchModel(modelTools)) },
         watchReceipt: sessionInput.watchReceipt,
         setTimer: deps.setTimer,
         observe: (note) => log("tool_call", note),
@@ -1606,6 +1714,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     reloader?.stop();
     // 쥐고 있는 worker_result를 먼저 깨운다. 아래에서 도구 호출의 처리기가 끝나기를 기다린다.
     workerTools?.stop();
+    searchMemory?.stop();
     wake();
     ending = (async () => {
       // shutdown()을 부른 시점. 자격 값 쪽 intake_closed가 깃발 때문인지 진짜 접수 닫힘인지 가르는 기준이다.
@@ -1629,6 +1738,9 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       // 시험 고정 답의 바퀴가 장부를 쓰는 중일 수 있다. 새 바퀴를 막고 도는 바퀴를 끝 차례의 기한 안에서 기다린 뒤 장부를 닫는다.
       const reply = testReply;
       if (reply !== null) await runBy(limit, () => reply.stop());
+      // 고정 안내의 이어 묻기도 답을 받은 뒤 장부를 읽고 적는다.
+      const notices = blockedNotice;
+      if (notices !== null) await runBy(limit, () => notices.stop());
       // 도구 호출의 처리기와 request_reply의 다시 내기 루프도 장부를 쓰는 중일 수 있다. 새 호출을 막고(도구 호출 먼저: 새 루프가 생기지 않게)
       // 도는 일을 같은 기한 안에서 기다린다.
       const calls = toolCalls;
@@ -1873,6 +1985,11 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       // 보관소의 정리. 접수가 닫혀 있어도 돈다: 정지 중에도 만료와 잊기는 집행한다. 5단계 전에는 돌지 않는다: 2단계 앞의 기다림에서는
       // 장부를 읽지 않아야 하고, 그 전에 온 잊기·취소는 어차피 다음 주기에 읽는다.
       if (stage >= 5 && !stopping) sweeps.tick();
+      if (stage >= 5 && !stopping) accountRecorder?.tick();
+      // 적는 부품 바로 뒤에서 본다: 이번 주기에 적힌 실패와 성공이 같은 줄에 든다.
+      if (stage >= 5 && !stopping) accountWatch?.tick();
+      if (stage >= 5 && !stopping) accountNote.tick(beatStarted);
+      if (stage >= 5 && !stopping) memos.keeper?.tick();
       // 복원 전과 접수가 닫힌 동안에도 시험한다: 그때도 기존 실행의 결과 보고를 보관해야 한다. 먼저 시작된 끝 차례의 코드는 바꾸지 않는다.
       if (!stopping && !storeProbe.tick() && !stopping) return void finish("result_dir_unwritable");
       await sleep(timing.beatEveryMs);
@@ -1968,7 +2085,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     note: (fields: ReleaseNote) => log("admin_release", fields),
   });
   // 계정 명령의 포트. 설정 없이 늘 만들고 문은 자리 풀기와 같다. 읽기는 고장을 표시하지 않는 peekAccounts 하나다: 사람이 부른 조회의 일시
-  // 오류가 접수를 닫고 감독을 끝내지 않게. switching은 배정과 본체가 고른 계정으로 바꾸기 전에는 false다: 참이면 CLI가 하지 않는 전환을 알린다.
+  // 오류가 접수를 닫고 감독을 끝내지 않게.
   const accounts: AccountPorts = Object.freeze({
     ledger: Object.freeze({
       setAccountPick: (input: Parameters<Ledger["setAccountPick"]>[0]) => ledger.setAccountPick(input),
@@ -1978,7 +2095,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       peekAccounts: () => ledger.peekAccounts(),
     }),
     registry: registeredAccounts,
-    switching: false,
+    switches: settings.accountSwitching === true ? switchesAccount : () => false,
     floor: () => shared.floor(),
     gate: release.gate,
     note: (fields: AccountNote) => log("admin_account", fields),
