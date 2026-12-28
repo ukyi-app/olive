@@ -23,9 +23,9 @@ test("온전한 낱말과 구절, 그 둘의 그리고·또는·아니다는 따
     ["connection-refused", '"connection-refused"'],
     ["10.0.0.7", '"10.0.0.7"'],
     ['"connection refused"', '"connection refused"'],
-    ["'say \"hi\" now'", '"say \\"hi\\" now"'],
-    ['`C:\\temp dir`', '"C:\\\\temp dir"'],
-    ['"level\\":\\"error"', '"level\\":\\"error"'],
+    ["'say \"hi\" now'", '`say "hi" now`'],
+    ['`C:\\temp dir`', '`C:\\temp dir`'],
+    ['"level\\":\\"error"', '`level":"error`'],
     ["_msg:error", '"error"'],
     ['"_msg" : "disk full"', '"disk full"'],
     ["level:error", '"level":"error"'],
@@ -66,11 +66,13 @@ test("이름의 칸은 접두사, 부분 글자, 정규식, 목록으로도 찾�
     ['{ namespace != web or container in ("app", "side") }', '{namespace!="web" or container in ("app","side")}'],
     ['{pod not_in ("web-0")}', '{pod not_in ("web-0")}'],
     // 정규식의 역슬래시는 따옴표 안에서 한 번 더 적는다. 어느 따옴표로 써도 같은 글로 간다.
-    ['pod:~"a\\\\.b"', 'pod:~"a\\\\.b"'],
-    ["pod:~`a\\.b`", 'pod:~"a\\\\.b"'],
+    ['pod:~"a\\\\.b"', "pod:~`a\\.b`"],
+    ["pod:~`a\\.b`", "pod:~`a\\.b`"],
+    ['{pod=~"a\\\\.b"}', "{pod=~`a\\.b`}"],
     ["{pod=~'web-.*'}", '{pod=~"web-.*"}'],
     ["pod:in('web-0', `api`)", 'pod:in("web-0","api")'],
-    ['pod:"a\\"b"', 'pod:"a\\"b"'],
+    ['pod:"a\\"b"', 'pod:`a"b`'],
+    ['pod:"a\\\\`b"', 'pod:"a\\\\`b"'],
     ['{pod=""}', '{pod=""}'],
     // 예약어와 같은 이름은 뜻이 갈리지 않는 자리에서만 그대로 받는다.
     ['pod:"not"*', 'pod:"not"*'],
@@ -81,6 +83,14 @@ test("이름의 칸은 접두사, 부분 글자, 정규식, 목록으로도 찾�
     ["!pod:*", "!(pod:*)"],
   ];
   for (const [query, sent] of cases) expect([query, counted(query)]).toEqual([query, sent]);
+});
+
+test("역슬래시가 많은 이름 정규식도 새로 적으면서 길어지지 않는다: 상한 안의 질의가 상한을 넘겨 거절되지 않는다", () => {
+  const names = Array.from({ length: 600 }, (_, i) => `api-${String(i).padStart(3, "0")}\\.web`).join("|");
+  const query = `pod:~\`^(${names})$\``;
+  expect(Buffer.byteLength(query)).toBeLessThan(QUERY_MAX_BYTES);
+  expect(Buffer.byteLength(query) + 600).toBeGreaterThan(QUERY_MAX_BYTES);
+  expect(counted(query)).toBe(query);
 });
 
 test("이름의 값도 글과 같은 규칙으로 푼다: 따옴표와 역슬래시가 아닌 이스케이프는 어느 자리에서도 저장소로 가지 않는다", () => {

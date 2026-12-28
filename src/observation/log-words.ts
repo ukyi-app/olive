@@ -41,7 +41,8 @@ function unquote(literal: string): string | null {
   if (literal.startsWith("`")) return inner;
   return /\\[^\\"']/.test(inner.replaceAll("\\\\", "")) ? null : inner.replace(/\\(.)/g, "$1");
 }
-const quote = (text: string): string => `"${text.replace(/[\\"]/g, "\\$&")}"`;
+// 따옴표나 역슬래시가 든 글은 역따옴표로 적는다: 큰따옴표로 적으면 그 글자마다 길어져, 상한 안에서 받은 질의가 새로 적으면서 상한을 넘는다.
+const quote = (text: string): string => (/[\\"]/.test(text) && !text.includes("`") ? `\`${text}\`` : `"${text.replace(/[\\"]/g, "\\$&")}"`);
 
 export function countQuery(query: string): CountQuery {
   if (PHRASES.has(query)) return { ok: true, query };
