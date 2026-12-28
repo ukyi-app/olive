@@ -7,13 +7,14 @@ import { failureItem } from "../../../src/diagnosis/failure.ts";
 import { LIMITS } from "../../../src/diagnosis/limits.ts";
 import { buildResult } from "../../../src/diagnosis/memo.ts";
 import type { QueryRecord } from "../../../src/diagnosis/shared.ts";
-import { memoOf, QUOTED_SUMMARY } from "../../../src/supervisor/memos/content.ts";
+import { memoOf } from "../../../src/supervisor/memos/content.ts";
 import { MEMO_DIR, openMemoFiles } from "../../../src/supervisor/memos/files.ts";
 import { createMemoKeeper, createMemoSweep, listMemos, MEMO_HOLD_MAX_MS, MEMO_SWEEP_MAX, type MemoNote } from "../../../src/supervisor/memos/memos.ts";
 import { WITHHELD_SUMMARY } from "../../../src/supervisor/scheduler/result-release.ts";
 import { createFileResultBackend, nodeFilePort } from "../../../src/supervisor/scheduler/result-store-file.ts";
 import { deleteStored, sweepResults } from "../../../src/supervisor/scheduler/result-store.ts";
 import { beginSession, id, must, NOW, open, ready, tempDir, tempPath } from "../../ledger/helpers.ts";
+import { GITHUB_TOKEN } from "../../secret-scan/plants.ts";
 import { ask, DAY, diagnosis, forget, HOUR, memoPath, QUESTION, readKept, result } from "./memo-world.ts";
 
 const EXPIRY = NOW + 30 * DAY;
@@ -102,7 +103,7 @@ test("진단이 만드는 모든 줄 가운데 조회문이 든 줄은 빼고, �
     limits: LIMITS,
   } as never);
   expect(full.items.filter(({ text }) => text.includes("app=")).map(({ text }) => text.split(":")[0])).toEqual(["못 본 것", "본 곳"]);
-  const made = memoOf(full, QUESTION);
+  const made = memoOf(full);
   if ("skip" in made) throw new Error(made.skip);
   expect(JSON.stringify(made.memo)).not.toContain("app=");
   // 뺀 것은 "본 곳" 하나이고 나머지 줄은 차례까지 그대로다.
@@ -110,30 +111,20 @@ test("진단이 만드는 모든 줄 가운데 조회문이 든 줄은 빼고, �
   expect(made.memo.items.some(({ text }) => text === "못 본 것: 조회 1번은 답의 일부만 봤다")).toBe(true);
 });
 
-test("부탁한 말을 옮긴 줄은 빼고, 요약이면 정한 글로 바꾸며, 모르는 이름표와 참조는 싣지 않는다", () => {
-  const quoted = "관찰: 고객 말대로 결제 화면이 자꾸 멈춘다고 고객이 적었다.";
-  const made = memoOf(
-    result({
-      summary: "어제  밤부터 결제 화면이, 자꾸 멈춘다.",
-      items: [...result().items, { kind: "finding", text: quoted }, { kind: "question", text: "추정: 원인을 찾아 줘 라는 부탁" }, { kind: "finding", text: "새 이름표: 무엇" }, { kind: "finding", text: "이름표 없는 글" }],
-      refs: [{ kind: "log", ref: "https://example.com/1", digest: null }] as never,
-    }),
-    `${QUESTION}\n짧은 말`,
-  );
-  expect(made).toEqual({ memo: { ...result(), summary: QUOTED_SUMMARY } });
-  // 짧은 문장은 통째로 들었을 때만, 낱말 하나는 겹쳐도 남긴다.
-  const short = (text: string) => memoOf(result({ items: [{ kind: "finding", text }] }), "web-0 봐줘. 급하다");
-  expect(short("관찰: web-0 봐줘 라고 했다.")).toMatchObject({ memo: { items: [] } });
-  expect(short("관찰: web-0이 급하다.")).toMatchObject({ memo: { items: [{}] } });
+test("모르는 이름표의 줄과 참조는 싣지 않는다", () => {
+  const more = result({
+    items: [...result().items, { kind: "finding", text: "새 이름표: 무엇" }, { kind: "finding", text: "이름표 없는 글" }],
+    refs: [{ kind: "log", ref: "https://example.com/1", digest: null }] as never,
+  });
+  expect(memoOf(more)).toEqual({ memo: result() });
 });
 
-test("실패한 진단, 비밀로 막힌 결과, 부탁한 말만 남는 결과는 담지 않는다", () => {
+test("실패한 진단과 비밀로 막힌 결과는 담지 않는다", () => {
   const failed = result({ items: [...result().items, failureItem({ cause: "usage_limit_reached", opensAt: null })!] });
-  expect(memoOf(failed, QUESTION)).toEqual({ skip: "not_completed" });
-  expect(memoOf(result({ outcome: "failed" }), QUESTION)).toEqual({ skip: "not_completed" });
-  expect(memoOf(result({ role: "isolated_reader" }), QUESTION)).toEqual({ skip: "not_completed" });
-  expect(memoOf(result({ summary: WITHHELD_SUMMARY, items: [] }), QUESTION)).toEqual({ skip: "withheld" });
-  expect(memoOf(result({ summary: QUESTION, items: [{ kind: "finding", text: `관찰: ${QUESTION}` }, { kind: "risk", text: "한계: 저장소 선언과는 대조하지 않았다." }] }), QUESTION)).toEqual({ skip: "quoted" });
+  expect(memoOf(failed)).toEqual({ skip: "not_completed" });
+  expect(memoOf(result({ outcome: "failed" }))).toEqual({ skip: "not_completed" });
+  expect(memoOf(result({ role: "isolated_reader" }))).toEqual({ skip: "not_completed" });
+  expect(memoOf(result({ summary: WITHHELD_SUMMARY, items: [] }))).toEqual({ skip: "withheld" });
 });
 
 // ---- 담기와 읽기 ----
@@ -166,6 +157,48 @@ test("같은 결과가 두 번 오거나 다시 떠도 메모는 하나이고 �
   expect(w.settle(run.runId)).toEqual([]);
   expect(w.read(run.runId)).toEqual(memo);
   expect(readFileSync(memoPath(w.dir, run.runId))).toEqual(bytes);
+});
+
+test("질문과 시각이 겹치거나 질문을 그대로 옮긴 요약과 줄도 바꾸지 않고 담는다. 질문의 파일이 없어도 같다", () => {
+  const question = "12-28 05:40 한국 시간에 울린 디스크 경보의 원인을 찾아 줘. 결제 화면이 자꾸 멈춘다고 한다";
+  const answers = [
+    // 시각만 겹친다.
+    result({ summary: "12-28 05:40 한국 시간에 이미지 캐시가 디스크를 채웠다.", items: [{ kind: "finding", text: "관찰: 12-28 05:40 한국 시간에 사용률이 91%였다." }] }),
+    // 질문의 문구 그대로다.
+    result({ summary: question, items: [{ kind: "finding", text: `관찰: ${question}` }, { kind: "question", text: "추정: 결제 화면이 자꾸 멈춘다고 한다" }] }),
+  ];
+  for (const lost of [false, true]) {
+    for (const answer of answers) {
+      const w = world();
+      const run = w.done(answer, question);
+      if (lost) expect(deleteStored(w.backend, run.brief).status).toBe("deleted");
+      expect(w.settle(run.runId)).toEqual(["kept"]);
+      expect(w.read(run.runId)).toMatchObject({ status: "ok", summary: answer.summary, items: answer.items });
+    }
+  }
+});
+
+test("비밀은 가린 뒤에 담는다", () => {
+  const w = world();
+  const run = w.done(result({ summary: `토큰은 ${GITHUB_TOKEN} 이다` }));
+  expect(w.settle(run.runId)).toEqual(["kept"]);
+  const bytes = readFileSync(memoPath(w.dir, run.runId), "utf8");
+  expect(bytes).toContain("[masked:");
+  expect(bytes).not.toContain(GITHUB_TOKEN);
+});
+
+test("부탁한 말이나 같은 세션의 앞말의 원문 기한이 지난 진단은 뒤늦게 담지 않는다. 기한은 정각부터다", () => {
+  const EXPIRED = NOW + 7 * DAY;
+  for (const [asked, at, want] of [["first", EXPIRED - 1, "kept"], ["first", EXPIRED, "skipped:expired"], ["later", EXPIRED - 1, "kept"], ["later", EXPIRED, "skipped:expired"]] as const) {
+    const w = world();
+    const later = ask(w.ledger, NOW + DAY);
+    must(w.ledger.setProcessedSeq({ sessionId: w.sessionId, processedSeq: 2 }));
+    const run = diagnosis(w.ledger, w.backend, { owner: (asked === "first" ? w.first : later).owner, sessionId: w.sessionId, now: NOW + DAY });
+    run.report();
+    w.time.now = at;
+    expect([asked, at, w.settle(run.runId)]).toEqual([asked, at, [want]]);
+    expect(w.onDisk()).toEqual(want === "kept" ? [run.runId] : null);
+  }
 });
 
 test("만료는 부탁받은 때부터 30일 정각이다. 늦게 끝난 진단도 같다", () => {
@@ -404,14 +437,6 @@ test("도구 호출이 열려 있으면 상한까지 미루고, 다른 역할이
   expect(w.settle()).toEqual(["kept"]);
   expect(w.settle(id())).toEqual([]);
   expect(w.onDisk()).toEqual([run.runId, waiting.runId].sort());
-});
-
-test("질문을 읽지 못하면 견줄 수 없어 담지 않는다", () => {
-  const w = world();
-  const run = w.done();
-  expect(deleteStored(w.backend, run.brief).status).toBe("deleted");
-  expect(w.settle(run.runId)).toEqual(["skipped:question_absent"]);
-  expect(w.onDisk()).toBeNull();
 });
 
 test("파일이 바뀌었으면 내주지 않고, 사라졌으면 없음이며 정리가 알린다", () => {
