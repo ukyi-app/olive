@@ -21,6 +21,7 @@ import { briefPlace, resultBody } from "../../../src/supervisor/scheduler/result
 import { reviewOutcome } from "../../../src/supervisor/scheduler/review-result.ts";
 import { handleToolCall, type Phase, REVIEW_ATTEMPTS_MAX, reviewedRunOf, reviewKeyOf, type StartContent, type ToolPorts, type WorkRecord } from "../../../src/supervisor/scheduler/tools.ts";
 import { artifactRef, sha256Hex } from "../../../src/transport/artifact.ts";
+import * as cards from "../../author/card-cases.ts";
 import { digest, id, must, NOW, open, ready, tempPath, worker } from "../../ledger/helpers.ts";
 import { finding, inputFor, selfAnswerOf } from "../../reviewer/role-support.ts";
 import { encode, materialOf } from "../../reviewer/support.ts";
@@ -88,6 +89,13 @@ describe("접수", () => {
     for (const [extra, field] of [["repository", "repository"], ["base_commit", "base_commit"], ["bundle_digest", "bundle_digest"], ["target", "target"], ["task", "task"]] as const) expect(d.review({ [extra]: "x" })).toMatchObject({ outcome: "refused", field });
     expect(d.call({ role: "pr_review", ref: 1 })).toEqual(refused("malformed_argument", "ref") as never);
     expect(d.works.length).toBe(1);
+  });
+
+  test("작성 부탁의 card_paths를 리뷰 부탁이 그대로 이어받는다", () => {
+    const d = desk();
+    d.state.source = ok({ runId: d.authorRun, request: { ...REQUEST, card_paths: "on" } });
+    expect(d.review()).toMatchObject({ outcome: "ok" });
+    expect(d.briefs.map((brief) => readReviewRequest(new TextEncoder().encode(brief)))).toMatchObject([{ ok: true, card_paths: "on" }]);
   });
 
   test("통과한 변경이 아니거나 열린 입력, 관리자, 계정이 아니면 까닭마다 거절하고 아무것도 적지 않는다", () => {
@@ -299,6 +307,22 @@ function reviewed(over: object = {}, findings: object[] = [], outcome: Result["o
 const REVIEW_REQUEST = { repository: REPOSITORY, base_commit: INPUT.base_commit, base_tree: INPUT.base_tree, bundle_digest: INPUT.bundle_digest, request: "인사말" };
 
 describe("결과", () => {
+  test("확인 카드로 물을 파일이 든 묶음의 판정은 스위치와 부탁의 표시가 모두 켜졌을 때만 읽고, 늘 막는 이름은 그때도 읽지 않는다", () => {
+    const end = (edit: cards.Edit, isOn: boolean, card_paths?: "on") => {
+      const { bytes, result_tree, paths } = cards.handBundle(edit);
+      const result = reviewed({ bundle_digest: sha256Hex(bytes), base_commit: cards.COMMIT, result_tree, checked: paths.length });
+      const request = { ...REVIEW_REQUEST, base_commit: cards.COMMIT, base_tree: cards.TREE, bundle_digest: sha256Hex(bytes), ...(card_paths === undefined ? {} : { card_paths }) };
+      const outcome = reviewOutcome(result, id(), request, { read: () => ({ status: "ok", bytes }) as never }, isOn);
+      return typeof outcome === "object" && outcome.state === "reviewed" ? outcome.verdict : outcome;
+    };
+    const refused = { state: "unverified", reason: "bundle_rejected" } as never;
+    for (const [name, edit] of cards.CARD) {
+      for (const [isOn, mark] of [[false, undefined], [false, "on"], [true, undefined]] as const) expect([name, isOn, mark, end(edit, isOn, mark)]).toEqual([name, isOn, mark, refused]);
+      expect([name, end(edit, true, "on")]).toEqual([name, "pass"]);
+    }
+    for (const [name, edit] of cards.ALWAYS) expect([name, end(edit, true, "on")]).toEqual([name, refused]);
+  });
+
   test("판정은 영수증이 보관한 그 묶음의 것일 때만이다. 다른 끝은 통과로 읽히지 않는다", () => {
     const RUN = id();
     const store = (runId: string, bundleDigest: string) => (runId === RUN && bundleDigest === INPUT.bundle_digest ? { status: "ok", bytes: INPUT.bundle } : { status: "absent" }) as never;

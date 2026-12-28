@@ -18,6 +18,7 @@ import { REVIEWER } from "../../src/reviewer/model.ts";
 import { readReceipt } from "../../src/reviewer/review.ts";
 import { removeState, REVIEW_BUNDLE_FILE, type RoleOptions, runRole, type Steps, STEPS } from "../../src/reviewer/run.ts";
 import { scanText } from "../../src/secret-scan/scan.ts";
+import * as cards from "../author/card-cases.ts";
 import { file as tarFile, folder as tarFolder, gz, START } from "../author/tar.ts";
 import { readText, root as repo } from "../files.ts";
 import { EMAIL, GITHUB_TOKEN } from "../secret-scan/plants.ts";
@@ -110,6 +111,23 @@ test("넘기는 것: 받기에는 부탁의 저장소와 커밋을, 리뷰어에
   // 검증 명령의 표가 이 저장소에서 돌리는 명령이다.
   expect(material).toContain("\n[이미 통과한 검증] 이 변경을 적용한 소스에서 `bun test` 명령이 통과했다.");
   expect(material).not.toContain(INPUT.request);
+});
+
+test("부탁의 card_paths: 없으면 카드로 물을 파일이 든 묶음을 원본을 받기 전에 거절하고, 있으면 그 파일을 자료에 싣고 리뷰한다", async () => {
+  const run = async (edit: cards.Edit, over: object) => {
+    const { bytes, paths } = cards.handBundle(edit);
+    const input: MaterialInput = { ...INPUT, base_commit: cards.COMMIT, base_tree: cards.TREE, bundle: bytes, bundle_digest: sha256(bytes), files: cards.FILES };
+    let material = "";
+    const { end, work } = await go({ review: async (review) => ((material = Buffer.from(review.material).toString("utf8")), answers(selfAnswerOf(input.bundle_digest, "pass", [], paths))(review)) }, { input: encode({ ...requestOf(input), ...over }) }, input);
+    return { end, work, shown: material !== "" && paths.every((path) => material.includes(path)) };
+  };
+  const refused = { end: ["failed", "bundle", "protected_path"], work: ["open"], shown: false } as never;
+  for (const [name, edit] of cards.CARD) {
+    expect([name, await run(edit, {})]).toEqual([name, refused]);
+    expect([name, await run(edit, { card_paths: "on" })]).toEqual([name, { end: ["completed", "output", undefined], work: ALL, shown: true } as never]);
+  }
+  for (const [name, edit] of cards.ALWAYS) for (const over of [{}, { card_paths: "on" }]) expect([name, await run(edit, over)]).toEqual([name, refused]);
+  for (const bad of ["off", true, null]) expect([bad, (await go({}, { input: encode({ ...requestOf(INPUT), card_paths: bad }) })).end]).toEqual([bad, ["failed", "request", "request_invalid"]]);
 });
 
 test.each<[string, Partial<Steps>, Call | null, string, string]>([

@@ -78,6 +78,8 @@ export interface ToolAdapterDeps {
   readonly random: Random;
   // 작성 역할의 결과 묶음. 있을 때만 작성과 자체 리뷰의 결과를 상태로 읽는다(scheduler/author-result.ts, review-result.ts).
   readonly artifacts?: Pick<ArtifactStore, "read">;
+  // 확인 카드로 물을 보호 파일이 든 묶음을 받는가(OLIVE_CARD_PATHS). 없으면 거절한다.
+  readonly cardPaths?: boolean;
   // 취소 어댑터의 나머지 포트. 장부와 난수는 위의 것을 쓴다.
   readonly cancel: Omit<CancelPorts, "ledger" | "random">;
 }
@@ -373,7 +375,7 @@ function releasedOf(ledger: ResultLedger, results: ResultBackend, { ref, owner, 
   return { released: released.result, runId: result.runId, expiresAt: source.expiresAt };
 }
 
-function readResult(ledger: ToolLedger, results: ResultBackend, artifacts?: Pick<ArtifactStore, "read">): ToolLedgerPort["readResult"] {
+function readResult(ledger: ToolLedger, results: ResultBackend, artifacts?: Pick<ArtifactStore, "read">, cardPaths = false): ToolLedgerPort["readResult"] {
   const readStoredBrief = briefReader(ledger, results);
   return guarded((ref: string, asked: { readonly owner: string; readonly now: number }): Answer<ResultView> => {
     const { owner, now } = asked;
@@ -406,10 +408,10 @@ function readResult(ledger: ToolLedger, results: ResultBackend, artifacts?: Pick
       const authorRunId = typeof dedupeKey === "string" ? reviewedRunOf({ owner, retryKey: dedupeKey, role }) : null;
       if (authorRunId === null) return UNKNOWN;
       const request = brief.status === "ok" ? readReviewRequest(brief.bytes) : null;
-      const review = reviewOutcome(released, authorRunId, request?.ok === true ? request : null, artifacts);
+      const review = reviewOutcome(released, authorRunId, request?.ok === true ? request : null, artifacts, cardPaths);
       return review === "unknown" ? UNKNOWN : settled({ result: released, review });
     }
-    const change = authorChange(released, runId, brief.status === "ok" ? readRequest(brief.bytes) : null, artifacts);
+    const change = authorChange(released, runId, brief.status === "ok" ? readRequest(brief.bytes) : null, artifacts, cardPaths);
     return change === "unknown" ? UNKNOWN : settled({ result: released, change });
   });
 }
@@ -481,7 +483,7 @@ export function createToolPorts(deps: ToolAdapterDeps): ToolPorts {
     inputPinned: inputPinned(ledger, results),
     findByRetryKey: findByRetryKey(ledger),
     readOwnedWork: readOwnedWork(ledger),
-    readResult: readResult(ledger, results, deps.artifacts),
+    readResult: readResult(ledger, results, deps.artifacts, deps.cardPaths),
     recordStart: recordStart(ledger, random),
     requestCancel: requestCancel(ledger, random, deps.cancel),
   });

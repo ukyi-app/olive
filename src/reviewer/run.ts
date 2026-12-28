@@ -221,15 +221,16 @@ async function materialOf(request: Request, options: RoleOptions, steps: Steps):
   const secret = secretGoingOut(request.request, bundle, files);
   if (secret !== null) return stop("secrets", secret.reason, { file: secret.file, code: secret.code });
   const { target: repository, base_commit, base_tree, bundle_digest, verified } = request;
-  const made = makeMaterial({ repository, base_commit, base_tree, bundle_digest, request: request.request, verified, files, bundle: bytes }, []);
+  const cardPaths = request.card_paths === "on";
+  const made = makeMaterial({ repository, base_commit, base_tree, bundle_digest, request: request.request, verified, files, bundle: bytes, cardPaths }, []);
   return made.ok ? made.material : stop("material", made.reason);
 }
 
-function bundleOf({ target, base_commit, base_tree, bundle_digest }: Request, path: string, { open }: Steps): { readonly bytes: Uint8Array; readonly bundle: Bundle } {
+function bundleOf({ target, base_commit, base_tree, bundle_digest, card_paths }: Request, path: string, { open }: Steps): { readonly bytes: Uint8Array; readonly bundle: Bundle } {
   const bytes = open(path);
   if (typeof bytes === "string") return stop("bundle", bytes === "none" ? "bundle_missing" : `bundle_${bytes}`);
   if (new Bun.CryptoHasher("sha256").update(bytes).digest("hex") !== bundle_digest) return stop("bundle", "bundle_digest_mismatch");
-  const bundle = readBundle(bytes, [], target);
+  const bundle = readBundle(bytes, [], target, card_paths === "on");
   if (!bundle.ok) return stop("bundle", bundle.reason, { file: bundle.file, rule: bundle.rule });
   if (bundle.head.base_commit !== base_commit) return stop("bundle", "base_commit_mismatch");
   if (bundle.head.base_tree !== base_tree) return stop("bundle", "base_tree_mismatch");

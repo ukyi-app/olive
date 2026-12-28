@@ -12,7 +12,7 @@ import type { AuthorOutput } from "./claude-stream.ts";
 import { collectBundle } from "./collect.ts";
 import { fetchArchive } from "./fetch.ts";
 import type { TreeLeaf } from "./git-object.ts";
-import { INSTRUCTION, publication } from "./prompt.ts";
+import { CARD_INSTRUCTION, INSTRUCTION, publication } from "./prompt.ts";
 import { type AuthorRequest, readRequest, type Target, targetOf } from "./request.ts";
 import { type Ending, resultOf, type Stage } from "./result.ts";
 import { leftoverProcesses, verifyBundle } from "./verify.ts";
@@ -155,6 +155,7 @@ interface Made {
 async function change(request: AuthorRequest, target: Target, options: RoleOptions, steps: Steps): Promise<Made> {
   const { workRoot, signal, auth } = options;
   const { base_commit, base_tree } = request;
+  const cardPaths = request.card_paths === "on";
   const [workspace, stateDir, check] = [join(workRoot, "source"), join(workRoot, "state"), join(workRoot, "check")];
 
   const { files, leaves } = await source(request, workspace, options, steps);
@@ -162,7 +163,7 @@ async function change(request: AuthorRequest, target: Target, options: RoleOptio
   const output = authored(
     await steps.author({
       claudeBin: options.claudeBin, workspace, stateDir, hidden: options.hidden, auth, relayUrl: options.relayUrl, limits: AUTHOR_LIMITS, signal,
-      prompt: { instruction: INSTRUCTION, request: request.request, now: new Date() },
+      prompt: { instruction: cardPaths ? CARD_INSTRUCTION : INSTRUCTION, request: request.request, now: new Date() },
     }),
   );
 
@@ -170,7 +171,7 @@ async function change(request: AuthorRequest, target: Target, options: RoleOptio
   const left = await settled(steps.leftover);
   if (left !== 0) stop("processes", runningReason(left));
 
-  const collected = await steps.collect({ folder: workspace, repository: target.id, base_commit, base: leaves, ...publication(output) }, [], signal);
+  const collected = await steps.collect({ folder: workspace, repository: target.id, base_commit, base: leaves, cardPaths, ...publication(output) }, [], signal);
   // 경로는 싣지 않는다: 모델이 지은 이름이고, 이름표 없는 비밀은 이름만 보아서는 알 수 없다.
   if (collected.state === "rejected") return stop("collect", collected.reason, { file: collected.file, rule: collected.rule, code: collected.code });
   const { skipped } = collected;
@@ -178,7 +179,7 @@ async function change(request: AuthorRequest, target: Target, options: RoleOptio
 
   const verified = await steps.verify(
     {
-      repository: target.id, base_commit, base_tree, command_id: target.command, files, folder: check, credentials: [auth.token], now: Date.now,
+      repository: target.id, base_commit, base_tree, command_id: target.command, files, folder: check, credentials: [auth.token], now: Date.now, cardPaths,
       bundle: collected.bundle, bundle_digest: new Bun.CryptoHasher("sha256").update(collected.bundle).digest("hex"),
     },
     [],

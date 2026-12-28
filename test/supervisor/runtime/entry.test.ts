@@ -160,6 +160,16 @@ test("OLIVE_REPLY_START: 없음·빈 값·off는 꺼짐(조립에 칸도 없다)
   for (const bad of ["ON", "true", "1", " on", "start"]) expect(parsed(bad), bad).toEqual({ ok: false, name: "OLIVE_REPLY_START", problem: "invalid" });
 });
 
+test("OLIVE_CARD_PATHS: 없음·빈 값·off는 꺼짐(조립에 칸도 없다), on은 켬, 그 밖의 값은 그 이름으로 invalid다", () => {
+  const parsed = (value?: string) => settingsFromEnv(value === undefined ? FULL : { ...FULL, OLIVE_CARD_PATHS: value });
+  for (const none of [undefined, "", "off"]) {
+    const off = parsed(none);
+    expect([none, off.ok, off.ok && Object.hasOwn(off.settings, "cardPaths")]).toEqual([none, true, false]);
+  }
+  expect(parsed("on")).toMatchObject({ ok: true, settings: { cardPaths: true } });
+  for (const bad of ["ON", "true", "1", " on", "card"]) expect(parsed(bad), bad).toEqual({ ok: false, name: "OLIVE_CARD_PATHS", problem: "invalid" });
+});
+
 test("README의 감독 환경 표는 진입점이 읽는 이름(필수, 그 뒤 선택)과 같은 차례다", async () => {
   const readme = await readText("README.md");
   const section = readme.slice(readme.indexOf("## 감독 진입점"), readme.indexOf("## 공개 저장소"));

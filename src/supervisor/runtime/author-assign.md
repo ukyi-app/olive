@@ -27,7 +27,7 @@
 
 **동시에 하나만 돈다.** 작업자 자리가 전체에 하나이기 때문이다(`scheduler/queue.ts`). 다른 작업자가 쓰고 있으면 받아 두고 답에 `waiting: "another_worker"`를 싣는다.
 
-부탁의 글(`src/author/author.md` "부탁")은 진단의 질문과 같은 보관소와 길로만 간다. 장부에는 참조와 digest만 있다.
+부탁의 글(`src/author/author.md` "부탁")은 진단의 질문과 같은 보관소와 길로만 간다. `OLIVE_CARD_PATHS`를 켠 감독은 여기에 `card_paths`를 싣는다. 다시 부르면 처음 적은 글 그대로라, 그사이 스위치가 바뀌어도 같은 작업이다. 장부에는 참조와 digest만 있다.
 
 ### 어느 진단을 보고 고쳤나
 

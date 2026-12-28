@@ -243,6 +243,9 @@ export interface SupervisorSettings {
   readonly searchMemory?: boolean;
   // 본체가 시작 알림이라고 적은 글을 현관에 목적 start로 내는가(frontdoor/reply-tool.ts의 starts). 현관이 그 목적을 받을 때만 켠다.
   readonly replyStart?: boolean;
+  // 확인 카드로 물을 보호 파일(src/author/protected-paths.json의 card_files와 publication-judge.ts의 REPOSITORY_PROTECTED)을 고친 변경을 현관까지 내는가.
+  // 없으면 보호 파일을 모두 거절한다. 현관이 카드를 띄울 수 있을 때만 켠다.
+  readonly cardPaths?: boolean;
 }
 
 export type LogFields = Readonly<Record<string, string | number | boolean | null>>;
@@ -1565,6 +1568,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
         random: deps.random,
       });
       const { diagnosis } = settings;
+      const cardPaths = settings.cardPaths === true;
       const linked = diagnosis !== undefined && executors.diagnosis.length > 0;
       let publication: ReturnType<typeof createPublicationWiring> | null = null;
       if (diagnosis !== undefined) log("worker_tools", { linked, diagnosisExecutors: executors.diagnosis.length });
@@ -1576,6 +1580,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
           config: { purposeBriefMaxChars: DIAGNOSIS_BRIEF_MAX_CHARS },
           random: deps.random,
           ...(artifacts === undefined ? {} : { artifacts }),
+          cardPaths,
           cancel: { links: wire.links, clock: shared, signer: signing.signer, sink: wire.sink, observe: (note) => log("worker_cancel", cancelSummary(note)) },
         });
         const reviewing = review === null ? {} : { review: reviewPort(ledger, storedBrief, assignPolicy) };
@@ -1595,7 +1600,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
         };
         workerTools = createWorkerWiring({
           ...(pullReview === null ? {} : { pull: { port: pullReviewPort(ledger, storedBrief, assignPolicy), readPull } }),
-          ...(readBase === null ? {} : { author: { port: authorPort(ledger, storedBrief, assignPolicy.originOf, assignPolicy.accounts), readBase } }),
+          ...(readBase === null ? {} : { author: { port: { ...authorPort(ledger, storedBrief, assignPolicy.originOf, assignPolicy.accounts), cardPaths }, readBase } }),
           ledger, ports: { ...ports, ...reviewing, ...reading, workers: { attached: attachedWorkers } }, now: ledgerClock, monoNow: () => deps.monoNow(), setTimer: deps.setTimer, programLimitMs: diagnosis.programLimitMs });
         // 자체 리뷰를 맡기지 못하는 감독은 변경을 낼 근거가 없어, 변경의 작업을 없는 작업으로 답한다.
         const changes = review !== null && artifacts !== undefined;
@@ -1605,6 +1610,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
             ledger,
             work: pullReview === null ? changeWork : pullPublicationWork(pullReviewReader(ledger, backend.backend), ledgerClock, changeWork),
             ...(changes ? { artifacts } : {}),
+            cardPaths,
             outputs: { ledger, gate: intake, current: currentLink, now: ledgerClock, random: deps.random },
             replyWaitMs: frontReplyWaitMs,
             monoNow: () => deps.monoNow(),

@@ -295,7 +295,7 @@ export interface ResultDisk {
   readonly probeEveryMs?: number;
 }
 
-export async function supervisor(w: World, storeId: string, diagnosis?: DiagnosisOptions, disk?: ResultDisk, time = loopbackTime(), over: Pick<SupervisorSettings, "accountRecord" | "accountSwitching" | "memoKeep" | "searchMemory" | "replyStart"> = {}, accountRegistry?: object) {
+export async function supervisor(w: World, storeId: string, diagnosis?: DiagnosisOptions, disk?: ResultDisk, time = loopbackTime(), over: Pick<SupervisorSettings, "accountRecord" | "accountSwitching" | "memoKeep" | "searchMemory" | "replyStart" | "cardPaths"> = {}, accountRegistry?: object) {
   const keyFiles = new Map([
     ["/k/front-door.pub", pemOf.pub(w.keys.front)],
     ["/k/supervisor-v2.key", pemOf.priv(w.keys.v2)],

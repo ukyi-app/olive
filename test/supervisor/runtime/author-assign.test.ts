@@ -27,7 +27,7 @@ const change = (over: Record<string, unknown> = {}, brief = REQUEST) => ({ role:
 const diagnose = { role: "diagnosis", task: { purpose: "diagnose", brief: "왜 다시 떴나" } };
 const refused = (reason: string, field: string | null = null) => ({ outcome: "refused", tool: "start_worker", reason, field });
 
-function world(over: { source?: string; accounts?: AccountRef[]; author?: boolean } = {}) {
+function world(over: { source?: string; accounts?: AccountRef[]; author?: boolean; cardPaths?: boolean } = {}) {
   const ledger = ready(open(tempPath()));
   const backend = createFileResultBackend({ dir: tempDir(), maxRecordBytes: 20_480 });
   if (backend.status !== "ok") throw new Error("보관소");
@@ -49,6 +49,7 @@ function world(over: { source?: string; accounts?: AccountRef[]; author?: boolea
     state.during();
     return state.answer;
   };
+  const cards = { cardPaths: over.cardPaths ?? false };
   const wiring = createWorkerWiring({
     ledger,
     ports: createToolPorts({
@@ -63,7 +64,7 @@ function world(over: { source?: string; accounts?: AccountRef[]; author?: boolea
     monoNow: () => state.at,
     setTimer: () => () => {},
     programLimitMs: 300_000,
-    ...(over.author === false ? {} : { author: { port: authorPort(ledger, read, originOf, over.accounts ?? [SUBSCRIPTION]), readBase } }),
+    ...(over.author === false ? {} : { author: { port: { ...authorPort(ledger, read, originOf, over.accounts ?? [SUBSCRIPTION]), get cardPaths() { return cards.cardPaths; } }, readBase } }),
   });
   let owner = next(over.source);
   const call = (tool: "start_worker" | "worker_status", args: unknown, from = owner, waitedMs = 0) =>
@@ -74,7 +75,7 @@ function world(over: { source?: string; accounts?: AccountRef[]; author?: boolea
     return rows.value;
   };
   const facts = authorFactSource(ledger, read, () => NOW, originOf);
-  return { ledger, backend: backend.backend, read, wiring, state, facts, call, waiting, first: owner, next: (source?: string) => (owner = next(source)), session };
+  return { ledger, backend: backend.backend, read, cards, wiring, state, facts, call, waiting, first: owner, next: (source?: string) => (owner = next(source)), session };
 }
 const stored = (w: ReturnType<typeof world>) => {
   const [row] = w.waiting();
@@ -222,6 +223,18 @@ describe("접수", () => {
     w.next();
     const later = (await w.call("start_worker", change())) as { ref: string };
     expect([later.ref === ref, w.waiting().length, w.state.asked.length]).toEqual([false, 2, 2]);
+  });
+
+  test("카드 스위치를 켠 감독만 부탁에 card_paths를 싣는다. 이미 적힌 부탁을 다시 부르면 그사이 스위치가 바뀌었어도 처음의 글 그대로다", async () => {
+    for (const isOn of [true, false]) {
+      const w = world({ cardPaths: isOn });
+      const { ref } = (await w.call("start_worker", change())) as { ref: string };
+      const first = stored(w);
+      expect(first).toEqual({ format: "olive-author-request/v1", repository: SMOKE.repository, base_commit: PINNED.commit, base_tree: PINNED.tree, request: REQUEST, ...(isOn ? { card_paths: "on" } : {}) });
+      w.cards.cardPaths = !isOn;
+      expect(await w.call("start_worker", change())).toMatchObject({ outcome: "ok", ref });
+      expect([w.waiting().length, stored(w)]).toEqual([1, first]);
+    }
   });
 
   test("부탁의 글 전체가 상한의 바이트까지면 받고 한 바이트라도 넘으면 접수에서 거절한다", async () => {

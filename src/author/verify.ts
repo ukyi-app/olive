@@ -228,6 +228,8 @@ export interface VerifyInput {
   // 이 역할이 쥔 자격 값 전부. 하나도 없으면 검사하지 못한 것으로 본다.
   readonly credentials: readonly string[];
   readonly now: () => number;
+  // readBundle의 cardPaths와 같다. 없으면 거절한다.
+  readonly cardPaths?: boolean;
 }
 
 export type VerifyNotRun = Exclude<NotRunReason, "aborted"> | SourceRejection | "command_unknown" | "credential_uncheckable" | "bundle_digest_mismatch" | "base_commit_mismatch" | "author_running" | "author_unknown";
@@ -261,7 +263,7 @@ export interface VerifyDeps {
 }
 
 export async function verifyBundle(input: VerifyInput, protect: readonly string[], signal: AbortSignal, deps: Partial<VerifyDeps> = {}): Promise<Verified> {
-  const { repository, base_commit, base_tree, command_id, files, folder } = input;
+  const { repository, base_commit, base_tree, command_id, files, folder, cardPaths = false } = input;
   const commands = deps.commands ?? COMMANDS;
   // 기다리는 사이에 부른 쪽이 버퍼를 다시 써도 검증한 바이트, 검사한 바이트, 돌려주는 바이트가 갈리지 않는다.
   const bundle = new Uint8Array(input.bundle);
@@ -275,7 +277,7 @@ export async function verifyBundle(input: VerifyInput, protect: readonly string[
   if (pieces === null) return notRun("credential_uncheckable");
   const bundle_digest = digest(bundle);
   if (bundle_digest !== input.bundle_digest) return notRun("bundle_digest_mismatch");
-  const read = readBundle(bundle, protect, repository);
+  const read = readBundle(bundle, protect, repository, cardPaths);
   if (!read.ok) return notRun(read.reason, { file: read.file, rule: read.rule });
   if (read.head.base_commit !== base_commit) return notRun("base_commit_mismatch");
   const { head, contents } = read;
@@ -290,7 +292,7 @@ export async function verifyBundle(input: VerifyInput, protect: readonly string[
 
   const left = await leftoverProcesses(deps.proc);
   if (left !== 0) return notRun(left === null ? "author_unknown" : "author_running");
-  const built = await rebuildSource({ folder, files, base_tree, repository, bundle }, protect, signal);
+  const built = await rebuildSource({ folder, files, base_tree, repository, bundle, cardPaths }, protect, signal);
   if (!built.ok) return notRun(built.reason, placeOf(built));
   const run = await runSandboxed(folder, command, signal, deps.sandbox);
   if (run.state === "not_run") return notRun(run.reason === "aborted" ? "cancelled" : run.reason);

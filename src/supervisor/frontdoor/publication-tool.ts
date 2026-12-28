@@ -77,6 +77,8 @@ export interface PublicationToolPorts extends AdmitPorts {
   readonly work: (query: { readonly owner: string; readonly ref: string }) => Answer<PublicationWork | null>;
   // 없으면 변경은 묶음을 잃은 것(bundle_lost)으로 거절한다.
   readonly artifacts?: Pick<ArtifactStore, "read">;
+  // publication-judge.ts의 cardPaths.
+  readonly cardPaths?: boolean;
   // gate는 링크의 authority와 같은 조립의 접수 문이어야 한다(runtime/boot.md 정한 것 12).
   readonly outputs: OutputDeps & { readonly ledger: OutputLedger & Pick<Ledger, "frontDoorInputSource" | "publications" | "frontDoorSentOutput" | "frontDoorSentJob"> };
   // 링크가 물음 하나의 답을 기다리는 시간. 링크에 준 값과 같아야 한다: 짧게 주면 호출이 PUBLICATION_HOLD_MS를 넘긴다.
@@ -157,7 +159,7 @@ export function createPublicationTool(ports: PublicationToolPorts): PublicationT
     const { request, author, review } = work;
     const claim = artifactClaim(author.refs);
     const bundle = claim === null || claim === "invalid" || ports.artifacts === undefined ? ({ status: "missing" } as const) : ports.artifacts.read(runId, claim.digest);
-    const judgement = judgePublication({ runId, request, author, bundle, review });
+    const judgement = judgePublication({ runId, request, author, bundle, review, cardPaths: ports.cardPaths === true });
     if (judgement.verdict === "publish") return inputRefusal(owner) ?? judgement.digest;
     return judgement.verdict === "unknown" ? UNKNOWN : refuse(judgement.reason, { detail: judgement.detail });
   }

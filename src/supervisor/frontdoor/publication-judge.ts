@@ -1,7 +1,7 @@
 // 작성 실행 하나의 변경을 PR 후보로 내도 되는지 정한다. 파일, 장부, 시계를 부르지 않는다. 거절의 표와 까닭은 publication-tool.md에 있다.
 // 작성 결과, 리뷰 결과, 본체의 말은 믿지 않는다. 보관한 묶음의 바이트에서 지문을 다시 세고, 두 영수증이 그 지문을 가리킬 때만 낸다.
 import { readBundle, type BundleHead } from "../../author/bundle.ts";
-import { type AuthorRequest, TARGET_NAMES, type TargetName, TARGETS } from "../../author/request.ts";
+import { allowsCards, type AuthorRequest, TARGET_NAMES, type TargetName, TARGETS } from "../../author/request.ts";
 import { receiptIn } from "../../author/result.ts";
 import type { Result, Role } from "../../contract/v1/index.ts";
 import { REVIEWER } from "../../reviewer/model.ts";
@@ -16,7 +16,8 @@ import { publicRisk } from "./public-check.ts";
 const REVIEW_ROLE = "pr_review" satisfies Role;
 
 // 저장소마다 더하는 보호 경로. 어느 저장소든 막는 이름은 readBundle이 늘 본다. 봇도 제 목록(homelab-bot의 src/change-policy.ts)을 가지므로
-// 봇의 판정을 담은 표본과 시험이 견준다. 고칠 수 있는 저장소를 더하면 여기에 줄이 없어 타입 검사가 실패한다.
+// 봇의 판정을 담은 표본과 시험이 견준다. cardPaths면 여기 적은 것은 거절하지 않고 봇이 확인 카드로 묻는다.
+// 고칠 수 있는 저장소를 더하면 여기에 줄이 없어 타입 검사가 실패한다.
 export const REPOSITORY_PROTECTED: Readonly<Record<TargetName, readonly string[]>> = { "homelab-smoke": [] };
 
 export const JUDGE_REFUSALS = [
@@ -57,6 +58,8 @@ export interface PublicationEvidence {
   readonly bundle: ReturnType<ArtifactStore["read"]>;
   // 그 묶음을 본 리뷰 실행의 결과. 비밀 검사를 지난 것이고, 리뷰가 없거나 끝나지 않았으면 null이다.
   readonly review: Result | null;
+  // 이 감독의 스위치(OLIVE_CARD_PATHS). 없으면 보호 경로를 모두 거절한다.
+  readonly cardPaths?: boolean;
 }
 
 export type Refused = { readonly verdict: "refused"; readonly reason: JudgeRefusal; readonly detail: string | null };
@@ -65,20 +68,20 @@ export type PublicationJudgement = { readonly verdict: "publish"; readonly diges
 
 const refuse = (reason: JudgeRefusal, detail: string | null = null): Refused => ({ verdict: "refused", reason, detail });
 
-export function judgePublication({ runId, request, author, bundle, review }: PublicationEvidence): PublicationJudgement {
+export function judgePublication({ runId, request, author, bundle, review, cardPaths = false }: PublicationEvidence): PublicationJudgement {
   if (author.role !== AUTHOR_ROLE) return refuse("not_changed", "role");
   if (request === null) return refuse("request_unreadable");
   const name = TARGET_NAMES.find((each) => TARGETS[each].repository === request.repository);
   if (name === undefined) return refuse("repository_not_allowed");
 
   // 본체에 "검증을 지난 변경"이라고 답하는 판정과 같은 함수다. 따로 적으면 본체에는 통과라 하고 여기서만 다르게 볼 수 있다.
-  const change = authorChange(author, runId, request, { read: () => bundle });
+  const change = authorChange(author, runId, request, { read: () => bundle }, cardPaths);
   if (change === "unknown") return { verdict: "unknown" };
   if (change.state === "unverified" && change.reason !== "bundle_rejected") return change.reason === "other_base" ? refuse("other_base") : refuse("verification_rejected", change.reason);
   if (change.state !== "changed" && change.state !== "unverified" && change.state !== "bundle_lost") return refuse("not_changed", change.state);
   if (change.state === "bundle_lost" || bundle.status !== "ok") return refuse("bundle_lost");
 
-  const read = readBundle(bundle.bytes, REPOSITORY_PROTECTED[name], TARGETS[name].id);
+  const read = readBundle(bundle.bytes, REPOSITORY_PROTECTED[name], TARGETS[name].id, allowsCards(cardPaths, request));
   if (!read.ok) {
     if (read.reason === "protected_path") return refuse("protected_path", read.rule);
     return read.reason === "bundle_too_large" ? refuse("too_large") : refuse("bundle_rejected", read.reason);

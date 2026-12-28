@@ -15,6 +15,8 @@ export interface SourcePlan {
   readonly base_tree: string;
   readonly repository: number;
   readonly bundle: Uint8Array;
+  // readBundle의 cardPaths와 같다. 없으면 거절한다.
+  readonly cardPaths?: boolean;
 }
 
 // source_changed: 적힌 잎과 다른 파일, 모자란 파일, 더 있는 파일, 빈 폴더가 있다.
@@ -32,9 +34,9 @@ export interface RebuiltSource {
 const rejected = (reason: SourceRejection, path: string | null = null, code: string | null = null): SourceRejected => ({ ok: false, reason, path, code });
 
 // 첫 await는 writeWorkspace가 바이트를 복사한 뒤에 온다. 그래서 부른 쪽이 버퍼를 다시 써도 digest, 검사한 묶음, 쓰는 바이트가 갈리지 않는다.
-export async function rebuildSource({ folder, files, base_tree, repository, bundle }: SourcePlan, protect: readonly string[], signal: AbortSignal, limits: FolderLimits = FOLDER_LIMITS): Promise<RebuiltSource | SourceRejected> {
+export async function rebuildSource({ folder, files, base_tree, repository, bundle, cardPaths }: SourcePlan, protect: readonly string[], signal: AbortSignal, limits: FolderLimits = FOLDER_LIMITS): Promise<RebuiltSource | SourceRejected> {
   const bundle_digest = createHash("sha256").update(bundle).digest("hex");
-  const read = readBundle(bundle, protect, repository);
+  const read = readBundle(bundle, protect, repository, cardPaths);
   if (!read.ok) return rejected(read.reason, read.path);
   if (read.head.base_tree !== base_tree) return rejected("base_tree_mismatch");
   const applied = applyBundle(read, files.map(({ path, mode, content }) => ({ path, mode, blob: gitBlobSha(content) })));

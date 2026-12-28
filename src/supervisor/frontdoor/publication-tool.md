@@ -19,7 +19,7 @@
 2. 저장소가 `src/author/request.ts`의 `TARGETS`에 있다. 저장소는 배정 때 저장한 부탁에서 읽는다.
 3. 보관한 묶음의 바이트에서 다시 센 지문을 검증 영수증이 가리키고, 그 끝이 `passed`다.
 4. 묶음의 기준 커밋과 트리가 배정 때의 것과 같다.
-5. 보호 경로를 하나도 건드리지 않는다.
+5. 늘 거절하는 보호 경로를 하나도 건드리지 않는다. 확인 카드로 물을 보호 경로는 감독의 `OLIVE_CARD_PATHS`와 그 부탁의 `card_paths`가 모두 켜졌을 때만 지난다.
 6. 리뷰 영수증이 같은 묶음을 가리키고, 판정이 `pass`이고, 결과에 적힌 지적의 수가 영수증과 같고, 이 감독이 아는 리뷰어가 냈다.
 7. PR 제목, 본문, 새 파일 이름이 비밀 검사(`src/secret-scan/scan.ts`)를, 제목, 본문, 바뀐 파일 이름 전부가 공개 검사(`public-check.ts`)를 지난다.
 
@@ -95,7 +95,7 @@
 
 | 답 | 뜻 |
 |---|---|
-| `{outcome:"ok", job_id, delivery:"pending"}` | 현관이 받았고 아직 올리지 않았다. 같은 `ref`로 다시 부르면 그 후보의 지금 상태를 답한다 |
+| `{outcome:"ok", job_id, delivery:"pending"}` | 현관이 받았고 아직 올리지 않았다. 관리자의 확인을 기다리는 것도 이 답이다. 같은 `ref`로 다시 부르면 그 후보의 지금 상태를 답한다 |
 | `{outcome:"ok", job_id, delivery:"posted", pr_number}` | PR이 올라갔다. 리뷰면 그 번호의 PR에 달렸다 |
 | `{outcome:"refused", reason, field, detail}` | 내지 않는다. 이름은 아래 표 |
 | `{outcome:"unknown"}` | 읽지 못했거나, 현관의 답을 모르거나, 올라갔는데 PR 번호를 아직 모르거나, 이 호출에 남은 시간이 모자란다. 같은 `ref`로 다시 부른다 |
@@ -113,7 +113,7 @@
 | `not_changed` | 변경을 내지 않은 실행이다(`no_changes`, `needs_input`, `failed`, `withheld`, 작성 실행이 아니면 `role`) |
 | `bundle_lost` | 보관소에 묶음이 없다 |
 | `bundle_rejected`, `too_large` | 묶음을 읽을 수 없다(`readBundle`의 까닭), 상한을 넘는다 |
-| `protected_path` | 보호 경로를 건드린다(걸린 목록의 글자) |
+| `protected_path` | 거절하는 보호 경로를 건드린다(걸린 목록의 글자) |
 | `other_base` | 기준이 배정 때와 다르다 |
 | `verification_rejected` | 검증 영수증이 없거나 이 묶음의 통과가 아니다(`author-result.ts`의 까닭) |
 | `review_missing` | 리뷰가 없다. 실행은 있는데 영수증이 없으면 `receipt`, 다른 역할의 결과면 `role` |
@@ -130,8 +130,8 @@
 
 ## 정한 것
 
-- **보호 경로를 건드리는 묶음은 모두 거절한다.** 관리자가 승인하는 길이 없다.
-- **보호 경로의 원천은 `src/author/protected-paths.json`이다.** 작성 역할과 리뷰 역할이 쓰는 그 목록이고 `readBundle`이 늘 본다. 저장소마다 더하는 것만 `REPOSITORY_PROTECTED`에 둔다. 봇은 같은 뜻의 목록을 제 코드에 따로 가지므로 표본 둘로 견준다: 공통 목록은 `test/author/fixtures/bot-verdicts.json`, 저장소마다의 것은 `test/supervisor/frontdoor/fixtures/bot-protected.json`이다. 뒤의 것은 `TARGETS`의 저장소마다 봇의 `isProtectedPath(path, 저장소)`를 돌려 얻은 값이다. 저장소를 더하면 표본이 없어 시험이 실패한다. 봇의 목록이 바뀌면 봇의 코드로 다시 얻는다.
+- **보호 경로는 기본으로 모두 거절한다.** `OLIVE_CARD_PATHS`를 켠 감독은 확인 카드로 물을 것(`src/author/bundle.md` "보호 경로")만 후보로 낸다. 관리자에게 묻고 승인을 받는 것은 봇이다. 카드에는 봇이 다시 계산한 파일 이름이 뜨고, 그동안 이 도구의 답은 `pending`이다: 카드가 떴는지는 답에 없다. 봇의 카드가 꺼져 있으면 봇이 거절해 `front_door_refused`가 된다.
+- **보호 경로의 원천은 `src/author/protected-paths.json`이다.** 작성 역할과 리뷰 역할이 쓰는 그 목록이고 `readBundle`이 늘 본다. 저장소마다 더하는 것만 `REPOSITORY_PROTECTED`에 둔다. 봇은 같은 뜻의 목록을 제 코드에 따로 가지므로 표본 둘로 견준다: 공통 목록은 `test/author/fixtures/bot-verdicts.json`(`test/author/paths.test.ts`가 확인 카드로 물을 이름이 모두 봇의 보호 경로인지도 본다), 저장소마다의 것은 `test/supervisor/frontdoor/fixtures/bot-protected.json`이다. 뒤의 것은 `TARGETS`의 저장소마다 봇의 `isProtectedPath(path, 저장소)`를 돌려 얻은 값이다. 저장소를 더하면 표본이 없어 시험이 실패한다. 봇의 목록이 바뀌면 봇의 코드로 다시 얻는다.
 - **받아들이는 리뷰어는 `src/reviewer/model.ts`의 도구, 판, 모델 하나다.** 도구 없이 도는지를 그 판과 모델로만 쟀다. 리뷰어 이미지와 감독 이미지가 다르면 게시가 거절된다: 판이나 모델이 다르면 `reviewer_not_accepted`, 도구의 이름이 다르면 `review_rejected`(`receipt_shape`)다. 판이나 모델을 바꿀 때는 둘을 함께 올린다. 검증 명령의 표와 리뷰의 지시문을 바꿀 때도 같다(`commands_changed`, `rules_changed`).
 - **같은 입력이 맡긴 작업만 올린다.** 앞선 대화에서 맡긴 변경이 다른 말의 답으로 올라가지 않게 한다. 묶음도 맡긴 입력이 끝나면 보관소에서 지워진다. 그래서 고치기, 리뷰, 올리기가 한 입력 안에서 끝나야 한다.
 - **실행마다 후보는 하나다.** 장부의 게시 줄을 작성이나 리뷰 실행의 ID로 찾아, 있으면 새로 만들지 않고 그것을 묻는다. 현관이 모른다고 할 때만 근거를 처음부터 다시 읽어 견주고 같은 본문을 다시 싣는다. 현관이 거절했거나 세대가 바뀐 후보는 다시 내지 않는다: 새 작업을 맡긴다.
@@ -143,7 +143,7 @@
 
 ## 켜기
 
-새 환경변수는 없다. **PR 리뷰의 후보는 공개 PR 리뷰의 스위치가 함께 켠다**(감독의 `OLIVE_PULL_REVIEW_*`, 본체의 인자 `pull-review`). 켜고 끄는 차례는 `src/supervisor/runtime/pull-assign.md`에 있다. 기록 `publication_tool`에 `pullReviews: true`가 있고, `changes`는 변경도 낼 수 있는 감독인지다.
+도구를 켜는 환경변수는 따로 없다(보호 파일은 README "보호 파일과 확인 카드"). **PR 리뷰의 후보는 공개 PR 리뷰의 스위치가 함께 켠다**(감독의 `OLIVE_PULL_REVIEW_*`, 본체의 인자 `pull-review`). 켜고 끄는 차례는 `src/supervisor/runtime/pull-assign.md`에 있다. 기록 `publication_tool`에 `pullReviews: true`가 있고, `changes`는 변경도 낼 수 있는 감독인지다.
 
 아래는 변경의 것이다. 감독의 스위치는 작성과 자체 리뷰의 것이고, 본체의 스위치는 본체 init의 다섯째 인자다.
 

@@ -1,5 +1,6 @@
 // 작성 프로그램 대신 도는 고정 프로그램(종단 시험용). stdin의 부탁을 읽어 README 하나를 바꾼 묶음과, 제품의 명령 표에 맞는 통과 영수증을 낸다.
-// 묶음은 작업 폴더에 두고, 시험의 띄우기가 대리 대신 읽어 나른다. 부탁의 글이 "실패"로 시작하면 단계와 까닭만 낸다.
+// 묶음은 작업 폴더에 두고, 시험의 띄우기가 대리 대신 읽어 나른다. 부탁의 글이 "실패"로 시작하면 단계와 까닭만 내고,
+// "규칙"이 들었으면 부탁의 표시와 상관없이 AGENTS.md도 더한다(감독과 설정이 어긋난 실행기).
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildBundle, readBundle } from "../../src/author/bundle.ts";
@@ -21,9 +22,10 @@ if (import.meta.main) {
   const end = (ending: Parameters<typeof resultOf>[0]) => process.stdout.write(JSON.stringify(resultOf(ending, [])));
   if (request.request.startsWith("실패")) end({ outcome: "failed", stage: "verify", reason: "command_failed", code: "1" });
   else {
-    const built = buildBundle({ repository: HOMELAB_SMOKE, base_commit: request.base_commit, base: BASE, changes: [{ path: "README.md", file: { mode: "100644", content: Buffer.from("hello 2\n") } }], title: "fix: 고친다", body: "끝" }, []);
+    const added = request.request.includes("규칙") ? [{ path: "AGENTS.md", file: { mode: "100644" as const, content: Buffer.from("규칙\n") } }] : [];
+    const built = buildBundle({ repository: HOMELAB_SMOKE, base_commit: request.base_commit, base: BASE, cardPaths: true, changes: [{ path: "README.md", file: { mode: "100644", content: Buffer.from("hello 2\n") } }, ...added], title: "fix: 고친다", body: "끝" }, []);
     if (!built.ok) throw new Error(built.reason);
-    const read = readBundle(built.bytes, [], HOMELAB_SMOKE);
+    const read = readBundle(built.bytes, [], HOMELAB_SMOKE, true);
     if (!read.ok) throw new Error(read.reason);
     writeFileSync(join(process.cwd(), "bundle.bin"), built.bytes);
     const receipt = {

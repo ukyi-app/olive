@@ -3,7 +3,7 @@
 import { GIT_SHA } from "./git-object.ts";
 
 export const REQUEST_FORMAT = "olive-author-request/v1";
-// 칸은 이것이 전부이고 모두 글이다.
+// 늘 있는 칸. 모든 칸은 글이다.
 const REQUEST_SHAPE = {
   format: (text: string) => text === REQUEST_FORMAT,
   // "소유 계정/저장소".
@@ -12,11 +12,20 @@ const REQUEST_SHAPE = {
   base_tree: (text: string) => GIT_SHA.test(text),
   request: (text: string) => /\S/.test(text),
 };
-export type AuthorRequest = Readonly<Record<keyof typeof REQUEST_SHAPE, string>>;
+// 확인 카드로 물을 보호 파일(protected-paths.json의 card_files)을 고쳐도 된다는 감독의 표시. 켠 감독만 싣고, 없으면 거절한다. 이 칸을 모르는
+// 판의 역할은 부탁을 통째로 거절한다.
+export interface CardPaths {
+  readonly card_paths?: "on";
+}
+const CARD_SHAPE = { card_paths: (text: string) => text === "on" };
+export type AuthorRequest = Readonly<Record<keyof typeof REQUEST_SHAPE, string>> & CardPaths;
+
+// 감독이 보관한 묶음을 읽을 때의 cardPaths. 지금 스위치와 그 부탁의 표시가 모두 켜졌을 때만 참이다.
+export const allowsCards = (isOn: boolean, request: CardPaths | null): boolean => isOn && request?.card_paths === "on";
 
 function isRequest(value: unknown): value is AuthorRequest {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const shape = Object.entries(REQUEST_SHAPE);
+  const shape = Object.entries(Object.hasOwn(value, "card_paths") ? { ...REQUEST_SHAPE, ...CARD_SHAPE } : REQUEST_SHAPE);
   return Object.keys(value).length === shape.length && shape.every(([name, fits]) => {
     const text = Object.hasOwn(value, name) ? (value as Record<string, unknown>)[name] : null;
     return typeof text === "string" && fits(text);
@@ -34,8 +43,8 @@ export function readRequest(bytes: Uint8Array): AuthorRequest | null {
 }
 
 // 부탁의 글. readRequest가 읽지 못할 글은 짓지 않고 null이다.
-export function requestText({ repository, base_commit, base_tree, request }: Omit<AuthorRequest, "format">): string | null {
-  const value = { format: REQUEST_FORMAT, repository, base_commit, base_tree, request };
+export function requestText({ repository, base_commit, base_tree, request, card_paths }: Omit<AuthorRequest, "format">): string | null {
+  const value = { format: REQUEST_FORMAT, repository, base_commit, base_tree, request, ...(card_paths === undefined ? {} : { card_paths }) };
   return isRequest(value) ? JSON.stringify(value) : null;
 }
 

@@ -1,7 +1,7 @@
 // 작성 작업의 결과를 본체에 줄 상태로 읽는다. 역할이 통과했다고 적은 말은 믿지 않는다: 보관한 묶음, 결과에 실린 영수증, 장부에 고정한 부탁이
 // 서로 맞을 때만 changed다. 이름표의 뜻은 src/author/author.md에 있다.
 import { readBundle } from "../../author/bundle.ts";
-import { type AuthorRequest, targetOf } from "../../author/request.ts";
+import { allowsCards, type AuthorRequest, targetOf } from "../../author/request.ts";
 import { receiptIn } from "../../author/result.ts";
 import { readReceipt } from "../../author/verify.ts";
 import type { Result } from "../../contract/v1/index.ts";
@@ -30,7 +30,8 @@ const DETAILS = ["code", "file", "rule", "cleanup"] as const;
 const NAME = /^[a-z][a-z0-9_]{0,63}$/;
 
 // released는 비밀 검사를 지난 결과여야 한다. request는 저장한 부탁이고 읽을 수 없게 됐으면 null이다. 보관소를 읽지 못했으면 "unknown"이다.
-export function authorChange(released: Result, runId: string, request: AuthorRequest | null, artifacts: Pick<ArtifactStore, "read">): AuthorChange | "unknown" {
+// cardPaths는 이 감독의 스위치(OLIVE_CARD_PATHS)다.
+export function authorChange(released: Result, runId: string, request: AuthorRequest | null, artifacts: Pick<ArtifactStore, "read">, cardPaths = false): AuthorChange | "unknown" {
   const { outcome, summary, items, refs } = released;
   if (summary === WITHHELD_SUMMARY) return { state: "withheld" };
   const labelled = (label: string) => items.flatMap(({ text }) => (text.startsWith(`${label}: `) ? [text.slice(label.length + 2)] : []));
@@ -54,7 +55,7 @@ export function authorChange(released: Result, runId: string, request: AuthorReq
   if (stored.status !== "ok") return stored.status === "unknown" ? "unknown" : { state: "bundle_lost" };
   const target = request === null ? null : targetOf(request.repository);
   if (request === null || target === null) return unverified("request_unreadable");
-  const bundle = readBundle(stored.bytes, [], target.id);
+  const bundle = readBundle(stored.bytes, [], target.id, allowsCards(cardPaths, request));
   if (!bundle.ok) return unverified("bundle_rejected");
   const { head } = bundle;
   const read = readReceipt(receipt, stored.bytes, head);

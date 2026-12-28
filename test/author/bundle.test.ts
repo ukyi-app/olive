@@ -9,6 +9,8 @@ import { gitBlobSha, gitTreeSha, TreeError, type TreeLeaf } from "../../src/auth
 import { canonicalJson } from "../../src/contract/v1/index.ts";
 import common from "../../src/author/protected-paths.json";
 import { readText } from "../files.ts";
+import { ALWAYS, CARD, handBundle, inputOf } from "./card-cases.ts";
+import { HOMELAB_SMOKE } from "../../src/author/request.ts";
 
 interface Sample {
   name: string;
@@ -285,6 +287,31 @@ test("보호 경로: 몇 번째 파일이 목록의 어느 글자에 걸렸는�
   expect(samples.map((name) => caught(`src/${name}`))).toEqual(common.file_patterns.map((pattern) => ["protected_path", 2, pattern]));
   // 더한 목록은 접은 글자가 아니라 적힌 그대로 준다.
   expect(caught("tools/ci/x", ["infra", "Tools/CI"])).toEqual(["protected_path", 2, "Tools/CI"]);
+});
+
+test("확인 카드로 물을 파일: 켜지 않으면 짓기와 읽기가 모두 거절하고, 켜면 늘 막는 이름이 하나라도 든 묶음만 거절한다", () => {
+  const ends = (edit: (typeof CARD)[number][1], cardPaths?: boolean) =>
+    [buildBundle(inputOf(edit, cardPaths), []), readBundle(handBundle(edit).bytes, [], HOMELAB_SMOKE, cardPaths)].map((end) => (end.ok ? "ok" : [end.reason, end.rule]));
+  for (const [name, edit] of CARD) {
+    const rule = Object.keys(edit).some((path) => path.toLowerCase().endsWith("claude.md")) ? "claude.md" : "agents.md";
+    for (const off of [undefined, false]) expect([name, off, ends(edit, off)]).toEqual([name, off, Array(2).fill(["protected_path", rule])]);
+    expect([name, ends(edit, true)]).toEqual([name, ["ok", "ok"]]);
+    const built = buildBundle(inputOf(edit, true), []);
+    expect([name, built.ok && Buffer.compare(built.bytes, handBundle(edit).bytes)]).toEqual([name, 0]);
+  }
+  for (const [name, edit, rule, offRule] of ALWAYS) for (const on of [false, true]) expect([name, on, ends(edit, on)]).toEqual([name, on, Array(2).fill(["protected_path", on ? rule : offRule])]);
+  for (const name of common.card_files) expect([name, ends({ [`src/${name.toUpperCase()}`]: "x\n" })[1], ends({ [`src/${name.toUpperCase()}`]: "x\n" }, true)[1]]).toEqual([name, ["protected_path", name], "ok"]);
+});
+
+test("확인 카드로 물을 파일: 켜도 다른 검사는 그대로다", () => {
+  const entry = (over: object) => ({ change: "added", path: "docs/AGENTS.md", mode: "100644", blob: gitBlobSha(text("")), size: 0, ...over });
+  const fault = (...entries: object[]) => {
+    const result = readBundle(forged((head) => ({ ...head, entries }), text("")), [], REPOSITORY, true);
+    return result.ok ? "ok" : result.reason;
+  };
+  expect(fault(entry({}))).toBe("ok");
+  expect([fault(entry({ mode: "120000" })), fault(entry({ path: "docs/../AGENTS.md" })), fault(entry({ path: "docs/AGENTS.md " })), fault(entry({}), entry({ path: "docs/agents.md" }))]).toEqual(["entry_mode", "path_invalid", "path_windows", "path_collision"]);
+  expect(buildBundle(inputOf({ "AGENTS.md": "a\0b" }, true), [])).toMatchObject({ ok: false, reason: "content_binary" });
 });
 
 test("기준 트리와 대조: 다른 기준, 특별한 mode, 거짓 항목, 거짓 결과 트리", () => {
