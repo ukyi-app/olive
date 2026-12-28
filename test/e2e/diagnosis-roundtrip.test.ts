@@ -20,7 +20,7 @@ import { WITHHELD_SUMMARY } from "../../src/supervisor/scheduler/result-release.
 import { createTlsClient } from "../../src/transport/tls-client.ts";
 import { interruptedText } from "../../src/supervisor/frontdoor/blocked-notice.ts";
 import { REPLY_WITHHELD_NOTICE } from "../../src/supervisor/frontdoor/reply-tool.ts";
-import { PHASES } from "../../src/supervisor/scheduler/tools.ts";
+import { type Phase, PHASES } from "../../src/supervisor/scheduler/tools.ts";
 import { FakeCleanup, FakeSpace, POD_UID, recordingLauncher, scratch } from "../executor/support.ts";
 import { GITHUB_TOKEN } from "../secret-scan/plants.ts";
 import { bundleBytes, commitOf, pieceOf } from "../supervisor/knowledge/bundle.ts";
@@ -37,7 +37,9 @@ const NOT_YET = ["result_not_ready", "result_cleanup_pending"];
 const ask = (brief: string) => ["start_worker", { role: "diagnosis", task: { purpose: "diagnose", brief } }];
 const RESULT = ["worker_result", { ref: "$ref" }, NOT_YET];
 const SAY = ["request_reply", { text: "답: $said" }];
-const RUNNING = ["worker_status", { ref: "$ref" }, ["waiting_assignment", "assigned"]];
+// 장부의 실행이 도는 상태가 될 때까지 묻는다. 시작 지시 전(queued)에 거두면 실행기에 가지 않고 닫혀, 끝낼 프로세스도 diagnosis_usage 줄도 없다.
+const STARTING: readonly Phase[] = ["waiting_assignment", "queued", "preparing"];
+const RUNNING = ["worker_status", { ref: "$ref" }, STARTING];
 // 시작 구분을 켠 장면(starts)에서만 쓴다. 끈 본체의 연결기는 목적 칸을 거절한다.
 const STARTED = ["request_reply", { text: "조사를 시작했다", purpose: "start" }];
 // 어느 단계여도 끝나지 않는 물음이라 턴이 이어진다.
@@ -268,7 +270,8 @@ test("진단이 도는 동안 모델이 거둠: 도는 프로세스가 끝나고
   const s = await scene();
   const input = await s.sup.front.submit([ask("멈춤 질문"), RUNNING, ["cancel_worker", { ref: "$ref" }], RESULT, SAY]);
   expect(await said(s.sup, input.jobId)).toBe("답: result_check_failed");
-  expect(answers(s.w, "cancel_worker")).toEqual([{ outcome: "ok", tool: "cancel_worker", ref: expect.any(String), cancel: "accepted", phase: expect.any(String) }]);
+  expect(answers(s.w, "cancel_worker")).toEqual([{ outcome: "ok", tool: "cancel_worker", ref: expect.any(String), cancel: "accepted", phase: "stopping" }]);
+  expect(s.worker!.launcher.spawned).toBe(1);
   expect(s.worker!.cleaner.children.size).toBe(0);
   await nextQuestionEnds(s.sup);
   expect(usages(s.sup)).toEqual([{ ...UNCOUNTED, stop: "cancelled" }, UNCOUNTED]);
