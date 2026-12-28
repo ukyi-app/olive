@@ -151,6 +151,22 @@ test("줄인 모드: 되풀이해 죽는 파드에서 수, 시각, 까닭의 코
   expect(body.withheld).toEqual({ texts: 4, fields: 3 });
 });
 
+// 진단의 지시문(src/diagnosis/prompt.ts)이 배포하며 다시 뜬 것을 가를 때 견주는 칸이다. 하나라도 가려지면 정상인 배포가 모두 재시작으로 적힌다.
+test("줄인 모드: 파드 전체가 다시 뜬 까닭과, 파드와 ReplicaSet을 견줄 이름과 시각이 남는다", async () => {
+  const pod = {
+    metadata: { ...metadata, creationTimestamp: "2026-01-02T03:04:05Z", ownerReferences: [{ apiVersion: "apps/v1", kind: "ReplicaSet", name: "web-5d4f8c7b9", controller: true }] },
+    status: { containerStatuses: [{ name: "web", ready: true, restartCount: 2, state: { running: { startedAt: "2026-01-02T03:05:03Z" } }, lastState: { terminated: { exitCode: 137, reason: "RestartingAllContainers", startedAt: null, finishedAt: null } } }] },
+  };
+  const seen = await read("v1", "pods", "Pod", pod);
+  expect(seen.object).toEqual({ apiVersion: "v1", kind: "Pod", ...pod });
+  expect(seen.withheld).toEqual({ texts: 0, fields: 0 });
+
+  const replicaSet = { metadata: { name: "web-5d4f8c7b9", namespace: "web", creationTimestamp: "2026-01-02T03:04:04Z" } };
+  api.answer = () => json({ apiVersion: "apps/v1", kind: "ReplicaSetList", metadata: {}, items: [replicaSet] });
+  const { status, body } = await get("/apis/apps/v1/namespaces/web/replicasets");
+  expect([status, body.object.items, body.withheld]).toEqual([200, [replicaSet], { texts: 0, fields: 0 }]);
+});
+
 test("줄인 모드: 이벤트, CNPG, Argo CD, 인증서에서 원인을 찾는 칸이 남는다", async () => {
   const event = await read("events.k8s.io/v1", "events", "Event", { regarding: { kind: "Pod", name: "web-0", namespace: "web", fieldPath: "spec.containers{web}" }, reason: "FailedScheduling", type: "Warning", note: "0/1 nodes are available", action: "Scheduling", reportingController: "default-scheduler", reportingInstance: "scheduler-node-1", series: { count: 12, lastObservedTime: AT } });
   expect(event.object).toEqual({ apiVersion: "events.k8s.io/v1", kind: "Event", metadata, regarding: { kind: "Pod", name: "web-0", namespace: "web", fieldPath: "spec.containers{web}" }, reason: "FailedScheduling", type: "Warning", note: "[withheld]", action: "[withheld]", reportingController: "default-scheduler", series: { count: 12, lastObservedTime: AT } });

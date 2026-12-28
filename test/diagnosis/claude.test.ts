@@ -74,3 +74,24 @@ test("시스템 지시: 로그의 글을 넘기지 않는 클러스터를 첫 �
 test("시스템 지시: 중계가 내용을 비운 줄은 보지 못한 것으로 읽게 한다", () => {
   expect(SYSTEM_PROMPT).toContain("blocked가 true인 줄은 비밀로 보이는 글이 있어 내용을 비운 줄이다. 줄이 있었다는 것만 알고 내용은 보지 못한 것이다.");
 });
+
+test("시스템 지시: 배포하며 다시 뜬 것은 다섯 조건이 모두 맞을 때만 이상에서 빼고, 하나라도 어긋나면 재시작으로 적게 한다", () => {
+  const rule = SYSTEM_PROMPT.split("\n").find((one) => one.startsWith("- 배포하며 다시 뜬 컨테이너는 이상으로 세지 않는다")) ?? "";
+  const [head = "", ...conditions] = rule.split(/\(\d\) /);
+  expect(head).toMatch(/다섯 가운데 하나라도 어긋나거나 보지 못했으면.*재시작으로 적는다/);
+  // 조건마다 견줄 칸과 넘으면 안 되는 값. 하나를 빼면 되풀이해 죽는 새 파드나 배포 없이 다시 만든 파드가 정상으로 읽힌다.
+  const needed = [
+    [/파드의 metadata\.creationTimestamp/, /ReplicaSet.*ownerReferences.*metadata\.creationTimestamp/, /5분 안/],
+    [/state\.running\.startedAt/, /파드의 metadata\.creationTimestamp/, /5분 안/],
+    [/state\.running\.startedAt/, /now보다 1분 넘게 앞/, /ready가 true/],
+    [/restartCount가 1이다/, /2는 lastState\.terminated\.reason이 RestartingAllContainers일 때만/],
+    [/lastState\.terminated\.reason이 OOMKilled가 아니다/, /137이면 reason이 RestartingAllContainers일 때만/],
+  ];
+  expect(conditions).toHaveLength(needed.length);
+  needed.forEach((parts, at) => parts.forEach((part) => expect(conditions[at]).toMatch(part)));
+});
+
+test("시스템 지시: 137만으로 메모리 초과라고 하지 않고, 배포하며 다시 뜬 것을 확인하라고 다음에 적지 않게 한다", () => {
+  expect(SYSTEM_PROMPT).toMatch(/^- .*137만으로 메모리 초과라고 쓰지 않는다.*OOMKilled면 메모리 초과.*RestartingAllContainers면.*모두 다시 띄운 것/m);
+  expect(SYSTEM_PROMPT).toMatch(/^- 배포하며 다시 뜬 것은 관찰 한 줄에 .*횟수.*exitCode.*확인하라고 "다음:"에 적지 않는다/m);
+});
