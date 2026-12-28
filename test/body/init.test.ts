@@ -456,6 +456,8 @@ test("기억해 달라는 말의 지시: 저장했다고 하지 않고 봇이 �
   expect(lines[1]).toContain("무엇을 저장할지 한 문장으로 써 보이고 같은 안내를 더한다");
   for (const part of ['"기억해 둬:"로 시작하면', "저장하지 못했다고 답하고", "안내는 붙이지 않는다"]) expect(lines[2], part).toContain(part);
   expect(lines[3]).toMatch(/아는 대로 답하거나 모른다고 하기 전에 `search_memory`의 scope "knowledge"에서 찾는다/);
+  // 진단의 자세한 답은 이 세션에 남은 결과로만 한다는 앞의 규칙과 부딪히지 않아야 한다.
+  expect(lines[3]).toContain("앞의 진단을 자세히 알려 달라는 말이면 기억해 두라고 했던 것이어도 여기서 찾지 않고 위의 진단 규칙을 따른다");
   const tools: readonly string[] = TOOL_NAMES;
   expect(namesIn(section).filter((name) => !tools.includes(name))).toEqual([]);
   expect(SEARCH_SCOPES).toContain("knowledge");

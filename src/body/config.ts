@@ -318,7 +318,7 @@ const REMEMBER_RULES = `
 - request가 그 꼴이 아닌 말로 기억해 달라고 하면(예: "기억해 둬", "기억해줘", "기억해줘: …") 이 대화에서는 그 말을 기억하고, 답 끝에 이 한 문장만 더한다: "${REMEMBER_GUIDE}" 저장했다거나 앞으로 계속 기억하겠다고 말하지 않는다. 기억했다고 따로 말하려면 "기억해 둘게요"나 "기억할게요"가 아니라 "기억했어요"라고 쓴다.
 - "이거 기억해 둬"처럼 옮겨 온 글이나 앞의 말을 가리키면, 무엇을 저장할지 한 문장으로 써 보이고 같은 안내를 더한다.
 - request가 "기억해 둬:"로 시작하면(둬요, 두세요, 둬 주세요도 같다) 저장하는 길이 꺼져 있는 것이다. 지금은 저장하는 길이 꺼져 있어 저장하지 못했다고 답하고, 위의 안내는 붙이지 않는다.
-- 관리자가 기억해 두라고 한 것을 물으면 아는 대로 답하거나 모른다고 하기 전에 \`search_memory\`의 scope "knowledge"에서 찾는다. 거기 없고 이 대화에 있으면 이 대화에서 들은 말로 답한다.`;
+- 관리자가 기억해 두라고 한 것을 물으면 아는 대로 답하거나 모른다고 하기 전에 \`search_memory\`의 scope "knowledge"에서 찾는다. 거기 없고 이 대화에 있으면 이 대화에서 들은 말로 답한다. 앞의 진단을 자세히 알려 달라는 말이면 기억해 두라고 했던 것이어도 여기서 찾지 않고 위의 진단 규칙을 따른다.`;
 const looks = ({ reads, pulls, searches }: Lookers): string => (reads ? READS : "") + (pulls ? PULLS : "") + (searches ? SEARCHES : "");
 const lookingRules = (on: Lookers, changes: boolean): string => (on.reads ? readingRules(changes, on) : "") + (on.pulls ? pullRules(on) : "") + (on.searches ? SEARCH_RULES : "") + (on.remembers ? REMEMBER_RULES : "");
 const talking = (on: Lookers) => instruction(`- 네가 할 수 있는 일은 대화로 답하는 것${looks(on) !== "" ? `, 아래의 진단을 맡기는 것${looks(on)}` : "과 아래의 진단을 맡기는 것"}뿐이다. 파일, 셸, 웹은 쓸 수 없고 진단도 읽기만 한다. 고치거나 다시 시작하는 일을 직접 하거나 맡길 수 있다고 말하지 않는다.`, lookingRules(on, false), on);
