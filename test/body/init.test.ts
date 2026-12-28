@@ -509,6 +509,14 @@ test("지난 일 찾기를 켠 본체의 지시: 끈 지시에 할 수 있는 �
 
 test("앞의 진단을 메모에서도 찾게 켠 본체의 지시: 끈 지시와 다른 것은 결과가 세션에 없을 때의 말뿐이고, 끈 본체의 그 말은 글자까지 그대로다", () => {
   const LOST = "길어도 되지만 표는 쓰지 않는다. 그 결과가 이 세션에 없으면 다른 데서 찾지 않고, 남아 있지 않다고 하고 다시 조사할지 묻는다.\n";
+  // 세션의 결과가 먼저이고, 없을 때만 메모다. 남아 있지 않다고 하는 것은 이 대화뿐이다: 빈 결과와 거절은 메모가 없다는 근거가 아니다.
+  const RECALLED = [
+    '그 결과가 이 세션에 없으면 `search_memory`의 scope "memos"에서 찾아 답한다.',
+    "메모에는 본 곳이 없으니 지어내지 않는다.",
+    "거기서도 찾지 못하면 다른 데서 찾지 않는다.",
+    "`found`에 그 진단이 없으면 이 대화에는 남아 있지 않고 지난 메모를 찾아본 범위에서도 찾지 못했다고 하고 다시 조사할지 묻는다.",
+    "`memos_not_kept`이면 이 대화에는 남아 있지 않고 지금은 메모를 보관하지 않아 찾아볼 수 없다고 하고 다시 조사할지 묻는다.",
+  ].join(" ");
   for (const base of [{ memory: true }, { memory: true, starts: true }, { memory: true, knowledge: true, starts: true, remember: true }, { changes: "author", reading: true, memory: true }, { changes: "publish", reading: true, pulls: true, memory: true, knowledge: true, starts: true, remember: true }] as const) {
     const [off, on] = [instructionFor(base), instructionFor({ ...base, memos: true })];
     expect([base, off.split(LOST).length, on.includes(LOST)]).toEqual([base, 2, false]);
@@ -517,11 +525,8 @@ test("앞의 진단을 메모에서도 찾게 켠 본체의 지시: 끈 지시�
     const [kept, more] = changed[0]!.split("길어도 되지만 표는 쓰지 않는다. ") as [string, string];
     expect(on.replace(`${more}\n`, () => LOST.replace("길어도 되지만 표는 쓰지 않는다. ", ""))).toBe(off);
     expect(kept).toStartWith("- request가 앞의 진단을 자세히 알려 달라고 하면 새로 맡기지 않고 이 세션에 남은 그 결과로 답한다.");
-    // 세션의 결과가 먼저이고, 없을 때만 메모다. 메모에 없어도 다른 데서 찾지 않는 것은 끈 본체와 같다.
-    expect(more).toMatch(/^그 결과가 이 세션에 없으면 `search_memory`의 scope "memos"에서 찾아 답한다\./);
-    for (const part of ["본 곳이 없으니 지어내지 않는다", "거기서도 찾지 못하면 다른 데서 찾지 않는다", "다시 조사할지 묻는다"]) expect(more, part).toContain(part);
-    // 다 보지 못한 답과 읽지 못한 답에는 남아 있지 않다고 하지 않는다.
-    expect(more).toContain("`found`가 비고 `unseen`이 0이거나 `memos_not_kept`이면, 까닭과 함께 남아 있지 않다고 하고");
+    // 줄의 끝까지 글자로 견준다. 부분만 보면 사이나 뒤에 끼어든 말(다른 대화를 찾으라는 말, 메모가 남아 있지 않다는 단정)을 놓친다.
+    expect(more).toBe(RECALLED);
     expect(claudeArgvFor({ ...base, memos: true }).map((arg) => (arg === on ? BODY_INSTRUCTION : arg))).toEqual([...CLAUDE_ARGV]);
   }
   // 지시에 적은 범위와 거절은 감독에 있는 이름이다.
