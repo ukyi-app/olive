@@ -59,26 +59,31 @@ export async function diagnose(options: DiagnosisOptions): Promise<Result> {
     }
   };
 
+  let hardStop = false;
+  // 이 프로그램이 모델을 멈추기 전에 읽지 못한 줄이 있다. 멈춘 뒤의 마지막 줄은 끊긴 것이 보통이라 세지 않는다.
+  let missed = false;
   const model = startModel(plan, diagnosisInput(options.question, new Date()), {
     graceMs: limits.graceMs,
     onLine: (line) => {
+      const stopped = stream.halt !== null || hardStop;
       let event: unknown;
       try {
         event = JSON.parse(line);
       } catch {
+        missed ||= !stopped;
         return false;
       }
       const before = [stream.message, stream.calls.length, stream.halt, stream.close, stream.output].join();
       const known = stream.push(event);
       if ([stream.message, stream.calls.length, stream.halt, stream.close, stream.output].join() !== before) update();
       if (stream.halt !== null) model?.stop();
+      missed ||= !known && !stopped;
       return known;
     },
   });
   let ok = false;
   // 모델은 스스로 끝났는데 그 출력의 끝을 보지 못했거나 읽지 못한 줄이 있다. 읽은 글과 조회 기록은 그대로 싣고 끝나지 않은 메모로 낸다.
   let unread = false;
-  let hardStop = false;
   if (model !== null) {
     const closing = setTimeout(() => {
       timedOut = true;
@@ -117,7 +122,7 @@ export async function diagnose(options: DiagnosisOptions): Promise<Result> {
   const text = stream.halt === "usage_credits" ? "" : stream.memo;
   const result = buildResult({ text, queries, stop, complete, unread, dropped: stream.dropped, otherModel: stream.otherModel, failure, forbidden: [options.token], limits });
   // 읽지 못한 줄에 응답의 시작이 있었을 수 있다. 응답을 하나도 보지 못했으면 쓴 토큰이 0이라고 말할 근거가 없다.
-  const counted = !unread && !stream.uncounted;
+  const counted = !unread && !missed && !stream.uncounted;
   const usage: Usage = {
     used: counted && stream.message > 0 ? stream.used : null,
     responses: counted ? stream.message : null,

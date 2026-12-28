@@ -1,4 +1,4 @@
-// 진단 한 번이 쓴 토큰과 응답 수의 한 줄(diagnosis_usage). 장부가 처음 받은 보고에서만 남기므로 다시 온 보고는 줄을 늘리지 않는다.
+// 진단 한 번이 쓴 토큰과 응답 수의 한 줄(diagnosis_usage). 장부가 처음 받은 보고 ID에서만 남긴다. 같은 결과가 다른 보고 ID로 오면 줄이 둘이므로 세는 쪽이 실행 ID로 하나만 센다.
 // 싣는 것은 실행 ID, 수, 닫힌 이름뿐이다. 결과의 글, 부탁의 글, 계정은 싣지 않는다. 읽는 법은 src/diagnosis/diagnosis.md의 "쓴 토큰의 기록"이다.
 import { parsePrincipal, type Result, STOP_EXITS } from "../../contract/v1/index.ts";
 import { failureOf, usageOf } from "../../diagnosis/failure.ts";

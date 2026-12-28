@@ -555,6 +555,7 @@ test("쓴 토큰을 센 만큼만 싣는다: 세지 못한 수는 0이 아니라
     ["추가 과금이 켜진 답", [{ ask: [PODS] }, { say: MEMO }], { ...answered, stop: "usage_credits" }, { ending: jsonl(limitEvent(CREDITS_ON[0]![1]), RESULT) }],
     ["응답의 상한에서 끊긴 답", [{ ask: [PODS] }, { say: MEMO, stop: "max_tokens" }], answered],
     ["토큰 상한에 닿은 답", [{ ask: [PODS] }, { say: "", input: LIMITS.tokens, open: true }], { used: LIMITS.tokens + 110, responses: 2, output: 10, queries: 1, stop: "tokens" }],
+    ["읽지 못한 줄 뒤에 토큰 상한에 닿은 답", [{ ask: [PODS] }, { emit: [[]] }, { say: "", input: LIMITS.tokens, open: true }, { die: 1 }], { ...none, queries: 1, stop: "tokens" }],
     ["시작이 보이지 않는 응답이 섞임", [{ ask: [PODS] }, { unseen: true }, { hang: "polite" }], { ...none, queries: 1, stop: "usage_unknown" }],
     ["세지 못한 뒤에 추가 과금이 드러남", [{ ask: [PODS] }, { unseen: true }, { emit: [limitEvent(CREDITS_ON[0]![1])] }, { hang: "polite" }], { ...none, queries: 1, stop: "usage_credits" }],
     ["읽지 못한 줄이 섞임", [{ ask: [PODS] }, { say: MEMO }], { ...none, queries: 1 }, { ending: `{"type":"stream_ev\n${jsonl(RESULT)}` }],
