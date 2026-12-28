@@ -11,7 +11,7 @@
     "reason": "body_malformed"
   },
   "keys": {
-    "front-door": "qYk5ybSAafnjR2JU4TmbXUW571yOIJLZrgDOwIJXF0Y"
+    "front-door": "PMuzpUpWdINK3uULLCghX2DXY9GMeHsG21vcoXglHdQ"
   },
   "context": {
     "now": 1795046400000,
@@ -42,7 +42,7 @@
       "request_id": "00000000-0000-4000-8000-000000000083",
       "nonce": "00000000000000000000000000000083"
     },
-    "signature": "rqK7tGcQoyGQkiP_1Gv2kDBCTSeL7y66kOnoiFjSUo9hflOKcjsJlJ0YHy1uiG5aHvJTOcpCYeNt_qToveN7Cg",
+    "signature": "s7ScHey7sLMv71NcPn-TLungMDmivDPZsusbUqD2TZkFKt4hqFy-juMzXIbc0TWkYHyEl9h3wSa98ZmlPbldBw",
     "body": {
       "candidate_digest": "9bc1b2a288b26af7257a36277ae3816a7d4f16e89c1e7e77d0a5c48bad62b360",
       "offset": 1048576

@@ -1,0 +1,53 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "reject/knowledge-fetch-path-field",
+  "description": "묻기에 경로 칸(path). 묶음 전체만 묻는다",
+  "base": "accept/knowledge-fetch",
+  "changed": [
+    "message.body.path"
+  ],
+  "expect": {
+    "ok": false,
+    "reason": "unknown_field"
+  },
+  "keys": {
+    "supervisor": "rObqm-3It0i7FHbe259wzSlwS71274ZUCTLAGEgbLXU"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "front-door",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": false,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {},
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "6d56f6febdad5ed07a16c9c9ed053db24d478b5c263da3ba98082c4381062f72",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "supervisor",
+      "recipient": "front-door",
+      "action": "knowledge_fetch",
+      "request_id": "00000000-0000-4000-8000-000000000100",
+      "nonce": "00000000000000000000000000000100"
+    },
+    "signature": "lceS-QiEzbRLZXeoR5yeyMa4r8W1QRqv-qtd7CygDfyjv9yPBUXfFilPCMiEmgkS3602-wKXsIaUyPO1HXCDAg",
+    "body": {
+      "commit": null,
+      "offset": 0,
+      "path": "runbooks/example-app.md"
+    }
+  },
+  "signing_input": "{\"action\":\"knowledge_fetch\",\"body_digest\":\"6d56f6febdad5ed07a16c9c9ed053db24d478b5c263da3ba98082c4381062f72\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"00000000000000000000000000000100\",\"recipient\":\"front-door\",\"request_id\":\"00000000-0000-4000-8000-000000000100\",\"sender\":\"supervisor\"}"
+}

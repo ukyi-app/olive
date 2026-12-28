@@ -1,0 +1,72 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "reject/knowledge-chunk-from-supervisor",
+  "description": "감독이 자기 키로 서명해 현관에게 낸 지식 글 조각. 답하는 쪽은 현관뿐이다",
+  "base": "accept/knowledge-chunk",
+  "changed": [
+    "message.header.sender",
+    "message.header.recipient",
+    "context.expected_recipient",
+    "keys"
+  ],
+  "expect": {
+    "ok": false,
+    "reason": "wrong_direction"
+  },
+  "keys": {
+    "supervisor": "rObqm-3It0i7FHbe259wzSlwS71274ZUCTLAGEgbLXU"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "front-door",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": true,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {
+      "00000000-0000-4000-8000-000000000100": {
+        "action": "knowledge_fetch",
+        "job": null,
+        "body": {
+          "commit": null,
+          "offset": 0
+        }
+      }
+    },
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "5082acc3f9dcf9bf49be05a9ee79c27b9d7e15a9aa6b5e00ee0f832b1b0e8a59",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "supervisor",
+      "recipient": "front-door",
+      "action": "knowledge_chunk",
+      "request_id": "00000000-0000-4000-8000-000000000102",
+      "nonce": "00000000000000000000000000000102"
+    },
+    "signature": "ycuuzVDr7teO0Ih9xopQiOeCY3BwtMGXK5ixg45ndBZc0esbgNsyI5gHRsBT3r14z627kco4nfdpvL1TaRcICQ",
+    "body": {
+      "in_reply_to": "00000000-0000-4000-8000-000000000100",
+      "asked_commit": null,
+      "offset": 0,
+      "piece": {
+        "state": "chunk",
+        "commit": "3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c",
+        "bundle_digest": "312ed41b09ba76338d4e61f8050b8ed2e432a659dfb88db78bdcb08883147c50",
+        "total": 338,
+        "chunk_b64url": "eyJ2IjoxLCJjb21taXQiOiIzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjIiwiZmlsZXMiOlt7InBhdGgiOiJJTkRFWC5tZCIsInRleHQiOiIjIOyngOyLnVxuXG4tIFvsmIjsi5wg7JWx7J20IOupiOy3hOydhCDrlYxdKHJ1bmJvb2tzL2V4YW1wbGUtYXBwLm1kKVxuIn0seyJwYXRoIjoicnVuYm9va3MvZXhhbXBsZS1hcHAubWQiLCJ0ZXh0IjoiIyDsmIjsi5wg7JWx7J20IOupiOy3hOydhCDrlYxcblxuMS4g7IOB7YOc66W8IOuzuOuLpC5cbiJ9XSwibGVmdF9vdXQiOlt7InBhdGgiOiJsZXNzb25zL2xvbmctZXhhbXBsZS5tZCIsInJlYXNvbiI6InRvb19sYXJnZSJ9XX0"
+      }
+    }
+  },
+  "signing_input": "{\"action\":\"knowledge_chunk\",\"body_digest\":\"5082acc3f9dcf9bf49be05a9ee79c27b9d7e15a9aa6b5e00ee0f832b1b0e8a59\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"00000000000000000000000000000102\",\"recipient\":\"front-door\",\"request_id\":\"00000000-0000-4000-8000-000000000102\",\"sender\":\"supervisor\"}"
+}

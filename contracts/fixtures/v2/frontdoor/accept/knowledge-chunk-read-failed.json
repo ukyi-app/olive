@@ -1,0 +1,64 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "accept/knowledge-chunk-read-failed",
+  "description": "현관이 GitHub에서 읽지 못했다(오류, 한도, 규칙과 다른 응답). 원인의 글은 싣지 않고, 다시 물어도 된다",
+  "base": null,
+  "changed": [],
+  "expect": {
+    "ok": true,
+    "handshake_after": null
+  },
+  "keys": {
+    "front-door": "PMuzpUpWdINK3uULLCghX2DXY9GMeHsG21vcoXglHdQ"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "supervisor",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": true,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {
+      "00000000-0000-4000-8000-000000000100": {
+        "action": "knowledge_fetch",
+        "job": null,
+        "body": {
+          "commit": null,
+          "offset": 0
+        }
+      }
+    },
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "c1cd2791e5a22b1f8ee2a9b72e368f4d2fadb86ed7f33a548cd8f6d4453190b0",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "front-door",
+      "recipient": "supervisor",
+      "action": "knowledge_chunk",
+      "request_id": "00000000-0000-4000-8000-000000000106",
+      "nonce": "00000000000000000000000000000106"
+    },
+    "signature": "NZPfn3TncNczD6MMqI0Qb9gQmCnibLKNu41npMyk08t_q5ik1WeiYVyHuiwjmnXF3ZgrbS3sJVaA6ZPPgSMxCA",
+    "body": {
+      "in_reply_to": "00000000-0000-4000-8000-000000000100",
+      "asked_commit": null,
+      "offset": 0,
+      "piece": {
+        "state": "unavailable",
+        "reason": "read_failed"
+      }
+    }
+  },
+  "signing_input": "{\"action\":\"knowledge_chunk\",\"body_digest\":\"c1cd2791e5a22b1f8ee2a9b72e368f4d2fadb86ed7f33a548cd8f6d4453190b0\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"00000000000000000000000000000106\",\"recipient\":\"supervisor\",\"request_id\":\"00000000-0000-4000-8000-000000000106\",\"sender\":\"front-door\"}"
+}

@@ -11,7 +11,7 @@
     "reason": "unknown_field"
   },
   "keys": {
-    "front-door": "qYk5ybSAafnjR2JU4TmbXUW571yOIJLZrgDOwIJXF0Y"
+    "front-door": "PMuzpUpWdINK3uULLCghX2DXY9GMeHsG21vcoXglHdQ"
   },
   "context": {
     "now": 1795046400000,
@@ -43,7 +43,7 @@
       "nonce": "00000000000000000000000000000001",
       "stop_generation": 3
     },
-    "signature": "_QQp8qWR31KnDWbPbp1AS0aCk6vxAXeivnQk-Y9-j5pmOFjU-ZhAod_h-zIWUEIL7tpFrQIOoj4El0ssYk-TCg",
+    "signature": "I2V7pnxkZYpdjIC0zvH3aGWiMyA6ZAxEUN0AQFzakLyLCuFzBuYfH6WRpL_JVc7XD553OPHngatFytb4wjlhBw",
     "body": {
       "policy_revision": "policy-7"
     }

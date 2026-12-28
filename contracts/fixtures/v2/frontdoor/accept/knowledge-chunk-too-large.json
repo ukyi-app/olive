@@ -1,0 +1,64 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "accept/knowledge-chunk-too-large",
+  "description": "글의 수나 합계가 상한을 넘어 묶음을 만들지 않았다",
+  "base": null,
+  "changed": [],
+  "expect": {
+    "ok": true,
+    "handshake_after": null
+  },
+  "keys": {
+    "front-door": "PMuzpUpWdINK3uULLCghX2DXY9GMeHsG21vcoXglHdQ"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "supervisor",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": true,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {
+      "00000000-0000-4000-8000-000000000100": {
+        "action": "knowledge_fetch",
+        "job": null,
+        "body": {
+          "commit": null,
+          "offset": 0
+        }
+      }
+    },
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "ddb93d0c583fcba9d9c36294b3c57abc15dbc373eeaf5e0c3125e792ca9ea19b",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "front-door",
+      "recipient": "supervisor",
+      "action": "knowledge_chunk",
+      "request_id": "00000000-0000-4000-8000-000000000107",
+      "nonce": "00000000000000000000000000000107"
+    },
+    "signature": "FjMNeA8lNxR8hCWS_yyS69MU0kehQ4fUVIByODqmlfKSJFm6pn72JHJLiY4f5PfMO1CvLbMn4mC_UUgAWf7jAA",
+    "body": {
+      "in_reply_to": "00000000-0000-4000-8000-000000000100",
+      "asked_commit": null,
+      "offset": 0,
+      "piece": {
+        "state": "unavailable",
+        "reason": "too_large"
+      }
+    }
+  },
+  "signing_input": "{\"action\":\"knowledge_chunk\",\"body_digest\":\"ddb93d0c583fcba9d9c36294b3c57abc15dbc373eeaf5e0c3125e792ca9ea19b\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"00000000000000000000000000000107\",\"recipient\":\"supervisor\",\"request_id\":\"00000000-0000-4000-8000-000000000107\",\"sender\":\"front-door\"}"
+}
