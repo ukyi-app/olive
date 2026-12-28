@@ -23,9 +23,9 @@ test("온전한 낱말과 구절, 그 둘의 그리고·또는·아니다는 따
     ["connection-refused", '"connection-refused"'],
     ["10.0.0.7", '"10.0.0.7"'],
     ['"connection refused"', '"connection refused"'],
-    ["'say \"hi\" now'", '`say "hi" now`'],
-    ['`C:\\temp dir`', '`C:\\temp dir`'],
-    ['"level\\":\\"error"', '`level":"error`'],
+    ["'say \"hi\" now'", '"say \\"hi\\" now"'],
+    ['`C:\\temp dir`', '"C:\\\\temp dir"'],
+    ['"level\\":\\"error"', '"level\\":\\"error"'],
     ["_msg:error", '"error"'],
     ['"_msg" : "disk full"', '"disk full"'],
     ["level:error", '"level":"error"'],
@@ -66,13 +66,11 @@ test("이름의 칸은 접두사, 부분 글자, 정규식, 목록으로도 찾�
     ['{ namespace != web or container in ("app", "side") }', '{namespace!="web" or container in ("app","side")}'],
     ['{pod not_in ("web-0")}', '{pod not_in ("web-0")}'],
     // 정규식의 역슬래시는 따옴표 안에서 한 번 더 적는다. 어느 따옴표로 써도 같은 글로 간다.
-    ['pod:~"a\\\\.b"', "pod:~`a\\.b`"],
-    ["pod:~`a\\.b`", "pod:~`a\\.b`"],
-    ['{pod=~"a\\\\.b"}', "{pod=~`a\\.b`}"],
+    ['pod:~"a\\\\.b"', 'pod:~"a\\\\.b"'],
+    ["pod:~`a\\.b`", 'pod:~"a\\\\.b"'],
     ["{pod=~'web-.*'}", '{pod=~"web-.*"}'],
     ["pod:in('web-0', `api`)", 'pod:in("web-0","api")'],
-    ['pod:"a\\"b"', 'pod:`a"b`'],
-    ['pod:"a\\\\`b"', 'pod:"a\\\\`b"'],
+    ['pod:"a\\"b"', 'pod:"a\\"b"'],
     ['{pod=""}', '{pod=""}'],
     // 예약어와 같은 이름은 뜻이 갈리지 않는 자리에서만 그대로 받는다.
     ['pod:"not"*', 'pod:"not"*'],
@@ -85,12 +83,20 @@ test("이름의 칸은 접두사, 부분 글자, 정규식, 목록으로도 찾�
   for (const [query, sent] of cases) expect([query, counted(query)]).toEqual([query, sent]);
 });
 
-test("역슬래시가 많은 이름 정규식도 새로 적으면서 길어지지 않는다: 상한 안의 질의가 상한을 넘겨 거절되지 않는다", () => {
-  const names = Array.from({ length: 600 }, (_, i) => `api-${String(i).padStart(3, "0")}\\.web`).join("|");
-  const query = `pod:~\`^(${names})$\``;
-  expect(Buffer.byteLength(query)).toBeLessThan(QUERY_MAX_BYTES);
-  expect(Buffer.byteLength(query) + 600).toBeGreaterThan(QUERY_MAX_BYTES);
-  expect(counted(query)).toBe(query);
+test("받는 상한을 채운 이름 정규식은 새로 적으면서 길어져도 보내고, 저장소가 받는 길이를 넘는 것만 거절한다", () => {
+  const pods = (count: number, width: number, tail: string) => Array.from({ length: count }, (_, i) => "api-" + String(i).padStart(width, "0") + tail).join("|");
+  const values = [
+    "pod:~`^(" + pods(600, 3, "\\.web") + ")$`",
+    "pod:~'^(" + pods(817, 5, "") + "|side-[^\"`]+)$'",
+    "pod:~`" + "\\".repeat(QUERY_MAX_BYTES - 7) + "`",
+    "pod:'" + '"'.repeat(QUERY_MAX_BYTES - 6) + "'",
+  ];
+  for (const query of values) {
+    expect(Buffer.byteLength(query)).toBeLessThanOrEqual(QUERY_MAX_BYTES);
+    const sent = counted(query);
+    expect([query.slice(0, 20), sent.slice(0, 5), Buffer.byteLength(sent) <= 16_384]).toEqual([query.slice(0, 20), "pod:" + (query[4] === "~" ? "~" : '"'), true]);
+  }
+  for (const query of ["a ".repeat(QUERY_MAX_BYTES / 2 - 1), "l".repeat(4000) + ":(" + "a ".repeat(2000) + ")"]) expect([query.slice(0, 20), counted(query)]).toEqual([query.slice(0, 20), "거절: query_too_long"]);
 });
 
 test("이름의 값도 글과 같은 규칙으로 푼다: 따옴표와 역슬래시가 아닌 이스케이프는 어느 자리에서도 저장소로 가지 않는다", () => {
@@ -137,7 +143,6 @@ test("파이프와 모르는 꼴은 이름을 나눠 거절한다: 이름의 칸
     '{_msg=~"e.*"}', '{level=~"e.*"}', '{app="web"}', '{"_msg"=~"e"}', '{namespace="web"', "{}", "{namespace}", '{namespace="web" pod="x"}', "(error", "error)", "()", "error and", "or error", "error or or timeout", "not", "and", "error & timeout", '"error"timeout', 'error"timeout"', "error, timeout", "😀", "a:b:c", "# error",
     "(".repeat(40) + "error" + ")".repeat(40), "!".repeat(40) + "error",
   ]) expect([query, counted(query)]).toEqual([query, "거절: log_count_form"]);
-  expect(counted("a ".repeat(QUERY_MAX_BYTES / 2 - 1))).toBe("거절: query_too_long");
 });
 
 test("정한 오류 구절 스무 개는 글자 그대로 가고, 한 글자라도 다르면 정규식이라 거절한다", () => {

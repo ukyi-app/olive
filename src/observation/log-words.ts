@@ -16,6 +16,8 @@ const NAME_FIELDS: ReadonlySet<string> = new Set(["namespace", "pod", "container
 const PHRASES: ReadonlySet<string> = new Set(LOG_APPS.flatMap((app) => phrasesOf(app).map((phrase) => phraseQuery(app, phrase))));
 
 const MAX_DEPTH = 32;
+// 저장소가 받는 질의의 길이(-search.maxQueryLen의 기본값). 새로 적으면 따옴표와 괄호와 and가 붙어 받은 것보다 길어지므로 받는 상한과 따로 잰다.
+const SENT_MAX_BYTES = 16_384;
 const WORD = /[\p{L}\p{Nd}_][\p{L}\p{Nd}_.\/-]*/uy;
 const KEYWORD = /^(?:and|or|not)$/i;
 // 별표가 붙은 예약어(not*)는 잇는 말도 접두사도 아니다: 잇는 말로 읽으면 이름을 찾는 질의가 소리 없이 부정으로 바뀐다.
@@ -41,8 +43,7 @@ function unquote(literal: string): string | null {
   if (literal.startsWith("`")) return inner;
   return /\\[^\\"']/.test(inner.replaceAll("\\\\", "")) ? null : inner.replace(/\\(.)/g, "$1");
 }
-// 따옴표나 역슬래시가 든 글은 역따옴표로 적는다: 큰따옴표로 적으면 그 글자마다 길어져, 상한 안에서 받은 질의가 새로 적으면서 상한을 넘는다.
-const quote = (text: string): string => (/[\\"]/.test(text) && !text.includes("`") ? `\`${text}\`` : `"${text.replace(/[\\"]/g, "\\$&")}"`);
+const quote = (text: string): string => `"${text.replace(/[\\"]/g, "\\$&")}"`;
 
 export function countQuery(query: string): CountQuery {
   if (PHRASES.has(query)) return { ok: true, query };
@@ -216,5 +217,5 @@ export function countQuery(query: string): CountQuery {
   if (text === null) return { ok: false, reason };
   take(SPACE);
   if (at < query.length) return { ok: false, reason: query[at] === "|" ? "log_count_pipe" : "log_count_form" };
-  return Buffer.byteLength(text) > QUERY_MAX_BYTES ? { ok: false, reason: "query_too_long" } : { ok: true, query: text };
+  return Buffer.byteLength(text) > SENT_MAX_BYTES ? { ok: false, reason: "query_too_long" } : { ok: true, query: text };
 }
