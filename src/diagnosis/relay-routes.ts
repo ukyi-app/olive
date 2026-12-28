@@ -85,6 +85,9 @@ const COUNT_VALUES = `count_values는 질의 하나에 ${COUNT_VALUES_MAX}번까
 // 중계가 받는 질의의 꼴. 거절은 query_unproven 하나로만 오므로, 알리지 않으면 모델이 같은 꼴로 조회 횟수를 쓴다.
 const LOGSQL =
   `${ONE_LINE} LogsQL 파이프는 fields, sort, limit, head, offset, first, last, top, uniq, filter, stats, field_names, field_values, sample만 된다. 값을 바꾸는 파이프, options(...), # 주석, 이름 없는 | count()(| stats count()로 쓴다)는 거절된다. 파이프는 하위 질의의 것까지 ${LOG_PIPES_MAX}개까지, 질의는 ${QUERY_MAX_BYTES}바이트까지다. ${REPEATS}.`;
+// 줄 수를 세는 질의의 꼴(src/observation/log-words.ts). 파이프는 저장소가 건수에 쓰지 않으므로 두 모드 모두 붙이지 않게 한다.
+const COUNTING =
+  `${ONE_LINE} {namespace="web"} (error or "connection refused") !debug처럼 온전한 낱말과 따옴표 구절을 and, or, !, 괄호로 잇는다. 대소문자를 가린다. 파이프는 붙이지 않는다. 로그의 글을 넘기지 않는 클러스터에서는 글을 접두사(err*), 정규식(~), =, 함수로 찾을 수 없고 구절은 글자나 숫자로 시작하고 끝나야 한다. 이름 칸(namespace, pod, container, stream)에는 pod:web-*와 pod:~"web-[01]"도 된다. 질의는 ${QUERY_MAX_BYTES}바이트까지다. ${REPEATS}.`;
 const METRICSQL =
   `${ONE_LINE} @, WITH, 음수 offset, [5i], 함수 밖의 m[5m], label_* 함수는 거절된다. {} 속의 or는 m{a="x"} or m{b="y"}나 =~"x|y"로 쓴다. 모으는 함수는 sum(... or ...) by (pod)처럼 or의 바깥에 한 번만 쓰고, 지표 이름이 다르면 {__name__=~"m|n"}으로 쓴다(아니면 값이 소리 없이 빠진다). increase_prometheus는 increase로 쓴다(창 앞에 표본이 없으면 첫 값까지 센다). label_replace 대신 max by (client) (a)와 max by (pod_ip) (b)처럼 원래 label로 나눠 묻는다. 따옴표로 쓴 이름은 영문자, 숫자, _ : . / -만 되고, sum, on 같은 함수나 연산자의 말은 지표 이름으로 쓰지 않는다. ${COUNT_VALUES}. [..]와 offset을 더한 만큼도 최근 48시간 안이어야 한다. 질의는 ${METRICS_QUERY_MAX_BYTES}바이트까지다. ${REPEATS}.`;
 
@@ -112,7 +115,7 @@ export const ROUTES = {
   },
   logs_hits: {
     family: "logs",
-    description: `LogsQL에 맞는 로그 줄의 수를 시간 칸마다 센다. 창은 최대 1시간이다. 언제부터 늘었는지 볼 때 쓴다. 0건은 그 조건에 맞는 줄이 없다는 뜻일 뿐이다. ${LOGSQL}`,
+    description: `LogsQL에 맞는 로그 줄의 수를 시간 칸마다 센다. 창은 최대 1시간이다. 언제부터 늘었는지 볼 때 쓴다. 0건은 그 조건에 맞는 줄이 없다는 뜻일 뿐이다. ${COUNTING}`,
     path: "/logs/hits",
     params: { query: { description: "LogsQL", required: true }, ...WINDOW, step: { description: "칸의 너비. 60s~1h. 90s, 5m, 1h 꼴" } },
   },
@@ -271,6 +274,9 @@ const MEANING: Readonly<Record<string, string>> = {
   query_too_many_count_values: "count_values가 너무 많은 질의",
   not_configured: "중계에 로그와 지표의 주소가 없음",
   [LOG_TEXT_WITHHELD]: "이 클러스터의 진단에는 로그의 글을 넘기지 않음",
+  log_text_filter: "로그의 글을 낱말의 일부나 정규식으로 찾는 질의",
+  log_count_pipe: "줄 수를 세는 질의에 붙인 파이프",
+  log_count_form: "줄 수를 셀 때 받지 않는 꼴의 질의",
   query_unproven: "받지 않는 파이프나 함수나 이름이거나 시간 범위를 확인할 수 없음",
   range_exceeded: "허용한 시간 범위를 넘은 질의",
   step_too_small: "간격이 너무 좁은 질의",
@@ -339,12 +345,12 @@ function utc(value: string): number | null {
 
 // query_value 가운데 값의 꼴을 다시 알려도 고칠 수 없는 까닭(src/observation/signals-request.ts의 queryRefusal과 readWindow).
 // 모델이 준 값은 싣지 않는다.
-function valueProblems({ query = "", start, end, time }: Args, now: number): readonly string[] {
+function valueProblems({ query = "", start, end, time }: Args, now: number, name?: RouteName): readonly string[] {
   const missing = Object.entries({ start, end, time }).flatMap(([param, value]) => (value !== undefined && Number.isNaN(utc(value)) ? [param] : []));
   const from = start === undefined ? null : utc(start);
   const to = end === undefined ? now : utc(end);
   return [
-    ...(/%[0-9a-f]{2}/i.test(query) ? ["질의는 인코딩하지 말고 글자 그대로 쓴다. 찾는 글에 %XX가 있으면 그 %는 정규식의 .으로 찾아라"] : []),
+    ...(/%[0-9a-f]{2}/i.test(query) ? ["질의는 인코딩하지 말고 글자 그대로 쓴다. 찾는 글에 %XX가 있으면 " + (name === "logs_hits" ? "그 앞과 뒤의 낱말을 따로 찾아라" : "그 %는 정규식의 .으로 찾아라")] : []),
     ...(missing.length > 0 ? [`달력에 없는 날짜나 시각이다: ${missing.join(", ")}. 있는 날짜와 시각으로 고쳐라`] : []),
     ...(from !== null && to !== null && from >= to ? ["start는 end보다 앞이어야 한다. end를 비우면 지금이다"] : []),
   ];
@@ -354,13 +360,19 @@ function valueProblems({ query = "", start, end, time }: Args, now: number): rea
 export function adviceFor(name: RouteName, params: Args, key: string, now: number): string {
   switch (key) {
     case "query_value": {
-      const problems = valueProblems(params, now);
+      const problems = valueProblems(params, now, name);
       return problems.length > 0 ? problems.join(". ") : formAdvice(name);
     }
     case "query_control_char":
-      return "질의를 줄바꿈과 탭 없이 한 줄로 고쳐 다시 물어라. 따옴표 속의 \\n처럼 줄바꿈으로 풀리는 이스케이프도 쓰지 않는다. 찾는 글 속의 줄바꿈은 정규식의 .으로 찾아라";
+      return "질의를 줄바꿈과 탭 없이 한 줄로 고쳐 다시 물어라. 따옴표 속의 \\n처럼 줄바꿈으로 풀리는 이스케이프도 쓰지 않는다. 찾는 글 속의 줄바꿈은 " + (name === "logs_hits" ? "그 앞과 뒤의 낱말을 따로 찾아라" : "정규식의 .으로 찾아라");
     case LOG_TEXT_WITHHELD:
       return "고장이 아니라 그렇게 정해 둔 것이라 질의를 고쳐 다시 불러도 같다. 로그가 없다는 뜻이 아니다. 건수는 볼 수 있다: logs_hits로 조건에 맞는 줄의 수를 세라";
+    case "log_text_filter":
+      return `로그의 글은 온전한 낱말(error)이나 글자, 숫자로 시작하고 끝나는 따옴표 구절("connection refused")로만 셀 수 있다. *, ~, =, <, >와 함수를 빼고, 꼴이 여럿이면 (error or errors or ERROR)처럼 이어 다시 물어라. 봇과 감독의 정한 오류는 ${PHRASE_TOOL}로 센다`;
+    case "log_count_pipe":
+      return "파이프는 줄 수에 쓰이지 않는다. 파이프를 빼고, | filter의 조건은 앞의 조건에 and로 이어 다시 물어라";
+    case "log_count_form":
+      return '{namespace="web"} (error or "connection refused") !debug 꼴로 다시 물어라. {}에는 namespace, pod, container, stream만 쓴다. 낱말과 괄호 사이에는 and를 쓰고, 글자나 숫자가 아닌 것으로 시작하는 말과 이름 칸의 in(...)에 든 값은 따옴표로 쓴다. 시각은 start와 end로 정한다';
     case "query_too_long":
       return `질의는 UTF-8로 ${familyOf(name) === "metrics" ? METRICS_QUERY_MAX_BYTES : QUERY_MAX_BYTES}바이트까지다. 조건을 줄이거나 여러 번에 나눠 다시 물어라`;
     case "query_too_many_pipes":

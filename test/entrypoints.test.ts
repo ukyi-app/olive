@@ -431,8 +431,8 @@ test("entrypoints: 관측 중계에서 닿는 코드가 듣는 곳은 relay.ts, 
   expect(having(/\bfetch\(|\bBun\.connect\b|\bnode:(?:https|http2|tls|dgram)\b/)).toEqual(["src/observation/upstream.ts"]);
   expect([...files.get(join(root, "src/observation/upstream.ts"))!.matchAll(/\bfetch\(/g)]).toHaveLength(1);
   expect(having(/\bnode:(?:fs|child_process|worker_threads)\b|\bBun\.(?:spawn|spawnSync|\$)/)).toEqual([]);
-  // 중계는 감독·실행기·계약과 따로 선다. 닿기 시작하면 중계 파드가 그 역할의 코드까지 싣게 된다.
-  expect([...files.keys()].map((file) => relative(root, file)).filter((file) => !/^src\/(?:observation|secret-scan)\//.test(file))).toEqual(["src/main/observation-relay.ts"]);
+  // 중계는 감독·실행기·계약과 따로 선다. 닿기 시작하면 중계 파드가 그 역할의 코드까지 싣게 된다. 예외는 정한 오류 구절의 표 하나다: 진단이 짓는 질의와 중계가 받는 질의의 원천이 같아야 한다.
+  expect([...files.keys()].map((file) => relative(root, file)).filter((file) => !/^src\/(?:observation|secret-scan)\//.test(file)).sort()).toEqual(["src/diagnosis/log-phrases.ts", "src/main/observation-relay.ts"]);
 });
 
 test("entrypoints: 다른 진입점은 관측 중계의 코드에 닿지 않는다", async () => {

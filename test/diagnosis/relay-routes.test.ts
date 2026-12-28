@@ -35,7 +35,7 @@ test("Kubernetes 조회의 인자는 중계가 받는 요청이 되고, 뜻이 �
 const REFUSALS: Readonly<Record<Refusal, "meaning" | "transport">> = {
   method_not_allowed: "transport", host_not_allowed: "transport", accept_not_allowed: "transport", upgrade_not_allowed: "transport", body_not_allowed: "transport", query_duplicate: "transport",
   target_form: "meaning", path_not_allowed: "meaning", resource_not_allowed: "meaning", name_invalid: "meaning", query_not_allowed: "meaning", query_value: "meaning", query_control_char: "meaning", query_too_long: "meaning", query_too_many_pipes: "meaning", query_repeat_too_large: "meaning", query_too_many_count_values: "meaning",
-  not_configured: "meaning", log_text_withheld: "meaning", query_unproven: "meaning", range_exceeded: "meaning", step_too_small: "meaning",
+  not_configured: "meaning", log_text_withheld: "meaning", log_text_filter: "meaning", log_count_pipe: "meaning", log_count_form: "meaning", query_unproven: "meaning", range_exceeded: "meaning", step_too_small: "meaning",
 };
 const CODES: Readonly<Record<RelayFailure["code"], true>> = {
   forbidden: true, busy: true, too_large: true, blocked: true, upstream_failed: true, not_found: true, cursor_expired: true, upstream_rejected: true, upstream_forbidden: true, relay_not_ready: true, upstream_timeout: true,
@@ -51,11 +51,11 @@ test("중계가 내는 거절의 까닭과 실패의 코드는 모두 뜻이 있
 
 const NOW = Date.parse("2026-01-04T12:00:00.700Z");
 // 모델의 부름을 연결기처럼 바꿔 중계의 대조에 넣는다. 거절이면 모델이 받을 안내까지 준다.
-function asked(name: RouteName, args: Readonly<Record<string, string>>) {
+function asked(name: RouteName, args: Readonly<Record<string, string>>, freeText = true) {
   const built = buildQuery(name, args);
   if (!built.ok) throw new Error(built.problem);
   const raw = { method: "GET", target: built.query.url, rawHeaders: ["Host", AUTHORITY, "Accept", "application/json"] };
-  const parsed = parseSignalRequest(raw, AUTHORITY, true, true, NOW) ?? parseRequest(raw, AUTHORITY);
+  const parsed = parseSignalRequest(raw, AUTHORITY, true, freeText, NOW) ?? parseRequest(raw, AUTHORITY);
   if (parsed.ok) return { key: "ok", advice: "" };
   const key = failureKey({ code: "forbidden", reason: parsed.reason });
   return { key, advice: adviceFor(name, built.query.params, key, NOW) };
@@ -199,8 +199,27 @@ test("질의의 양을 넘긴 거절에는 어느 상한인지와 그 값이 있
   // 거절을 받기 전에도 알 수 있게 도구의 설명에 값이 있다.
   for (const { name, description } of TOOLS.filter(({ name }) => name !== PHRASE_TOOL)) {
     const told = [`질의는 ${name.startsWith("metrics_") ? METRICS_QUERY_MAX_BYTES : QUERY_MAX_BYTES}바이트까지`, `n을 모두 더해 ${REPEAT_SIZE_MAX}까지`, `하위 질의의 것까지 ${LOG_PIPES_MAX}개까지`, `count_values는 질의 하나에 ${COUNT_VALUES_MAX}번까지`].map((part) => description.includes(part));
-    expect([name, ...told]).toEqual([name, name !== "kube_get", name !== "kube_get", name.startsWith("logs_"), name.startsWith("metrics_")]);
+    expect([name, ...told]).toEqual([name, name !== "kube_get", name !== "kube_get", name === "logs_query", name.startsWith("metrics_")]);
   }
+});
+
+test("줄 수 세기: 도구의 설명과 거절의 안내에 적은 질의를 중계가 두 모드에서 받고, 거절은 무엇을 고칠지로 갈린다", () => {
+  const { description } = ROUTES.logs_hits;
+  const examples = ['{namespace="web"} (error or "connection refused") !debug', "pod:web-*", 'pod:~"web-[01]"'];
+  for (const query of examples) expect([query, description.includes(query), asked("logs_hits", { query }, false).key, asked("logs_hits", { query }).key]).toEqual([query, true, "ok", "ok"]);
+  const cases = [
+    ["err*", "log_text_filter", "(error or errors or ERROR)"],
+    ['_msg:~"err.*"', "log_text_filter", '"connection refused"'],
+    ["error | stats by (pod) count() c", "log_count_pipe", null],
+    ['{app="web"} error', "log_count_form", examples[0]!],
+  ] as const;
+  for (const [query, key, fixed] of cases) {
+    const refused = asked("logs_hits", { query }, false);
+    expect([query, refused.key, refused.advice.includes("다시 물어라"), refused.advice.includes(query)]).toEqual([query, key, true, false]);
+    if (fixed !== null) expect([fixed, refused.advice.includes(fixed), asked("logs_hits", { query: fixed }, false).key]).toEqual([fixed, true, "ok"]);
+  }
+  // 줄 수 세기의 안내는 정규식을 권하지 않는다.
+  for (const query of ['"a%2Fb"', '"a\\nb"']) expect([query, asked("logs_hits", { query }, false).advice.includes("앞과 뒤의 낱말을 따로"), asked("logs_hits", { query }, false).advice.includes("정규식")]).toEqual([query, true, false]);
 });
 
 test("로그 조회의 설명과 줄이라는 안내는 _time을 함께 고르게 한다", () => {

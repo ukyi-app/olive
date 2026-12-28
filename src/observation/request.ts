@@ -28,6 +28,10 @@ export type Refusal =
   // log_text_withheld: 줄인 모드라 로그 원문을 주지 않는다. 질의를 고쳐도 열리지 않고, 줄 수는 /logs/hits로 셀 수 있다.
   | "not_configured"
   | "log_text_withheld"
+  // 줄인 모드에서 줄 수를 세는 질의의 꼴(log-words.ts). 고칠 곳이 달라 이름을 나눈다.
+  | "log_text_filter"
+  | "log_count_pipe"
+  | "log_count_form"
   | "query_control_char"
   | "query_unproven"
   | "range_exceeded"

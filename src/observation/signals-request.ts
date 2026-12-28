@@ -1,5 +1,6 @@
 // 로그·지표 길 넷의 요청을 읽는다. 통과한 요청은 아는 이름의 값으로만 남고, upstream으로 가는 경로와 질의는 그 값과 고정 값으로 새로 만든다.
 // tenant(AccountID), extra_filters, nocache처럼 읽는 범위나 자료를 바꾸는 이름은 받지 않으므로 upstream의 기본값과 아래의 고정 값이 늘 선다.
+import { countQuery } from "./log-words.ts";
 import { countPipes, isBoundedLogsQl, STRING as LOGSQL_STRING } from "./logsql.ts";
 import { LONG_STEP_SECONDS, LONG_WINDOW_SECONDS, metricsReach, MIN_STEP_SECONDS, STRING as METRICSQL_STRING } from "./metricsql.ts";
 import { repeatSize } from "./regex-size.ts";
@@ -54,7 +55,7 @@ interface Route {
   readonly source: SignalSource;
   readonly upstream: string;
   readonly params: ReadonlySet<string>;
-  readonly plan: (query: string, values: Values, now: number) => Plan | Refusal;
+  readonly plan: (query: string, values: Values, now: number, freeText: boolean) => Plan | Refusal;
 }
 
 const TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/;
@@ -121,7 +122,7 @@ function planLogs(query: string, values: Values, now: number): Plan | Refusal {
   };
 }
 
-function planHits(query: string, values: Values, now: number): Plan | Refusal {
+function planHits(asked: string, values: Values, now: number, freeText: boolean): Plan | Refusal {
   const window = readWindow(values, now, LOG_LONGEST_MS, LOG_LONGEST_MS);
   if (isRefusal(window)) return window;
   const step = readStep(values.step, MAX_HITS_STEP_SECONDS);
@@ -133,6 +134,9 @@ function planHits(query: string, values: Values, now: number): Plan | Refusal {
   const start = pullIn(window.end - length, now - RECENT_MS, now);
   if (length > LOG_LONGEST_MS || start === null) return "range_exceeded";
   const end = start + length;
+  const counted = freeText ? null : countQuery(asked);
+  if (counted?.ok === false) return counted.reason;
+  const query = counted?.query ?? asked;
   if (!isBoundedLogsQl(query)) return "query_unproven";
   const offset = (stepMs - (start % stepMs)) % stepMs;
   return {
@@ -221,7 +225,7 @@ export function parseSignalRequest(raw: RawRequest, authority: string, configure
   if (query === undefined) return refuse("query_value");
   const wrong = queryRefusal(query, route.source.kind);
   if (wrong !== null) return refuse(wrong);
-  const plan = route.plan(query, values, now);
+  const plan = route.plan(query, values, now, freeText);
   if (isRefusal(plan)) return refuse(plan);
   const params = new URLSearchParams({ ...plan.params, timeout: UPSTREAM_TIMEOUT });
   return { ok: true, request: { source: route.source, upstreamPath: `${route.upstream}?${params}`, window: plan.window, limits: plan.limits } };
