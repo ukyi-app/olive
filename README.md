@@ -727,16 +727,17 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 
 세션 파드 본체 컨테이너의 PID 1은 `src/main/body-init.ts`(`src/body/`)다. 환경은 출구 프록시 이름 하나(`HTTPS_PROXY`, 아래 4)만 읽고 고정 인자 넷 `<중계 폴더> <본체 폴더> <Claude 실행 파일> <제어 uid>`(절대 경로 셋, 10진수 uid)를 받는다. 다섯째로 `author`를 주면 고치는 일을 맡기는 지시(`AUTHOR_INSTRUCTION`)와 도구 칸(`target`, `diagnosis_ref`)이 붙는다. 감독의 작성 배정(`src/supervisor/runtime/author-assign.md`)과 함께만 켠다. `publish`를 주면 그 위에 자체 리뷰의 부탁(`ref` 칸)과 초안 PR의 부탁(`request_publication`, `PUBLISH_INSTRUCTION`)이 붙는다. 감독의 자체 리뷰까지 켜진 뒤에만 쓴다(`src/supervisor/frontdoor/publication-tool.md` "켜기"). 인자는 homelab 차트가 본체 컨테이너의 `command`로 준다.
 
-**뒤에 붙는 인자(기본은 모두 없음).** 차례는 이대로이고, 다른 낱말이나 다른 차례면 81로 끝난다. 켜지 않은 일의 지시와 도구 칸은 본체에 없다. 그래도 모델이 자체 리뷰, 격리 읽기, 공개 PR 리뷰를 부탁하거나 지난 일을 찾으면 연결기가 모르는 도구로 거절해 감독까지 가지 않는다.
+**뒤에 붙는 인자(기본은 모두 없음).** 차례는 이대로이고, 다른 낱말이나 다른 차례면 81로 끝난다. 켜지 않은 일의 지시와 도구 칸은 본체에 없다. 그래도 모델이 자체 리뷰, 격리 읽기, 공개 PR 리뷰를 부탁하거나 지난 일을 찾으면 연결기가 모르는 도구로 거절해 감독까지 가지 않는다. 지난 일 찾기의 범위 `knowledge`만은 연결기가 가르지 않고 감독이 자기 설정대로 받거나 거절한다.
 
 | 인자 | 켜는 일 | 먼저 켤 것 |
 |---|---|---|
 | `author` 또는 `publish` | 위의 변경, 자체 리뷰와 초안 PR | 감독의 작성 배정, `publish`는 자체 리뷰 배정까지 |
 | `reading`(앞의 인자 뒤) | 공개 PR이나 이슈의 글을 읽히는 지시(`## PR과 이슈 읽기`)와 `start_worker`의 칸 `target`, `kind`, `number`, `question`. 앞의 인자가 없어도 켜진다 | 감독의 격리 읽기 배정 |
 | `pull-review`(앞의 인자 뒤) | 공개 PR의 코드를 리뷰에 맡기는 지시(`## PR 리뷰`), `start_worker`의 칸 `repository`, `number`, 끝난 리뷰를 PR에 달아 달라는 부탁(`request_publication`). 앞의 인자가 없어도 켜진다 | 감독의 공개 PR 리뷰 배정 |
-| `search-memory`(앞의 인자 뒤) | 지난 진단과 장애, 병합된 지식 글을 찾는 지시(`## 지난 일 찾기`)와 도구 `search_memory`. 앞의 인자가 없어도 켜진다 | 감독의 `OLIVE_SEARCH_MEMORY=on`(지식 글은 `OLIVE_KNOWLEDGE=on`까지) |
+| `search-memory`(앞의 인자 뒤) | 지난 진단과 장애를 찾는 지시(`## 지난 일 찾기`)와 도구 `search_memory`. 앞의 인자가 없어도 켜진다 | 감독의 `OLIVE_SEARCH_MEMORY=on` |
+| `knowledge`(`search-memory` 바로 뒤) | 그 지시와 도구에 병합된 지식 글의 범위(`knowledge`)를 더한다. `search-memory` 없이 주면 81로 끝난다 | 감독의 `OLIVE_KNOWLEDGE=on`(아래 "지식 글 찾기") |
 | `reply-start`(앞의 인자 뒤) | 맡긴 일의 첫 알림에 목적을 적는 지시와 `request_reply`의 칸 `purpose`. 앞의 인자가 없어도 켜진다 | 감독의 `OLIVE_REPLY_START`(아래 "시작 알림의 목적") |
-| `remember`(맨 끝) | 기억해 달라는 말에 오래 남기는 꼴을 안내하는 지시(`## 기억해 달라는 말`). 도구는 그대로다. `search-memory` 없이 주면 81로 끝난다 | 본체의 `search-memory`와 감독의 `OLIVE_KNOWLEDGE=on`(아래 "기억해 달라는 말") |
+| `remember`(맨 끝) | 기억해 달라는 말에 오래 남기는 꼴을 안내하는 지시(`## 기억해 달라는 말`). 도구는 그대로다. `knowledge` 없이 주면 81로 끝난다 | 본체의 `knowledge`와 감독의 `OLIVE_KNOWLEDGE=on`(아래 "기억해 달라는 말") |
 
 1. **자격:** 중계 폴더에서 `credential.sock`이 있는 실행 폴더(16진수 32자, `src/session/relay-layout.ts`)를 0.2초마다 찾는다. 상한은 없다(`session_start`가 언제 올지는 감독이 정하고, 제어 쪽은 자격 넘기기부터 첫 idle까지를 120초로 끊는다). 붙은 직후 상대 uid(SO_PEERCRED)가 제어 uid인지 보고, 준비 바이트 하나를 보낸 뒤 닫힐 때까지 읽는다(틀 없음, 상한 16,384바이트 = `CREDENTIAL_MAX_BYTES`). 값은 공백·제어 문자 없는 ASCII여야 한다. 붙는 중에 제어가 연결을 끊으면(ECONNRESET) 다시 찾지 않고 109로 끝난다(제어는 한 번만 넘긴다). 상대 pid는 쓰지 않는다(다른 컨테이너에서는 0으로 온다).
 2. **폴더:** `<본체 폴더>/<실행 이름>/{home,work,tmp}`(0700). 만들기 전에 본체 폴더 바로 아래에서 지금 실행(자격 소켓이 있던 실행 폴더 이름)이 아닌 실행 이름 폴더를 지운다(D-264의 본체 쪽, `src/body/sweep.ts`). 판단은 제어 쪽 지우기와 같은 `sweepRoot`(`src/session/sweep.ts`)이고 지금 실행만 남길 이름으로 넘긴다: 실행 이름인 실제 폴더만 지우고, 다른 이름은 남기고, 뿌리나 실행 이름 항목이 링크이거나 폴더가 아니면 더 지우지 않고 멈춘다. 폴더 안의 링크는 따라가지 않는다. 지우지 못해도 로그만 남기고 이어 간다(종료 코드는 그대로).
@@ -783,7 +784,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 본체의 Claude가 관리 설정(`config/claude/managed-mcp.json`)으로 인자·환경 없이 띄우는 stdio MCP 서버는 `src/main/body-mcp.ts`(`src/body/mcp.ts`)다. 본체 이미지에는 `/opt/olive/olive-body-mcp`로 들어 있다(위 "본체 이미지"). 환경을 읽지 않는다.
 
 - **중계 폴더:** 고정 경로 `/run/olive/relay`(`BODY_RELAY_DIR`, `src/session/relay-layout.ts`). 본체 init의 중계 폴더 인자도 이 값이어야 한다. 시험은 인자 하나(절대 경로)로 다른 폴더를 준다. 호출마다 실행 폴더 가운데 `tool.sock`이 있는 것을 찾고, 하나가 아니면 붙지 않는다(`control_unavailable`).
-- **프로토콜:** MCP 명세 2025-06-18의 가장 작은 부분: 줄 하나에 JSON-RPC 2.0 메시지 하나, `initialize`(요청한 판이 `2025-06-18`·`2025-03-26`·`2024-11-05`면 그 판, 아니면 `2025-06-18`), `ping`, `tools/list`(본체 init의 다섯째 인자가 없으면 `TOOLS`, `author`면 `AUTHOR_TOOLS`, `publish`면 `PUBLISH_TOOLS`. 그 뒤에 `reading`, `pull-review`, `search-memory`, `reply-start` 가 있으면 저마다 `withReading`, `withPulls`, `withMemory`, `withStarts` 를 더한 것), `tools/call`. 알림은 답하지 않는다. 모르는 메서드 -32601, 깨진 줄 -32700, 모르는 도구·객체가 아닌 인자 -32602. 인자가 65,536바이트를 넘으면 보내지 않고 `too_large`.
+- **프로토콜:** MCP 명세 2025-06-18의 가장 작은 부분: 줄 하나에 JSON-RPC 2.0 메시지 하나, `initialize`(요청한 판이 `2025-06-18`·`2025-03-26`·`2024-11-05`면 그 판, 아니면 `2025-06-18`), `ping`, `tools/list`(본체 init의 다섯째 인자가 없으면 `TOOLS`, `author`면 `AUTHOR_TOOLS`, `publish`면 `PUBLISH_TOOLS`. 그 뒤에 `reading`, `pull-review`, `search-memory`, `knowledge`, `reply-start` 가 있으면 저마다 `withReading`, `withPulls`, `withMemory`, `withKnowledge`, `withStarts` 를 더한 것), `tools/call`. 알림은 답하지 않는다. 모르는 메서드 -32601, 깨진 줄 -32700, 모르는 도구·객체가 아닌 인자 -32602. 인자가 65,536바이트를 넘으면 보내지 않고 `too_large`.
 - **상대 uid:** 보지 않는다(연결기는 제어 uid를 모른다). 중계 폴더는 제어 소유이고 본체에 읽기 전용이라 본체 안의 프로그램이 그 자리에 소켓을 만들 수 없다. 나가는 것은 도구 호출의 인자(모델이 준 것과 연결기가 내는 실패 글)와 턴 보고(턴의 식별자와 오류 이름)뿐이고 자격은 없다.
 - **턴 표시:** 글로만 답한 턴은 사람에게 아무것도 보내지 않으므로, 관리 훅이 숨은 도구 `turn_start`(`UserPromptSubmit`)와 `turn_end`(`Stop`·`StopFailure`)를 부른다. `request_reply` 호출이 0번인 채 `Stop`이 오면 한 번만 되돌린다. 실패했거나 기다리는 호출도 이미 게시됐을 수 있어 되돌리지 않는다. 게시 전에 확실히 거절된 호출(`NOT_POSTED`)만 세지 않는다. `StopFailure`가 오면 모델은 답할 수 없으므로, 호출이 0번인 턴의 사람에게 연결기가 `request_reply`로 정한 글 하나(`FAILURE_NOTICES`)를 보낸다. 그 인자는 글(`text`)과 정한 오류 이름(`turn_failure`)이고, 글에는 오류 이름을 쓰지 않는다. 감독은 `request_reply`에 까닭 이름의 칸(`turn_failure`)이 오면 떼어 기록 한 줄로 남기므로(`src/supervisor/runtime/boot.md` "실패한 턴의 까닭"), 모델의 호출에 이 칸이 있으면 제어에 넘기지 않고 `bad_arguments`로 거절하며 답 호출로 세지 않는다. 연결기가 턴 도중에 다시 떠 그 턴의 시작을 보지 못했을 때도 앞의 호출을 몰라 되돌리지도 글을 보내지도 않고, 로그에 따로 적는다. 이때 `stop_hook_active`가 참이 아닌 `Stop`은 앞 연결기가 되돌린 훅이 다시 온 것일 수 있어 턴의 끝으로 알리지 않는다. 그 턴의 실패나 되돌린 뒤의 `Stop`은 알린다. 알리지 않은 동안 제어는 다음 말을 미루고, 본체 init이 연결기를 잃은 세션을 끝내 새로 연다(위 "연결기 지켜보기"). 턴은 `prompt_id`로 가르고, 이미 끝난 턴이나 지금 턴이 아닌 턴의 끝은 다음 말을 여는 끝이면 버리고, 세션을 끝내는 실패면 글 없이 알리기만 한다. 되돌렸는데 `stop_hook_active`가 참이 아닌 `Stop`은 같은 훅이 다시 온 것이라 턴의 끝으로 보지 않는다. 턴이 시작할 때와 끝날 때(놓아준 `Stop`과 모든 `StopFailure`) 도구 소켓으로 제어에 알리고(`turn_report`, 위 "세션 입력"의 턴이 오류로 끝난 뒤), 실패를 알리는 글이 있으면 그 답을 받은 뒤에 알린다. 두 도구는 `tools/list`에 없고 모델이 부르면 -32602다. 훅의 동작은 Claude Code 판에 묶이므로 판을 바꾸면 다시 잰다.
 - 표준 출력은 MCP 메시지만 싣는다. 기록(도구마다의 결과 이름, 되돌림·놓아줌, `StopFailure` 오류 이름. 인자·결과 없이)은 PID 1의 표준 오류(`/proc/1/fd/2`, 파드 로그)에 쓰고, 쓰지 못하면(가득 찬 파이프 포함. 기다리지 않는다) 자기 표준 오류에 쓴다. 표준 입력이 끝나면 하던 호출을 마치고 0으로, 인자가 틀리면 2로 끝난다.
@@ -1066,21 +1067,21 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 
 - **원인을 물으려면 메모 보관도 켠다.** 메모 없이 켜면 장애 색인만 찾는다: 진단마다의 때, PR 번호, 결과이고 원인을 적은 글은 없다. 결과는 고친 PR이 병합된 진단에만 있어, 나머지는 기록이 닫혔는지까지만 답하고, 실제로 조사했는지는 말하지 않는다. 메모 범위에는 "보관하지 않음"(`memos_not_kept`)으로 답한다.
 - **켜는 순서:** ① 감독에 `OLIVE_SEARCH_MEMORY=on`. 기록 `search_memory_tool` 의 `linked` 가 `true` 인지 본다. `memos` 는 메모 범위까지 찾는지다. ② 세션 실행기와 본체의 이미지도 이 판인지 본 뒤 본체 init의 인자 `search-memory`(차례는 위 "본체 init"의 표). 거꾸로 하면 감독을 켤 때까지 `unknown_tool` 이고 대화는 이어진다.
-- **끄는 순서:** ① 본체 init의 인자를 뺀다. ② 감독의 `OLIVE_SEARCH_MEMORY` 를 뺀다. 찾기를 꺼도 메모는 남는다: 메모까지 지우려면 위 "진단 메모 보관" 의 끄는 순서를 이어서 한다.
+- **끄는 순서:** ① 본체 init의 인자를 뺀다. 뒤에 `knowledge` 와 `remember` 가 있으면 함께 뺀다: 남기면 81로 끝난다. ② 감독의 `OLIVE_SEARCH_MEMORY` 를 뺀다. 찾기를 꺼도 메모는 남는다: 메모까지 지우려면 위 "진단 메모 보관" 의 끄는 순서를 이어서 한다.
 - **이미지를 되돌리기 전에** 인자부터 뺀다. 앞 판의 본체 init은 이 인자를 몰라 81로 끝난다.
 - **켜기 전에:** 지난 30일의 메모가 대화에 다시 나올 수 있다. 메모는 검증하지 않은 글이고, 답에는 그렇게 밝히게 되어 있다. 경보로 시작한 턴에서는 찾지 않는다.
 - **종단 시험:** `test/e2e/diagnosis-roundtrip.test.ts` 의 "지난 일 찾기".
 
 ### 지식 글 찾기
 
-**관리자가 지식 저장소의 `main`에 병합한 글(런북, 배운 것)을 본체가 근거로 찾아 읽는다.** 지난 일 찾기의 범위 `knowledge`이고 스위치는 감독의 `OLIVE_KNOWLEDGE` 하나, 기본은 꺼짐이다. 판을 언제 고르고 무엇을 쥐는지는 `src/supervisor/knowledge/knowledge.md`에 있다.
+**관리자가 지식 저장소의 `main`에 병합한 글(런북, 배운 것)을 본체가 근거로 찾아 읽는다.** 지난 일 찾기의 범위 `knowledge`이고 스위치는 둘, 기본은 모두 꺼짐이다: 감독의 `OLIVE_KNOWLEDGE`와 본체 init의 인자 `knowledge`. 인자가 없는 본체의 지시와 도구 목록에는 지식 글 이야기가 없다. 판을 언제 고르고 무엇을 쥐는지는 `src/supervisor/knowledge/knowledge.md`에 있다.
 
-- **켜는 순서:** ① 첫 글이 병합돼 있고 현관이 지식 글 조회를 켰는지 본다. ② 감독, 세션 실행기, 본체를 이 범위를 아는 판으로 올린다. ③ 감독에 `OLIVE_SEARCH_MEMORY=on`과 `OLIVE_KNOWLEDGE=on`. 기록 `knowledge_search`의 `linked`가 `true`인지 본다. ④ 본체 init의 인자 `search-memory`. 이미 켜져 있으면 ③까지다. 현관보다 먼저 켜면 `unknown`이 난다.
-- **끄는 순서:** 감독의 `OLIVE_KNOWLEDGE` → 현관의 조회 → 이미지. 현관만 끄면 감독 메모리의 앞 판이 계속 나온다. 지난 일 찾기까지 끄려면 위의 끄는 순서를 따른다.
+- **켜는 순서:** ① 첫 글이 병합돼 있고 현관이 지식 글 조회를 켰는지 본다. ② 감독, 세션 실행기, 본체를 이 범위를 아는 판으로 올린다. ③ 감독에 `OLIVE_SEARCH_MEMORY=on`과 `OLIVE_KNOWLEDGE=on`. 기록 `knowledge_search`의 `linked`가 `true`인지 본다. ④ 본체 init의 인자 `search-memory`와 그 바로 뒤의 `knowledge`. 현관보다 먼저 켜면 `unknown`이 나고, 감독보다 먼저 본체를 켜면 절차나 규칙을 묻는 말마다 지식 글을 확인하지 못했다는 말이 붙는다.
+- **끄는 순서:** 본체 init의 인자 `knowledge`(`remember`가 있으면 함께) → 감독의 `OLIVE_KNOWLEDGE` → 현관의 조회 → 이미지. 현관만 끄면 감독 메모리의 앞 판이 계속 나온다. 지난 일 찾기까지 끄려면 위의 끄는 순서를 따른다.
 - **`OLIVE_SEARCH_MEMORY`만 빼면 감독이 91로 뜨지 않는다.** 둘을 함께 빼거나 `OLIVE_KNOWLEDGE`를 먼저 뺀다.
 - **물어 본 세션은 그 뒤 병합된 글을 다음 세션까지 보지 못한다.** 세션은 매일 04:00에 바뀐다.
 - **병합된 글을 지우려면** 지우는 PR을 병합한 다음 "잊어 줘"라고 한다. 급하면 감독을 다시 띄운다.
-- **되돌리기:** 장부에 남는 것이 없어 이미지를 앞 판으로 되돌릴 수 있다. 앞 판의 감독은 `OLIVE_KNOWLEDGE`를 읽지 않는다.
+- **되돌리기:** 장부에 남는 것이 없어 이미지를 앞 판으로 되돌릴 수 있다. 앞 판의 감독은 `OLIVE_KNOWLEDGE`를 읽지 않는다. 본체는 인자부터 뺀다: 이 인자를 모르는 앞 판의 본체는 81로 끝나 뜨지 않는다.
 - **종단 시험:** `test/e2e/diagnosis-roundtrip.test.ts`의 "지식 글 찾기".
 
 ### 기억해 달라는 말
@@ -1092,7 +1093,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
   - `기억해 둬: …` 꼴이 본체에 옴: 봇의 저장하는 길이 꺼진 것이므로 저장하지 못했다고 답한다.
   - 기억해 두라고 한 것을 물음: 답하기 전에 지식 글(`knowledge`)에서 찾는다.
 - **켜는 순서:** ① 위 "지식 글 찾기"까지 켠다. ② 본체를 이 인자를 아는 판으로 올린다. ③ 봇의 저장하는 길과 함께 본체 init의 맨 끝에 `remember`. 본체만 켜면 안내대로 보낸 글이 저장되지 않고, 본체가 저장하지 못했다고 답한다.
-- **끄는 순서:** 본체 init의 인자 `remember` → 이미지. **`search-memory`를 뺄 때는 이 인자도 함께 뺀다.** 이 인자만 남기거나 이 인자를 모르는 앞 판의 본체에 주면 81로 끝나 뜨지 않는다.
+- **끄는 순서:** 본체 init의 인자 `remember` → 이미지. **`search-memory`나 `knowledge`를 뺄 때는 이 인자도 함께 뺀다.** 이 인자만 남기거나 이 인자를 모르는 앞 판의 본체에 주면 81로 끝나 뜨지 않는다.
 - **안내 문장을 바꿀 때:** 적힌 꼴은 봇이 저장할 말로 읽는 꼴이어야 하고, "할게요"처럼 봇이 답인지 모르는 글로 세는 말끝을 넣지 않는다(`test/body/init.test.ts`). 모델이 문장을 그대로 옮기는지는 시험으로 보이지 못한다.
 
 ### 시작 알림의 목적
