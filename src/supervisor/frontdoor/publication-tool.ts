@@ -27,7 +27,7 @@ export const PUBLICATION_HOLD_MS = 56_000;
 export const PUBLICATION_TOOL_REFUSALS = [
   "unknown_field",
   "malformed_argument",
-  // 이 입력이 닫혔다(취소, 잊음, 만료).
+  // 이 입력이 닫혔다(취소, 잊음, 만료, 같은 세션의 다른 입력의 잊음).
   "input_closed",
   // 이 입력이 맡긴 작업이 아니다. 없는 작업과 다른 입력의 작업을 가르지 않는다.
   "not_found",
@@ -78,7 +78,7 @@ export interface PublicationToolPorts extends AdmitPorts {
   // 없으면 변경은 묶음을 잃은 것(bundle_lost)으로 거절한다.
   readonly artifacts?: Pick<ArtifactStore, "read">;
   // gate는 링크의 authority와 같은 조립의 접수 문이어야 한다(runtime/boot.md 정한 것 12).
-  readonly outputs: OutputDeps & { readonly ledger: OutputLedger & Pick<Ledger, "frontDoorInputSource" | "publications" | "frontDoorSentOutput" | "frontDoorSentJob"> };
+  readonly outputs: OutputDeps & { readonly ledger: OutputLedger & Pick<Ledger, "frontDoorInputSource" | "peekForgottenBesideStrict" | "publications" | "frontDoorSentOutput" | "frontDoorSentJob"> };
   // 링크가 물음 하나의 답을 기다리는 시간. 링크에 준 값과 같아야 한다: 짧게 주면 호출이 PUBLICATION_HOLD_MS를 넘긴다.
   readonly replyWaitMs: number;
   // 단조 시계(밀리초).
@@ -130,7 +130,11 @@ export function createPublicationTool(ports: PublicationToolPorts): PublicationT
   function inputOpen(owner: string): SelfOpen {
     const input = ask(() => ledger.frontDoorInputSource({ sender: FRONT_DOOR, inputJobId: owner }));
     if (input === undefined) return { state: "unknown" };
-    return input.value === null ? { state: "closed" } : { state: "open", closesAt: input.value.expiresAt };
+    if (input.value === null) return { state: "closed" };
+    // 후보에는 같은 세션의 다른 말이 옮겨져 있을 수 있다. 읽지 못한 것을 잊은 말이 없는 것으로 보지 않는다.
+    const beside = ask(() => ledger.peekForgottenBesideStrict({ requestId: owner }));
+    if (beside === undefined) return { state: "unknown" };
+    return beside.value ? { state: "closed" } : { state: "open", closesAt: input.value.expiresAt };
   }
   const inputRefusal = (owner: string): Refusal | null => {
     const { state } = inputOpen(owner);

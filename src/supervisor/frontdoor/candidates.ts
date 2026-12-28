@@ -10,7 +10,7 @@
 //   보관 기한은 새로 정하지 않는다(D-80 미정): 결과 보관소에 남아 있는 동안만 주고, 보관소의 지우기가 지우면 unavailable이다. 그래서
 //   판정 포트(ReadGate)는 보관된 것을 늘 읽을 수 있다고 답한다.
 // - 게시 갈래(장부의 게시 줄, artifacts나 reviews가 있을 때만): 이 현관에 낸 publication_candidate의 종류·작업·실행·입력·내용·두 세대가 그 줄에서 다시 지은 본문의
-//   지문과 같고, 확정 전이고, 두 세대가 지금 세대이고, 맡긴 입력을 취소하거나 잊지 않았을 때만 그 종류의 바이트를 준다. 변경 묶음이면 입력의 만료는 막지
+//   지문과 같고, 확정 전이고, 두 세대가 지금 세대이고, 맡긴 입력을 취소하거나 잊지 않았고 같은 세션의 다른 입력도 잊지 않았을 때만 그 종류의 바이트를 준다. 변경 묶음이면 입력의 만료는 막지
 //   않는다: 후보는 싣기 전에 장부에 먼저 적히고(실제로 실렸는지는 여기서 가르지 않는다), 만료는 원문을 두는 시간이 끝난 것이지 관리자가 거둔 것이
 //   아니다. 끝은 보관소의 기한이 정한다: 정리가 아직 지우지 않았어도 정각부터 주지 않고, 읽은 뒤와 봉하기 직전에 본다. 시각을 모르면 답하지 않는다.
 //   PR 리뷰의 내용은 보관한 결과와 부탁에서 다시 지으므로 끝이 그 둘과 세션의 기한 가운데 가장 이른 것이다. 손상도 만료처럼 줄 수 없음이다.
@@ -50,6 +50,7 @@ export type CandidateLedger = Pick<
   | "frontDoorSentJob"
   | "getRun"
   | "inputSource"
+  | "peekForgottenBesideStrict"
   | "runEpoch"
 >;
 
@@ -190,8 +191,9 @@ export function ledgerCandidates(deps: CandidateDeps): FrontDoorCandidates {
     const { ledger } = deps;
     const listed = ledger.publications();
     if (!listed.known) return "ledger";
-    // 한 줄의 보관소를 읽지 못해도 같은 내용을 낸 다른 줄로 줄 수 있다. 끝까지 없을 때만 모름이다: 없음으로 답하면 현관이 그 게시를 올리지 않음으로 확정한다.
+    // 한 줄의 보관소나 잊음을 읽지 못해도 같은 내용을 낸 다른 줄로 줄 수 있다. 끝까지 없을 때만 모름이다: 없음으로 답하면 현관이 그 게시를 올리지 않음으로 확정한다.
     let isStoreUnread = false;
+    let isForgetUnread = false;
     for (const row of listed.value) {
       if (row.candidateDigest !== candidateDigest || row.runId === null || row.state === "confirmed") continue;
       const run = ledger.getRun(row.runId);
@@ -206,6 +208,10 @@ export function ledgerCandidates(deps: CandidateDeps): FrontDoorCandidates {
       const epoch = ledger.runEpoch();
       if (!input.known || !epoch.known) return "ledger";
       if (input.value === null || input.value.ended) continue;
+      // 묶음에는 같은 세션의 다른 말이 옮겨져 있을 수 있다. 함정: inputSource의 result 범위는 잊음을 읽지 못하면 잊은 말이 없다고 답하므로 내줄 근거가 못 된다.
+      const beside = ledger.peekForgottenBesideStrict({ requestId: owner });
+      if (!beside.known) isForgetUnread = true;
+      if (!beside.known || beside.value) continue;
       const gate = gateOf(deps.gate);
       if (gate === null || !gate.open) return "gate";
       if (gate.stop !== issued.stopGeneration || epoch.value !== issued.executionGeneration) continue;
@@ -224,6 +230,7 @@ export function ledgerCandidates(deps: CandidateDeps): FrontDoorCandidates {
         expired: (observedAt) => publicationReply(candidateDigest, offset, observedAt),
       };
     }
+    if (isForgetUnread) return "ledger";
     return isStoreUnread ? "store" : null;
   };
   const publicationReply = (candidateDigest: string, offset: number, seenAt?: number): CandidateReply | undefined => {

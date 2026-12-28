@@ -22,7 +22,7 @@ import { releaseResult } from "../../../src/supervisor/scheduler/result-release.
 import { resultBody } from "../../../src/supervisor/scheduler/result-store.ts";
 import { ARTIFACT_MAX_BYTES, artifactRef, sha256Hex } from "../../../src/transport/artifact.ts";
 import { readText } from "../../files.ts";
-import { digest, id, must, NOW, open, startedWorker, tempPath } from "../../ledger/helpers.ts";
+import { beginSession, digest, id, must, NOW, open, startedWorker, tempPath } from "../../ledger/helpers.ts";
 import * as plants from "../../secret-scan/plants.ts";
 
 const COMMIT = "c".repeat(40);
@@ -80,7 +80,7 @@ const SESSION = { id: "session-a", generation: 3 };
 // 운영의 링크가 답 하나를 기다리는 시간. 실제 설정과의 관계는 dispatch/tool-calls.test.ts가 본다.
 const REPLY_WAIT_MS = 25_000;
 // 이 도구가 거절하는 길에서 불러도 되는 장부 함수. 나머지는 쓰기로 본다.
-const READS = ["frontDoorInputSource", "publications", "frontDoorSentOutput", "frontDoorSentJob", "runEpoch"];
+const READS = ["frontDoorInputSource", "peekForgottenBesideStrict", "publications", "frontDoorSentOutput", "frontDoorSentJob", "runEpoch"];
 
 function world() {
   const time = { at: NOW, mono: 5_000 };
@@ -304,6 +304,43 @@ test("판정하는 사이 입력이 만료되면 처음 내기도 다시 싣기�
   slow.hooks.written = () => void (slow.time.at = slow.source.expiresAt);
   expect(await slow.call()).toEqual(refused("input_closed"));
   expect([slow.sent, slow.asked, slow.publications().length]).toEqual([[], [], 1]);
+});
+
+// 맡긴 말과 같은 세션에 넣은 다른 말. 부르면 그 말을 잊는다.
+const besideOf = (w: World) => {
+  const [jobId, ref] = [id(), `source-store/${id()}`];
+  must(w.real.applyFrontDoorInput({ sender: "front-door", jobId, requestDigest: digest(jobId), stopGeneration: 0, source: "admin", sourceRef: { ref, digest: digest("원문"), expiresAt: NOW + 3_600_000 }, now: NOW }));
+  const { sessionId } = beginSession(w.real);
+  must(w.real.setProcessedSeq({ sessionId, processedSeq: 2 }));
+  return () => void must(w.real.applyFrontDoorForget({ sender: "front-door", jobId: id(), requestDigest: digest("잊기"), sourceRef: ref, now: NOW }));
+};
+
+test("같은 세션의 다른 말을 잊으면 새 후보로 올리지도 다시 싣지도 않는다. 판정하거나 장부에 적는 사이에 잊어도 같고, 읽지 못하면 모름이다", async () => {
+  const w = world();
+  const forget = besideOf(w);
+  w.hooks.unread = "peekForgottenBesideStrict";
+  expect(await w.call()).toEqual(UNKNOWN);
+  untouched(w);
+  w.hooks.unread = "";
+  w.hooks.read = forget;
+  expect(await w.call()).toEqual(refused("input_closed"));
+  w.hooks.read = () => {};
+  expect(await w.call()).toEqual(refused("input_closed"));
+  untouched(w);
+
+  const slow = world();
+  slow.hooks.written = besideOf(slow);
+  expect(await slow.call()).toEqual(refused("input_closed"));
+  expect([slow.sent, slow.asked, slow.publications().length]).toEqual([[], [], 1]);
+
+  const again = await lost();
+  again.hooks.read = besideOf(again);
+  expect(await again.call()).toEqual(refused("input_closed"));
+  expect(again.sent).toHaveLength(1);
+
+  const kept = world();
+  besideOf(kept);
+  expect(await kept.call()).toMatchObject({ outcome: "ok", delivery: "pending" });
 });
 
 test("올렸다는 알림이 번호보다 먼저 오면 같은 작업을 물어 번호를 채운다. 묻지 못해도 다시 싣지 않는다", async () => {
