@@ -56,7 +56,7 @@ CredentialRefAnswer = { ok: true, credential: CredentialRef } | { ok: false, rea
 homelab 차트(`platform/olive/templates/supervisor-deployment.yaml`, `supervisor-externalsecrets.yaml`, `values.yaml`)가 정한 것을 읽은 대로 적는다. 경로는 코드에 박지 않고 `policy.dir`로 받는다.
 
 - 감독 컨테이너의 env `OLIVE_ACCOUNTS_DIR`가 계정 폴더를 가리킨다. 그 아래 계정마다 `<별칭>/<키 이름>` 파일이다. 지금은 고정 계정 하나만 붙는다(O09 할 일 8).
-- 계정 폴더 하나는 Secret `olive-account-<별칭>` 볼륨(읽기 전용, 0440)이다. 키는 `supervisor.account.key`이고 기본값은 `CLAUDE_CODE_OAUTH_TOKEN`(구독). 원본은 Infisical의 계정별 경로다. `api_key` 방식의 키(설계 `accounts.md` §6.2의 `ANTHROPIC_API_KEY`)는 차트에 아직 없다.
+- 계정 폴더 하나는 Secret `olive-account-<별칭>` 볼륨(읽기 전용, 0440)이다. 키는 `supervisor.account.key`이고 기본값은 `CLAUDE_CODE_OAUTH_TOKEN`(구독). 원본은 Infisical의 계정별 경로다. `api_key` 방식의 키(설계 `accounts.md` §6.2의 `ANTHROPIC_API_KEY`)는 차트에 아직 없다. 같은 폴더의 `TOKEN_ISSUE`(토큰 발급 기록)는 이 모듈이 아니라 `note.ts`가 같은 포트로 읽는다(`account-judge.md` "하루 글이 읽는 안내 줄").
 - Secret 볼륨은 subPath 없이 계정 폴더 자리(`<계정 폴더>/<별칭>`)에 직접 붙는다. 그래서 그 자리는 링크가 아닌 실제 폴더다. kubelet은 그 안에 키 파일을 `..data/<키>`를 가리키는 상대 링크로 두고, `..data`도 같은 폴더 안의 `..<시각>` 폴더를 가리키는 상대 링크로 두며, 갱신 때 `..data`를 바꾼다.
 - 별칭과 키의 꼴이 슬래시와 점을 막아 이름만으로는 계정 폴더 밖이나 `..data` 자체를 가리키지 못한다. 그러나 이름이 맞아도 그 자리의 링크가 밖을 가리킬 수 있으므로, `nodeCredentialFiles`는 아래 순서로 고른 계정의 폴더 안의 파일만 읽으려 한다. 이것이 소속을 보장하는 범위는 아래 "남는 한계"의 배치 전제까지다:
   1. 별칭 자리를 `lstat`으로 본다. 링크면 어디를 가리키든 `outside_account`, 폴더가 아니면 `missing`.

@@ -49,8 +49,9 @@ test("세션 한 바퀴: session_start → 접수·자격 → 첫 idle 뒤 시�
   await sup.log.next((e) => e.event === "session_input" && e.fields.reason === "no_pending_input", "running이 된 세션", 15_000);
   expect(count(supLog(), (e) => e.event === "session_beat" && e.fields.kind === "sent")).toBe(1);
   expect(execSaid("session_start를 접수했다")).toBe(1);
-  // 자격 파일은 참조(지문)를 만들 때와 값을 보낼 때 읽는다. 읽는 자리는 고정 계정의 그 키 하나다.
-  expect(new Set(sup.credentialReads)).toEqual(new Set(["acct-a/CLAUDE_CODE_OAUTH_TOKEN"]));
+  // 자격 파일은 참조(지문)를 만들 때와 값을 보낼 때 읽는다. 읽는 자리는 고정 계정의 그 키와, 1분마다의 안내 줄이 보는 발급 기록이다. 이 세계는
+  // 발급 기록의 자리에도 자격 값을 준다: 아래에서 어느 기록에도 그 값이 없는지 본다.
+  expect(new Set(sup.credentialReads)).toEqual(new Set(["acct-a/TOKEN_ISSUE", "acct-a/CLAUDE_CODE_OAUTH_TOKEN"]));
   expect(exec.log).toContainEqual(expect.stringMatching(new RegExp(`자격 값을 본체에 넘겼다\\(상대 pid \\d+, uid ${ME}\\)`)));
   expect(body.log).toContain("olive body-init: 자격 값을 받았다");
   expect(execSaid("본체의 첫 idle을 봤다")).toBe(1);
