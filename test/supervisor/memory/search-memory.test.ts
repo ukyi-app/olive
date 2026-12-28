@@ -126,7 +126,7 @@ test("범위를 고르지 않으면 장애 색인만 나오고, 메모의 글은
   w.done(DISK);
   for (const args of [{}, { scope: "incidents" }, { days: 1 }]) {
     const answer = await w.incidents(args);
-    expect(answer).toEqual({ outcome: "ok", tool: SEARCH_MEMORY, scope: "incidents", found: [{ started_at: kst(NOW), ended_at: kst(NOW), started_by: "admin", alert_name: null, pr_number: null, result: null }], more: false, unseen: 0 });
+    expect(answer).toEqual({ outcome: "ok", tool: SEARCH_MEMORY, scope: "incidents", memos_kept: true, found: [{ started_at: kst(NOW), ended_at: kst(NOW), started_by: "admin", alert_name: null, pr_number: null, result: null }], more: false, unseen: 0 });
     expect(JSON.stringify(answer)).not.toContain("디스크");
   }
   expect((await w.memos()).found).toHaveLength(1);
@@ -428,6 +428,19 @@ test("경보로 시작한 턴, 처리 중이 아닌 말, 닫힌 말에서는 읽
   const off = world({ kept: false });
   off.done();
   expect([await off.search({ scope: "memos" }), (await off.incidents()).found.length]).toEqual([REFUSED("memos_not_kept"), 1]);
+});
+
+test("장애 색인의 답은 메모를 보관하는지를 싣고, 그 값이 메모를 찾을 때의 거절과 같다. 메모의 답, 거절, 모름에는 그 칸이 없다", async () => {
+  for (const kept of [false, true]) {
+    const w = world({ kept });
+    w.done();
+    // 맞는 것이 없는 답에도 싣는다.
+    expect([kept, (await w.incidents()).memos_kept, (await w.incidents({ words: "없는말" })).memos_kept]).toEqual([kept, kept, kept]);
+    const memos = await w.search({ scope: "memos" });
+    expect([kept, memos.outcome]).toEqual([kept, kept ? "ok" : "refused"]);
+    const using = createSearchMemory({ ...w.deps, clock: { peek: () => ({ state: "unavailable" }) } });
+    for (const answer of [memos, await w.search({ days: 0 }), await w.search({}, { using })]) expect([kept, answer.outcome, Object.hasOwn(answer, "memos_kept")]).toEqual([kept, answer.outcome, false]);
+  }
 });
 
 test("인자는 네 칸뿐이고 상한 밖의 값은 읽기 전에 거절한다. 본체의 도구 스키마는 같은 칸과 같은 상한이다", async () => {
