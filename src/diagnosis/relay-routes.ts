@@ -356,6 +356,9 @@ function valueProblems({ query = "", start, end, time }: Args, now: number, name
   ];
 }
 
+// 개수만 줄이면 줄인 모드의 줄 수 세기에서 다시 거절된다.
+const COUNT_WITHOUT_PIPES = "파이프는 줄 수에 쓰이지 않는다. 파이프를 모두 빼고, | filter의 조건은 (a or b) and (c)처럼 양쪽을 괄호로 묶어 and로 이어 다시 물어라";
+
 // 고쳐 물을 수 있는 실패에 붙일 방법. 없으면 빈 글이다. 중계나 상류가 준 글은 싣지 않는다: 로그 속 비밀이 섞일 수 있다.
 export function adviceFor(name: RouteName, params: Args, key: string, now: number): string {
   switch (key) {
@@ -368,15 +371,15 @@ export function adviceFor(name: RouteName, params: Args, key: string, now: numbe
     case LOG_TEXT_WITHHELD:
       return "고장이 아니라 그렇게 정해 둔 것이라 질의를 고쳐 다시 불러도 같다. 로그가 없다는 뜻이 아니다. 건수는 볼 수 있다: logs_hits로 조건에 맞는 줄의 수를 세라";
     case "log_text_filter":
-      return `로그의 글은 온전한 낱말(error)이나 글자, 숫자로 시작하고 끝나는 따옴표 구절("connection refused")로만 셀 수 있다. *, ~, =, <, >와 함수를 빼고, 꼴이 여럿이면 (error or errors or ERROR)처럼 이어 다시 물어라. 봇과 감독의 정한 오류는 ${PHRASE_TOOL}로 센다`;
+      return `로그의 글은 온전한 낱말(error)이나 글자, 숫자로 시작하고 끝나는 따옴표 구절("connection refused")로만 셀 수 있다. *, ~, =, <, >와 함수를 빼고, 꼴이 여럿이면 (error or errors or ERROR)처럼 이어 다시 물어라. 낱말 뒤의 괄호가 조건이면 error and (timeout or panic)처럼 and로 잇는다. 봇과 감독의 정한 오류는 ${PHRASE_TOOL}로 센다`;
     case "log_count_pipe":
-      return "파이프는 줄 수에 쓰이지 않는다. 파이프를 빼고, | filter의 조건은 앞의 조건에 and로 이어 다시 물어라";
+      return COUNT_WITHOUT_PIPES;
     case "log_count_form":
-      return '{namespace="web"} (error or "connection refused") !debug 꼴로 다시 물어라. {}에는 namespace, pod, container, stream만 쓴다. 낱말과 괄호 사이에는 and를 쓰고, 글자나 숫자가 아닌 것으로 시작하는 말과 이름 칸의 in(...)에 든 값은 따옴표로 쓴다. 시각은 start와 end로 정한다';
+      return '{namespace="web"} (error or "connection refused") !debug 꼴로 다시 물어라. {}에는 namespace, pod, container, stream만 쓴다. 낱말과 괄호 사이에는 and를 쓰고, 글자나 숫자가 아닌 것으로 시작하는 말과 이름 칸의 in(...)에 든 값은 따옴표로 쓴다. and, or, not으로 이름을 찾을 때는 pod:"not"*처럼 따옴표로 쓴다. 시각은 start와 end로 정한다';
     case "query_too_long":
       return `질의는 UTF-8로 ${familyOf(name) === "metrics" ? METRICS_QUERY_MAX_BYTES : QUERY_MAX_BYTES}바이트까지다. 조건을 줄이거나 여러 번에 나눠 다시 물어라`;
     case "query_too_many_pipes":
-      return `파이프는 하위 질의의 것까지 ${LOG_PIPES_MAX}개까지다. 파이프를 줄여 다시 물어라`;
+      return name === "logs_hits" ? COUNT_WITHOUT_PIPES : `파이프는 하위 질의의 것까지 ${LOG_PIPES_MAX}개까지다. 파이프를 줄여 다시 물어라`;
     case "query_repeat_too_large":
       return `${REPEATS}. n을 줄이거나 .*로 바꿔 다시 물어라`;
     case "query_too_many_count_values":

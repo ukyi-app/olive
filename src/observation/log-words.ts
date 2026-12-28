@@ -18,9 +18,11 @@ const PHRASES: ReadonlySet<string> = new Set(LOG_APPS.flatMap((app) => phrasesOf
 const MAX_DEPTH = 32;
 const WORD = /[\p{L}\p{Nd}_][\p{L}\p{Nd}_.\/-]*/uy;
 const KEYWORD = /^(?:and|or|not)$/i;
-const AND = /\s*and(?![\p{L}\p{Nd}_.\/:-])/iuy;
-const OR = /\s*or(?![\p{L}\p{Nd}_.\/:-])/iuy;
-const NOT = /\s*(?:[!-]|not(?![\p{L}\p{Nd}_.\/:-]))/iuy;
+// 별표가 붙은 예약어(not*)는 잇는 말도 접두사도 아니다: 잇는 말로 읽으면 이름을 찾는 질의가 소리 없이 부정으로 바뀐다.
+const AND = /\s*and(?![\p{L}\p{Nd}_.\/:*-])/iuy;
+const OR = /\s*or(?![\p{L}\p{Nd}_.\/:*-])/iuy;
+const NOT = /\s*(?:[!-]|not(?![\p{L}\p{Nd}_.\/:*-]))/iuy;
+const KEYWORD_PREFIX = /(?:and|or|not)\*/iy;
 const COLON = /\s*:/y;
 const SPACE = /\s*/y;
 const END = /(?=[\s)|]|$)/y;
@@ -72,12 +74,11 @@ export function countQuery(query: string): CountQuery {
     return "*";
   };
 
-  // 이름의 값. 따옴표로 쓴 것은 그대로, 낱말은 따옴표를 붙여 옮긴다.
+  // 이름의 값. 정규식도 여기를 지나므로 별표와 역슬래시는 글자로 남는다.
   const operand = (): string | null => {
     const literal = take(STRING);
-    if (literal !== null) return literal;
-    const word = take(WORD);
-    return word === null ? null : quote(word);
+    const text = literal === null ? take(WORD) : unquote(literal);
+    return text === null ? null : quote(text);
   };
   // 여는 괄호 다음부터. 하위 질의는 값이 아니라서 여기서 떨어진다.
   const operands = (): string | null => {
@@ -129,6 +130,7 @@ export function countQuery(query: string): CountQuery {
       const text = value + star();
       return eat(")") ? `${field}:${call.slice(0, -1).trim().toLowerCase()}(${text})` : null;
     }
+    if (ahead(KEYWORD_PREFIX)) return null;
     const operator = query[at] === "~" || query[at] === "=" ? query[at++]! : star();
     if (operator === "*" && ahead(END)) return field + ":*";
     if (operator !== "*") take(SPACE);
@@ -189,12 +191,15 @@ export function countQuery(query: string): CountQuery {
   const joined = (parts: readonly string[], word: string): string => (parts.length === 1 ? parts[0]! : `(${parts.join(` ${word} `)})`);
   const all = (field: string | null, depth: number): string | null => {
     const parts: string[] = [];
-    do {
+    for (;;) {
       const part = negated(field, depth);
       if (part === null) return null;
       parts.push(part);
-    } while (take(AND) !== null || !(ahead(OR) || ahead(/\s*(?:[)|]|$)/y)));
-    return joined(parts, "and");
+      if (take(AND) !== null) continue;
+      if (ahead(OR) || ahead(/\s*(?:[)|]|$)/y)) return joined(parts, "and");
+      // 저장소는 닫는 괄호에 바로 붙은 글을 오류로 본다. 여기서 and를 넣으면 묻지 않은 조건이 된다.
+      if (!ahead(END)) return null;
+    }
   };
   const either = (field: string | null, depth: number): string | null => {
     const parts: string[] = [];

@@ -184,7 +184,6 @@ test("질의의 양을 넘긴 거절에는 어느 상한인지와 그 값이 있
     ["metrics_query", long(METRICS_QUERY_MAX_BYTES + 1), long(METRICS_QUERY_MAX_BYTES), "query_too_long", `질의는 UTF-8로 ${METRICS_QUERY_MAX_BYTES}바이트까지다`],
     ["metrics_query_range", long(METRICS_QUERY_MAX_BYTES + 1), long(METRICS_QUERY_MAX_BYTES), "query_too_long", `질의는 UTF-8로 ${METRICS_QUERY_MAX_BYTES}바이트까지다`],
     ["logs_query", pipes(LOG_PIPES_MAX + 1), pipes(LOG_PIPES_MAX), "query_too_many_pipes", `파이프는 하위 질의의 것까지 ${LOG_PIPES_MAX}개까지다`],
-    ["logs_hits", pipes(LOG_PIPES_MAX + 1), pipes(LOG_PIPES_MAX), "query_too_many_pipes", `파이프는 하위 질의의 것까지 ${LOG_PIPES_MAX}개까지다`],
     ["logs_query", `~"a.{${REPEAT_SIZE_MAX}}b{1}"`, `~"a.{${REPEAT_SIZE_MAX}}b"`, "query_repeat_too_large", `n을 모두 더해 ${REPEAT_SIZE_MAX}까지다`],
     ["metrics_query", `m{a=~".{${REPEAT_SIZE_MAX}}b{1}"}`, `m{a=~".{${REPEAT_SIZE_MAX}}b"}`, "query_repeat_too_large", `n을 모두 더해 ${REPEAT_SIZE_MAX}까지다`],
     // 안내대로 센다: 앞의 되풀이는 펼친 크기로 곱하고, 정규식이 아닌 찾는 글의 {수}도 더한다.
@@ -212,12 +211,18 @@ test("줄 수 세기: 도구의 설명과 거절의 안내에 적은 질의를 �
   const cases = [
     ["err*", "log_text_filter", "(error or errors or ERROR)"],
     ['_msg:~"err.*"', "log_text_filter", '"connection refused"'],
+    ["error (timeout or panic)", "log_text_filter", "error and (timeout or panic)"],
     ["error | stats by (pod) count() c", "log_count_pipe", null],
+    ["a or b | filter c", "log_count_pipe", "(a or b) and (c)"],
+    // 줄 수 세기에서는 파이프를 줄여도 다시 거절된다.
+    ["error" + " | limit 1".repeat(LOG_PIPES_MAX + 1), "query_too_many_pipes", "(a or b) and (c)"],
     ['{app="web"} error', "log_count_form", examples[0]!],
+    ["pod:not*", "log_count_form", 'pod:"not"*'],
   ] as const;
   for (const [query, key, fixed] of cases) {
     const refused = asked("logs_hits", { query }, false);
     expect([query, refused.key, refused.advice.includes("다시 물어라"), refused.advice.includes(query)]).toEqual([query, key, true, false]);
+    expect([query, /파이프를 줄여|개까지/.test(refused.advice)]).toEqual([query, false]);
     if (fixed !== null) expect([fixed, refused.advice.includes(fixed), asked("logs_hits", { query: fixed }, false).key]).toEqual([fixed, true, "ok"]);
   }
   // 줄 수 세기의 안내는 정규식을 권하지 않는다.
@@ -227,6 +232,9 @@ test("줄 수 세기: 도구의 설명과 거절의 안내에 적은 질의를 �
 test("지시문이 알리는 태그의 표시는 중계가 내는 꼴이다", () => {
   expect(SYSTEM_PROMPT).toContain("[tag-withheld:값]");
   expect(imageText("x/web:main")).toMatch(/^x\/web:\[tag-withheld:[0-9a-f]+\]$/);
+  // 중계가 다시 뜨면 같은 태그도 표시가 달라지고, 태그의 표시도 texts에 든다.
+  expect(SYSTEM_PROMPT).toMatch(/^- 이미지의 \[tag-withheld:값\].*달라도 배포가 바뀌었다고 확정하지 말고 digest가 있으면 함께 본다/m);
+  expect(SYSTEM_PROMPT).toContain("texts는 [withheld]와 [tag-withheld]로 바꾼 글의 수");
 });
 
 test("로그 조회의 설명과 줄이라는 안내는 _time을 함께 고르게 한다", () => {

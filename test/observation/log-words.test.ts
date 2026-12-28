@@ -65,11 +65,48 @@ test("이름의 칸은 접두사, 부분 글자, 정규식, 목록으로도 찾�
     ['{namespace="web",pod=~"web-.*"}', '{namespace="web",pod=~"web-.*"}'],
     ['{ namespace != web or container in ("app", "side") }', '{namespace!="web" or container in ("app","side")}'],
     ['{pod not_in ("web-0")}', '{pod not_in ("web-0")}'],
+    // 정규식의 역슬래시는 따옴표 안에서 한 번 더 적는다. 어느 따옴표로 써도 같은 글로 간다.
+    ['pod:~"a\\\\.b"', 'pod:~"a\\\\.b"'],
+    ["pod:~`a\\.b`", 'pod:~"a\\\\.b"'],
+    ["{pod=~'web-.*'}", '{pod=~"web-.*"}'],
+    ["pod:in('web-0', `api`)", 'pod:in("web-0","api")'],
+    ['pod:"a\\"b"', 'pod:"a\\"b"'],
+    ['{pod=""}', '{pod=""}'],
+    // 예약어와 같은 이름은 뜻이 갈리지 않는 자리에서만 그대로 받는다.
+    ['pod:"not"*', 'pod:"not"*'],
+    ["pod:not-api*", 'pod:"not-api"*'],
+    ["pod:nothing*", 'pod:"nothing"*'],
+    ["pod:*or*", 'pod:*"or"*'],
+    ["pod:in(and, or)", 'pod:in("and","or")'],
+    ["!pod:*", "!(pod:*)"],
+  ];
+  for (const [query, sent] of cases) expect([query, counted(query)]).toEqual([query, sent]);
+});
+
+test("이름의 값도 글과 같은 규칙으로 푼다: 따옴표와 역슬래시가 아닌 이스케이프는 어느 자리에서도 저장소로 가지 않는다", () => {
+  for (const escape of ["\\x2d", "\\u002d", "\\t"]) for (const query of [
+    `pod:"web${escape}0"`, `pod:'web${escape}0'`, `pod:"web${escape}"*`, `pod:*"${escape}0"*`, `pod:="web${escape}0"`, `pod:~"web${escape}.*"`, `pod:!~"web${escape}.*"`, `pod:(web-1 or "web${escape}0")`,
+    `pod:in(web-1, "web${escape}0")`, `pod:contains_any("web${escape}0")`, `pod:i("web${escape}0")`, `pod:exact("web${escape}0")`, `pod:re("web${escape}.*")`,
+    `{pod="web${escape}0"}`, `{pod!~"web${escape}.*"}`, `{pod in ("web${escape}0")}`, `{pod not_in (web-1, "web${escape}0")}`, `_stream:{pod=~"web${escape}.*"}`,
+  ]) expect([query, counted(query)]).toEqual([query, "거절: log_count_form"]);
+});
+
+test("닫는 괄호 뒤에는 빈칸이나 and, or가 있어야 한다", () => {
+  for (const query of ["pod:in(web)error", "pod:exact(web)timeout", "pod:(web-0)error", "(error)timeout", "(error)(timeout)", "(error)!timeout", '(error)"timeout"', "(error)-timeout", "(error)android", '{namespace="web"}error', '{namespace="web"}(error)', "pod:in(web)pod:web-0", "((error)timeout)"]) expect([query, counted(query)]).toEqual([query, "거절: log_count_form"]);
+  const cases: readonly (readonly [string, string])[] = [
+    ["pod:in(web) error", '(pod:in("web") and "error")'],
+    ["pod:exact(web)and timeout", '(pod:exact("web") and "timeout")'],
+    ["(error)or(timeout)", '("error" or "timeout")'],
+    ["((error) (timeout))", '("error" and "timeout")'],
+    ["error and (timeout or panic)", '("error" and ("timeout" or "panic"))'],
+    ["a or b and c", '("a" or ("b" and "c"))'],
+    ["(a or b) and (c)", '(("a" or "b") and "c")'],
   ];
   for (const [query, sent] of cases) expect([query, counted(query)]).toEqual([query, sent]);
 });
 
 const PARTIAL = [
+  "error (timeout or panic)",
   "err*", '"err"*', "'err'*", '`err`*', "*rro*", '*"rro"*', "err *rro*", "_msg:*", '~"err.*"', '_msg:~"err.*"', '_msg:!~"err.*"', '_msg:="err"', '_msg:="err"*', '_msg:!="err"', '_msg:>"e"', '_msg:<="e"',
   "(err*)", "!(err*)", "not err*", "!!err*", "_msg:(error or err*)", '_msg:(error or ~"e")', '"_msg":err*', "'_msg':err*", "level:err*", 'level:~"e.*"', '"level":="e"*', "error and (timeout or (disk and ful*))", WEB + " err*", "pod:web-0 err*",
   "i(err*)", "i(error)", "_msg:i(err*)", "_msg:I (err*)", 're("e.*")', '_msg:re("e")', "exact(err*)", '_msg:string_range("a","f")', "_msg:len_range(5,9)", "len_range (5, 9)", "_msg:range(1,9)", "level:range(1,9)", 'seq("a","b")', "_msg:in(error)", "_msg:contains_any(err*)",
@@ -82,9 +119,10 @@ test("글을 낱말의 일부로 세는 꼴은 괄호, 아니다, 칸의 이름,
 });
 
 test("파이프와 모르는 꼴은 이름을 나눠 거절한다: 이름의 칸에 넣은 하위 질의와 다른 칸, 칸 이름의 별표, 숫자와 시각의 범위", () => {
-  for (const query of ["* | stats count() c", "error | uniq by (_msg)", "error | filter timeout", '* | filter _msg:~"e"', "* | extract \"a<b>\"", "* | rename _msg as pod", "* | copy _msg pod", "error | count()"]) expect([query, counted(query)]).toEqual([query, "거절: log_count_pipe"]);
+  for (const query of ["* | stats count() c", "error | uniq by (_msg)", "error | filter timeout", '* | filter _msg:~"e"', "* | extract \"a<b>\"", "* | rename _msg as pod", "* | copy _msg pod", "error | count()", "a or b | filter c"]) expect([query, counted(query)]).toEqual([query, "거절: log_count_pipe"]);
   for (const query of [
     'pod:in(_msg:~"e" | fields pod)', "pod:in(error | fields pod)", "pod:in(*)", "pod:in()", '_stream_id:in(_msg:~"e" | fields _stream_id)', "pod:eq_field(_msg)", "pod:lt_field(_msg)", "pod:len_range(1,5)", 'pod:string_range("a","b")', 'pod:>"a"', 'pod:(_msg:~"e")', "pod:web-0:x", "pod:web*b", "pod:*web",
+    "pod:not", "pod:not*", "pod:NOT*", "pod:or*", "pod:and*", "pod:(web-0 or not*)", "not*", "error or*", "error and*", "error not*",
     '"_m*":error', '"":error', "_stream_id:0000", '_stream:"web"', "_time:[2026-01-02T00:00:00Z, 2026-01-02T01:00:00Z]", "_time:>5m", "_time:day_range[08:00, 18:00]", "_time:5m offset 1h", "_time:(5m)", "_time:5m*",
     '{_msg=~"e.*"}', '{level=~"e.*"}', '{app="web"}', '{"_msg"=~"e"}', '{namespace="web"', "{}", "{namespace}", '{namespace="web" pod="x"}', "(error", "error)", "()", "error and", "or error", "error or or timeout", "not", "and", "error & timeout", '"error"timeout', 'error"timeout"', "error, timeout", "😀", "a:b:c", "# error",
     "(".repeat(40) + "error" + ")".repeat(40), "!".repeat(40) + "error",
@@ -102,6 +140,6 @@ test("정한 오류 구절 스무 개는 글자 그대로 가고, 한 글자라�
 });
 
 test("글을 보는 모드의 줄 수 세기는 질의를 고치지 않고, 거절도 그대로다", () => {
-  for (const query of ["err*", '_msg:~"e.*"', " error  timeout ", "* | stats by (pod) count() c", '{app="web"}', "i(error)", "_msg:len_range(5,9)", "(error"]) expect([query, counted(query, true)]).toEqual([query, query]);
+  for (const query of ["err*", '_msg:~"e.*"', " error  timeout ", "* | stats by (pod) count() c", '{app="web"}', "i(error)", "_msg:len_range(5,9)", "(error", "error | filter timeout", "pod:not*", 'pod:"web\\x2d0"', "pod:in(web)error"]) expect([query, counted(query, true)]).toEqual([query, query]);
   expect(counted("error | count()", true)).toBe("거절: query_unproven");
 });
