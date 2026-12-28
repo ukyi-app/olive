@@ -8,7 +8,7 @@ import { afterEach, expect, test } from "bun:test";
 import { createHash, createPublicKey } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { UNASSIGNED_PHASE } from "../../src/body/config.ts";
+import { instructionFor, UNASSIGNED_PHASE } from "../../src/body/config.ts";
 import { createBriefInbox } from "../../src/executor/brief-inbox.ts";
 import { createCredentialInbox } from "../../src/executor/credential-inbox.ts";
 import { ExecutorLink } from "../../src/executor/link.ts";
@@ -113,8 +113,8 @@ function workerExecutor(w: World, port: number, { store, key }: Identity, policy
 }
 
 // 진단을 켠 감독과 세션, 진단 실행기가 모두 붙어 말을 받을 수 있는 상태.
-async function scene(over: { settings?: Partial<typeof SETTINGS>; worker?: "attached" | "absent" | "other_policy" | "other_profile" | "unregistered"; pod?: boolean; disk?: ResultDisk; accountRecord?: boolean; memoKeep?: "on"; searchMemory?: boolean; knowledge?: true; memory?: true; bodyKnowledge?: true; switchingIn?: object; starts?: true } = {}) {
-  const w = world(undefined, { ...(over.memory === undefined ? {} : { memory: over.memory }), ...(over.bodyKnowledge === undefined ? {} : { knowledge: over.bodyKnowledge }), ...(over.starts === undefined ? {} : { starts: over.starts }) });
+async function scene(over: { settings?: Partial<typeof SETTINGS>; worker?: "attached" | "absent" | "other_policy" | "other_profile" | "unregistered"; pod?: boolean; disk?: ResultDisk; accountRecord?: boolean; memoKeep?: "on"; searchMemory?: boolean; knowledge?: true; memory?: true; memos?: true; bodyKnowledge?: true; switchingIn?: object; starts?: true } = {}) {
+  const w = world(undefined, { ...(over.memory === undefined ? {} : { memory: over.memory }), ...(over.memos === undefined ? {} : { memos: over.memos }), ...(over.bodyKnowledge === undefined ? {} : { knowledge: over.bodyKnowledge }), ...(over.starts === undefined ? {} : { starts: over.starts }) });
   const storeId = await firstBoot(w);
   const id = await workerIdentity();
   const kind = over.worker ?? "attached";
@@ -467,7 +467,9 @@ test("진단을 이은 조립의 답 글: 짚은 비밀은 가리고, 짚지 못
 }, 60_000);
 
 test("지난 일 찾기: 끝난 진단의 메모를 다음 말의 턴에서 찾아 받는다. 범위를 고르지 않으면 메모의 글이 없고, 찾은 글은 감독의 기록에 없다", async () => {
-  const s = await scene({ memoKeep: "on", searchMemory: true, memory: true });
+  const s = await scene({ memoKeep: "on", searchMemory: true, memory: true, memos: true });
+  // 켠 낱말이 본체 init의 인자를 지나 Claude가 받는 지시까지 간다.
+  expect(modelResults(s.w).filter(({ source }) => source === "instruction").map(({ sha }) => sha)).toEqual([createHash("sha256").update(instructionFor({ memory: true, memos: true })).digest("hex")]);
   const first = await s.sup.front.submit([ask("정상 어제 파드가 왜 다시 떴나"), RESULT, SAY]);
   await said(s.sup, first.jobId);
   await until(() => s.sup.log.all().some((e) => e.event === "memo_keep" && e.fields.outcome === "kept"), "담긴 메모");

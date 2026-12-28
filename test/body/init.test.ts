@@ -507,6 +507,28 @@ test("지난 일 찾기를 켠 본체의 지시: 끈 지시에 할 수 있는 �
   }
 });
 
+test("앞의 진단을 메모에서도 찾게 켠 본체의 지시: 끈 지시와 다른 것은 결과가 세션에 없을 때의 말뿐이고, 끈 본체의 그 말은 글자까지 그대로다", () => {
+  const LOST = "길어도 되지만 표는 쓰지 않는다. 그 결과가 이 세션에 없으면 다른 데서 찾지 않고, 남아 있지 않다고 하고 다시 조사할지 묻는다.\n";
+  for (const base of [{ memory: true }, { memory: true, starts: true }, { memory: true, knowledge: true, starts: true, remember: true }, { changes: "author", reading: true, memory: true }, { changes: "publish", reading: true, pulls: true, memory: true, knowledge: true, starts: true, remember: true }] as const) {
+    const [off, on] = [instructionFor(base), instructionFor({ ...base, memos: true })];
+    expect([base, off.split(LOST).length, on.includes(LOST)]).toEqual([base, 2, false]);
+    const changed = on.split("\n").filter((line, at) => line !== off.split("\n")[at]);
+    expect([base, changed.length, on.split("\n").length]).toEqual([base, 1, off.split("\n").length]);
+    const [kept, more] = changed[0]!.split("길어도 되지만 표는 쓰지 않는다. ") as [string, string];
+    expect(on.replace(`${more}\n`, () => LOST.replace("길어도 되지만 표는 쓰지 않는다. ", ""))).toBe(off);
+    expect(kept).toStartWith("- request가 앞의 진단을 자세히 알려 달라고 하면 새로 맡기지 않고 이 세션에 남은 그 결과로 답한다.");
+    // 세션의 결과가 먼저이고, 없을 때만 메모다. 메모에 없어도 다른 데서 찾지 않는 것은 끈 본체와 같다.
+    expect(more).toMatch(/^그 결과가 이 세션에 없으면 `search_memory`의 scope "memos"에서 찾아 답한다\./);
+    for (const part of ["본 곳이 없으니 지어내지 않는다", "거기서도 찾지 못하면 다른 데서 찾지 않는다", "다시 조사할지 묻는다"]) expect(more, part).toContain(part);
+    // 다 보지 못한 답과 읽지 못한 답에는 남아 있지 않다고 하지 않는다.
+    expect(more).toContain("`found`가 비고 `unseen`이 0이거나 `memos_not_kept`이면, 까닭과 함께 남아 있지 않다고 하고");
+    expect(claudeArgvFor({ ...base, memos: true }).map((arg) => (arg === on ? BODY_INSTRUCTION : arg))).toEqual([...CLAUDE_ARGV]);
+  }
+  // 지시에 적은 범위와 거절은 감독에 있는 이름이다.
+  expect(SEARCH_SCOPES).toContain("memos");
+  expect(SEARCH_REFUSALS).toContain("memos_not_kept");
+});
+
 test("지식 글 찾기를 켜지 않은 본체의 지시에는 지식 글 이야기가 없고, 켜면 지난 일 찾기의 절에 그 줄들만 더한다", () => {
   for (const base of [{ memory: true }, { memory: true, starts: true }, { changes: "author", reading: true, memory: true }, { changes: "publish", reading: true, pulls: true, memory: true, starts: true }] as const) {
     const [off, on] = [instructionFor(base), instructionFor({ ...base, knowledge: true })];
@@ -805,6 +827,9 @@ test("본체 init: 자격 소켓을 연 쪽이 제어 uid가 아니면 값을 �
 test("본체 init: 고정 인자 넷이 없거나, 뒤의 켜는 낱말이나 꼴이 틀리면 81이다", async () => {
   const run = Bun.spawnSync([process.execPath, ENTRY, "/relay", "/body", "/claude"], { env: { PATH: process.env.PATH ?? "" } });
   expect(run.exitCode).toBe(BODY_EXIT.config);
+  // 찾기 없이 메모의 낱말만 준 본체는 뜨지 않는다.
+  const alone = Bun.spawnSync([process.execPath, ENTRY, "/relay", "/body", "/claude", "65532", "memos"], { env: { PATH: process.env.PATH ?? "" } });
+  expect([alone.exitCode, alone.stderr.toString()]).toEqual([81, "olive body-init: 인자가 틀렸다(memos)\n"]);
   expect(bodySettingsFromArgv(["/r", "/b", "/c", "65532"])).toEqual({ ok: true, settings: { relayDir: "/r", bodyDir: "/b", claudeBin: "/c", controlUid: 65532 } });
   // 뒤의 낱말은 고치는 일을 어디까지 켜는지 하나와, 맨 끝의 격리 읽기다. 따로 켜진다. 연결기는 본체 init의 cmdline에서 같은 해석으로 읽는다.
   expect(bodySettingsFromArgv(["/r", "/b", "/c", "65532", "author"])).toEqual({ ok: true, settings: { relayDir: "/r", bodyDir: "/b", claudeBin: "/c", controlUid: 65532, changes: "author" } });
@@ -845,7 +870,16 @@ test("본체 init: 고정 인자 넷이 없거나, 뒤의 켜는 낱말이나 �
     { ok: true, settings: { ...fixed, changes: "publish", reading: true, pulls: true, memory: true, starts: true } },
   ]);
   for (const more of [["reply-start", "pull-review"], ["reply-start", "search-memory"], ["reply-start", "reply-start"], ["Reply-start"], ["start"]]) expect([more, words(...more).ok]).toEqual([more, false]);
-  // 지식 글 찾기의 낱말은 지난 일 찾기의 바로 뒤이고 그것이 있어야 한다.
+  // 메모의 낱말은 지난 일 찾기의 바로 뒤이고 그것이 있어야 한다.
+  expect([words("search-memory", "memos"), words("search-memory", "memos", "reply-start"), words("search-memory", "memos", "knowledge"), words("publish", "reading", "pull-review", "search-memory", "memos", "knowledge", "reply-start", "remember")]).toEqual([
+    { ok: true, settings: { ...fixed, memory: true, memos: true } },
+    { ok: true, settings: { ...fixed, memory: true, memos: true, starts: true } },
+    { ok: true, settings: { ...fixed, memory: true, memos: true, knowledge: true } },
+    { ok: true, settings: { ...fixed, changes: "publish", reading: true, pulls: true, memory: true, memos: true, knowledge: true, starts: true, remember: true } },
+  ]);
+  for (const more of [["memos"], ["author", "memos"], ["publish", "reading", "pull-review", "memos"], ["memos", "reply-start"], ["search-memory", "reply-start", "memos"], ["search-memory", "knowledge", "memos"], ["search-memory", "memos", "memos"]]) expect([more, words(...more)]).toEqual([more, { ok: false, problem: "memos" }]);
+  for (const more of [["memos", "search-memory"], ["memos", "knowledge"], ["memos", "search-memory", "knowledge"], ["search-memory", "memos", "remember"], ["search-memory", "Memos"], ["search-memory", "memo"]]) expect([more, words(...more).ok]).toEqual([more, false]);
+  // 지식 글 찾기의 낱말은 지난 일 찾기의 뒤이고 그것이 있어야 한다.
   expect([words("search-memory", "knowledge"), words("search-memory", "knowledge", "reply-start"), words("publish", "reading", "pull-review", "search-memory", "knowledge", "reply-start")]).toEqual([
     { ok: true, settings: { ...fixed, memory: true, knowledge: true } },
     { ok: true, settings: { ...fixed, memory: true, knowledge: true, starts: true } },
@@ -867,6 +901,7 @@ test("본체 init: 고정 인자 넷이 없거나, 뒤의 켜는 낱말이나 �
   expect([on("pull-review"), on("author", "reading", "pull-review"), cmdline("pull-review")]).toEqual([{ pulls: true }, { changes: "author", reading: true, pulls: true }, {}]);
   expect([on("search-memory"), on("author", "search-memory"), cmdline("search-memory")]).toEqual([{ memory: true }, { changes: "author", memory: true }, {}]);
   expect([on("reply-start"), on("reading", "reply-start"), on("search-memory", "reply-start"), cmdline("reply-start")]).toEqual([{ starts: true }, { reading: true, starts: true }, { memory: true, starts: true }, {}]);
+  expect([on("search-memory", "memos"), on("search-memory", "memos", "knowledge", "reply-start", "remember"), on("memos"), on("search-memory", "knowledge", "memos"), cmdline("search-memory", "memos")]).toEqual([{ memory: true, memos: true }, { memory: true, memos: true, knowledge: true, starts: true, remember: true }, {}, {}, {}]);
   expect([on("search-memory", "knowledge"), on("search-memory", "knowledge", "reply-start"), on("knowledge"), cmdline("search-memory", "knowledge")]).toEqual([{ memory: true, knowledge: true }, { memory: true, knowledge: true, starts: true }, {}, {}]);
   expect([on("search-memory", "knowledge", "remember"), on("search-memory", "remember"), on("remember"), cmdline("search-memory", "knowledge", "remember")]).toEqual([{ memory: true, knowledge: true, remember: true }, {}, {}, {}]);
   expect(bodySettingsFromArgv(["r", "/b", "/c", "1"])).toEqual({ ok: false, problem: "relay_dir" });
