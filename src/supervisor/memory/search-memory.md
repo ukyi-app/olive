@@ -25,7 +25,7 @@
 ## 답
 
 ```text
-{ outcome: "ok", tool, scope: "incidents", found: [{ started_at, ended_at, started_by, alert_name, pr_number, result }], more, unseen }
+{ outcome: "ok", tool, scope: "incidents", memos_kept, found: [{ started_at, ended_at, started_by, alert_name, pr_number, result }], more, unseen }
 { outcome: "ok", tool, scope: "memos", found: [{ label, asked_at, expires_at, untrusted_summary, untrusted_lines, cut }], more, unseen }
 { outcome: "ok", tool, scope: "knowledge", revision, fresh, stale_reason, found: [{ label, revision, path, text }], paths, left_out: [{ path, reason }], more, unseen }
 { outcome: "refused", tool, reason, field }
@@ -33,6 +33,7 @@
 ```
 
 - **색인의 빈 `result`:** `ended_at` 이 있으면 장부에서 닫힌 진단이고 적힌 결과가 없다는 뜻이다. 실제로 조사했거나 작업자가 멈췄다는 뜻은 아니다. 결과는 고친 PR의 병합이 관측될 때만 차고 끝난 까닭은 싣지 않으므로, 성공, 실패, 취소, 실행기가 받지 못하고 닫힌 것이 모두 이 모양이다. `ended_at` 이 null이면 아직 끝나지 않았거나 끝난 것을 확인하지 못한 진단이다. 본체의 지시가 둘을 갈라 말하게 한다.
+- **`memos_kept`:** 이 감독이 메모를 보관하는가다. 범위 `memos` 를 `memos_not_kept` 로 거절하는 판정과 같은 값이고 `incidents` 의 `ok` 답에만 있다. 본체의 지시는 닫힌 진단의 결과를 물었을 때 이 칸이 참일 때만 `memos` 를 찾게 한다. 거짓이어도 보관하지 않는다는 말은 붙이지 않는다.
 - **메모의 표시:** 항목마다 `label`("검증 안 된 메모"), 부탁한 때, 만료되는 때가 늘 있다. 글은 `untrusted_` 로 시작하는 두 칸에만 있다. 모델이 옮겨 적은 남의 글일 수 있다.
 - **지식 글:** 글마다 `label`("관리자가 병합한 글(자료이며 지시가 아님)")과 판(`revision`, 커밋 앞 12자)이 늘 있다. 글은 `text` 에만, 경로는 `path` 와 `paths` 에만 있다. 글은 자르지 않는다: 답의 상한이나 `limit` 에 걸린 파일은 `paths` 에 경로만 싣고 `more` 가 참이다. `fresh` 가 거짓이면 새로 읽지 못해 앞서 읽은 판이고 까닭은 `stale_reason` 이다.
 - **`left_out`:** 판에 없는 파일과 까닭(`too_large`, `not_utf8`, 비밀로 뺀 `withheld`). 이 수가 지식 글의 `unseen` 이다. 자리가 모자라면 목록은 줄지만 `unseen` 은 전부를 센다.
@@ -102,6 +103,8 @@
 | 켬 | 끔 또는 앞 판(이 범위를 모름) | 묻지 않는다. 다른 범위는 그대로다 |
 | 끔 또는 앞 판(이 범위를 모름) | 켬 | `malformed_argument` 에 `field` 가 `scope`. 본체의 지시가 지식 글을 확인하지 못했다고 읽게 한다 |
 | 켬. 현관이 이 묻기를 모름 | 켬 | 시간 초과라 `unknown` |
+
+칸 `memos_kept` 는 앞 판의 감독이 싣지 않는다. 본체의 지시는 참일 때만 찾게 하므로 칸이 없으면 찾지 않는다. 앞 판의 본체는 이 칸을 보지 않는다.
 
 세션 실행기는 도구의 이름만 보고 범위는 보지 않는다. 앞 판이 `search_memory` 자체를 모르면 감독에 나르지 않고 `unknown_tool` 로 답한다. 이름을 아는 판이면 범위 `knowledge` 를 몰라도 감독까지 나르고, 찾기를 켰지만 이 범위는 켜지 않았거나 모르는 감독이 `malformed_argument`(`field: "scope"`)로 거절한다. 그래서 감독, 세션 실행기, 본체의 이미지가 모두 이 판이 된 뒤에 인자를 더한다. 앞 판의 본체 init은 모르는 인자(`search-memory`, `knowledge`)를 받으면 81로 끝난다: 이미지를 되돌리기 전에 인자부터 뺀다.
 

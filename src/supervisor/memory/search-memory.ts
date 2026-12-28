@@ -80,7 +80,8 @@ export interface FoundKnowledge {
   readonly text: string;
 }
 type Found =
-  | { readonly scope: "incidents"; readonly found: readonly FoundIncident[] }
+  // memos_kept: 이 감독이 메모를 보관하는가. 거짓이면 범위 memos는 memos_not_kept로 거절된다. 본체가 부르기 전에 알게 여기 싣는다.
+  | { readonly scope: "incidents"; readonly memos_kept: boolean; readonly found: readonly FoundIncident[] }
   | { readonly scope: "memos"; readonly found: readonly FoundMemo[] }
   | {
       readonly scope: "knowledge";
@@ -302,7 +303,7 @@ export function createSearchMemory(deps: SearchMemoryDeps): SearchMemory {
         result: outcome,
       }),
     );
-    return { outcome: "ok", tool: SEARCH_MEMORY, scope: "incidents", found, more: hits.length > found.length, unseen: read.value.total - rows.length + (searching ? nameless : 0) };
+    return { outcome: "ok", tool: SEARCH_MEMORY, scope: "incidents", memos_kept: deps.memosKept, found, more: hits.length > found.length, unseen: read.value.total - rows.length + (searching ? nameless : 0) };
   }
 
   async function memos(facts: ToolCallFacts, owner: string, query: Query, nowAt: SearchClock, waitedMs: number, connected: () => boolean): Promise<SearchAnswer> {
