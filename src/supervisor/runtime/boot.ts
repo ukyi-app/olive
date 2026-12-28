@@ -1327,6 +1327,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
           current: currentLink,
           now: ledgerClock,
           floor: () => shared.floor(),
+          unheard: () => toolCalls?.unheard() ?? [],
           random: deps.random,
           observe: (note) => log("blocked_notice", { step: note.step, outcome: note.outcome, reason: note.reason }),
         });

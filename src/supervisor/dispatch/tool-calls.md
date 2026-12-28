@@ -4,7 +4,7 @@
 
 ```ts
 createToolCalls(ports: ToolCallPorts): ToolCalls
-ToolCalls = { onCall(connection, verified); onValue(connection, value); unfinished(now): boolean; stop(): Promise<void> }
+ToolCalls = { onCall(connection, verified); onValue(connection, value); unheard(): readonly string[]; unfinished(now): boolean; stop(): Promise<void> }
 ToolHandler = (facts: ToolCallFacts, args: unknown, waitedMs: number, connected: () => boolean) => Promise<unknown>   // 결과 JSON. 던지면 unknown. waitedMs는 메타를 받은 때부터 처리기 앞까지 쓴 시간(값 틀과 영수증을 기다린 시간), connected는 그 호출이 온 연결이 지금도 인정되는가
 ToolCallFacts = { runId, session: { id, generation }, inputJobId: string | null, callId, receivedAt }   // receivedAt은 감독이 메타를 받은 때. 그때 시계를 읽지 못했으면 봉투의 issued_at
 ```
@@ -40,6 +40,14 @@ ToolCallFacts = { runId, session: { id, generation }, inputJobId: string | null,
 ## 끝나지 않은 호출
 
 `unfinished(now)`는 시한이 남은 메타가 값을 기다리거나 처리 중인 호출(답을 싣기 전까지)이 있으면 참이다. 이벤트 루프를 막는 곁일(계정에 적기, `accounts/account-judge.md` "실패를 적는 곳")이 시작 전에 본다: 막힌 사이에 시한이 지나면 제때 온 값도 `value_missing`이 된다. 읽기만 하고 시한이 지난 메타를 거두지 않는다.
+
+## 본체가 받지 못한 부탁
+
+`unheard()`는 `start_worker`의 답에 실은 부탁의 `ref` 가운데 본체가 그 답을 받았다는 근거가 없는 것이다. 끝맺지 못한 말의 안내가 읽는다(`session-loop.md` "앞 세션이 끝맺지 못한 말의 안내").
+
+- **쓴 것(`written`)은 받은 것이 아니다.** 상대가 이미 놓은 연결에도 쓰기는 성공한다. 그래서 답을 쓴 연결로 다음 호출의 값이 오거나, 어느 연결로든 그 `ref`를 든 호출이 와야 받은 것으로 친다. 본체는 답을 기다린 뒤에 다음 도구를 부른다.
+- **쓰지 못한 답(`not_sent`)은 같은 연결의 다음 호출로 풀리지 않는다.** 다시 부른 `start_worker`가 같은 `ref`를 답으로 내면 그 답을 쓴 연결로 다시 센다.
+- 메모리에만 있다. 감독이 다시 뜨면 빈다.
 
 ## 원문
 

@@ -130,7 +130,7 @@ async function scene(over: { settings?: Partial<typeof SETTINGS>; worker?: "atta
   const containers = pod === null ? [bodyInit(w), sessionExecutor(w, port)] : [];
   await running(sup);
   if (worker !== null) await until(() => sup.log.all().some((e) => e.event === "worker_executors" && e.fields.missing === ""), "붙은 진단 실행기");
-  return { w, sup, worker, port, boot, containers, attach: () => workerExecutor(w, port, id) };
+  return { w, sup, worker, port, relay, boot, containers, attach: () => workerExecutor(w, port, id) };
 }
 
 const outputs = (sup: Supervisor, jobId: string) => sup.front.received.all().filter((e) => e.header.action === "reply_candidate" && (e.body as { input_job_id?: unknown }).input_job_id === jobId);
@@ -306,6 +306,38 @@ test("진단이 도는 동안 감독이 다시 뜸: 도는 실행이 자리를 �
   expect(await told(sup2, input.jobId)).toEqual([INTERRUPTED]);
   expect(s.worker!.launcher.spawned).toBe(2);
 }, 90_000);
+
+// 감독은 부탁을 적고 답도 썼지만 본체는 받지 못한 채 연결이 끊긴다. 끊긴 동안 같은 인자로 다시 부른 것도 모름이다.
+for (const [name, after, expected] of [
+  ["못 맡겼다고 마지막 답을 하고 세션이 바뀌면 안내가 나가지 않는다", [["request_reply", { text: "진단을 맡겼는지 확인할 수 없다" }]], ["진단을 맡겼는지 확인할 수 없다"]],
+  ["다시 붙은 뒤 다시 불러 답을 받고 시작만 알린 채 세션이 바뀌면 안내가 하나 나간다", [ask("잃은 질문"), STARTED], ["조사를 시작했다", INTERRUPTED]],
+] as const) {
+  test(`start_worker의 답을 잃음: ${name}`, async () => {
+    const s = await scene({ worker: "absent" });
+    const plan = (calls: readonly unknown[], file: string) => writeFileSync(join(s.w.model.plans, file), JSON.stringify({ calls }));
+    const input = await s.sup.front.submit([]);
+    await until(() => arrivals(s.w, input.bytes) === 1, "본체에 간 말");
+    await s.sup.log.next((e) => e.event === "session_receipt" && e.fields.inputJobId === input.jobId && e.fields.kind === "applied", "입력의 반영");
+    s.relay.mute();
+    plan([ask("잃은 질문"), ask("잃은 질문")], "lost.json");
+    await until(() => s.sup.log.all().some((e) => e.event === "tool_call" && e.fields.kind === "answer" && e.fields.tool === "start_worker"), "감독이 쓴 답");
+    expect(s.sup.log.all().filter((e) => e.event === "tool_call" && e.fields.kind === "answer").map((e) => e.fields.outcome)).toEqual(["written"]);
+    const hellos = () => count(s.sup.log.all(), (e) => e.event === "hello");
+    const before = hellos();
+    s.relay.cut();
+    await until(() => answers(s.w, "start_worker").length === 2, "두 부름의 끝");
+    expect(answers(s.w, "start_worker").map((answer) => answer.outcome)).toEqual([undefined, undefined]);
+    expect(waiting(s.sup)).toHaveLength(1);
+    await until(() => hellos() > before, "다시 붙은 세션 실행기");
+    plan(after, "after.json");
+    expect(await said(s.sup, input.jobId)).toBe(expected[0]);
+    await replaceSession(s);
+    const next = await s.sup.front.submit([["request_reply", { text: "다음 답" }]]);
+    expect(await said(s.sup, next.jobId)).toBe("다음 답");
+    expect(await told(s.sup, input.jobId)).toEqual([...expected]);
+    expect(waiting(s.sup)).toHaveLength(1);
+  }, 90_000);
+}
 
 // 돌아온 감독은 앞 감독이 시작한 실행의 임대를 늘리지 않는다. 그 실행이 이어지는 것은 남은 임대(RUN_LEASE_MAX_MS) 안에 끝날 때까지다.
 for (const finishes of ["감독이 없는 사이", "감독이 돌아온 뒤 남은 임대 안에"] as const) {

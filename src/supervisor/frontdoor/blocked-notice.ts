@@ -21,11 +21,11 @@
 // 함정: 열린 안내는 먼저 공유 시계의 하한으로 찾는다. 시계를 읽으면 낼 안내가 없는 감독의 박자까지 하한을 올린다. 하한은 벽시계보다 늦을 수 있어, 이어 물을
 // 것이 있을 때만 시계를 읽고 다시 거른다: 만료된 안내가 자리를 쓰면 아직 열린 안내가 다음 박자로 밀려 만료된다.
 import { createHash } from "node:crypto";
-import type { Ledger } from "../../ledger/index.ts";
+import type { FrontDoorReplyCandidate, Ledger } from "../../ledger/index.ts";
 import { FAILURE_NOTICES, LEFT_NOTICES } from "../../session/turn-report.ts";
 import type { AccountHold } from "../accounts/fixed.ts";
 import { DAILY_ROTATION } from "../dispatch/session-loop.ts";
-import { createReplyCandidates, replyContent, type ReplyDeps, replyFinished, type ReplyOutcome, replyReady, replyReason } from "./reply-candidates.ts";
+import { createReplyCandidates, issuedPurpose, replyContent, type ReplyDeps, replyFinished, type ReplyOutcome, replyReady, replyReason } from "./reply-candidates.ts";
 
 const FRONT_DOOR = "front-door";
 
@@ -74,10 +74,15 @@ const FAILED_DIGESTS = Object.values(FAILURE_NOTICES)
   .flatMap((text) => [text, ...Object.values(LEFT_NOTICES).map((left) => `${text} ${left}`)])
   .map((text) => createHash("sha256").update(replyContent(text) as Uint8Array).digest("hex"));
 
+// 시작을 알린 글인가. 시작 구분이 꺼진 감독은 그 글도 답으로 내므로 답으로 읽힌다: 그때는 아직 끝나지 않은 일이 끊긴 말임을 말해 준다.
+const isStart = (reply: FrontDoorReplyCandidate) => issuedPurpose(reply, reply.requestDigest) === "start";
+
 export type BlockedNoticeDeps = Omit<ReplyDeps, "ledger" | "reads"> & {
   readonly ledger: ReplyDeps["ledger"] & Pick<Ledger, "peekNoticeInputs" | "peekOpenNotices" | "peekInterruptedInput" | "peekReplyReads">;
   // 공유 시계의 지금 하한. 하한을 올리지 않는다. 0은 아직 아무도 시각을 읽지 않은 것이다.
   readonly floor: () => number;
+  // 맡겼다는 답을 본체가 받았다는 근거가 없는 부탁(dispatch/tool-calls.ts).
+  readonly unheard: () => readonly string[];
   // 기록 한 줄. 갈래 이름뿐이다(글과 job_id 없음). 던져도 무시한다.
   readonly observe?: (note: BlockedNoticeNote) => void;
 };
@@ -133,7 +138,7 @@ export function createBlockedNotice(deps: BlockedNoticeDeps): BlockedNotice {
   function interrupted(): void {
     const at = deps.floor();
     if (at === 0) return;
-    const read = deps.ledger.peekInterruptedInput({ sender: FRONT_DOOR, at, withinMs: INTERRUPTED_WITHIN_MS, fixedDigests: FAILED_DIGESTS });
+    const read = deps.ledger.peekInterruptedInput({ sender: FRONT_DOOR, at, withinMs: INTERRUPTED_WITHIN_MS, fixedDigests: FAILED_DIGESTS, unheardRefs: deps.unheard(), isStart });
     if (!read.known || read.value === null || !ready(read.value.inputJobId) || !replyReady(deps)) return;
     const text = interruptedText(read.value.published);
     call("interrupted", [read.value.inputJobId], (inputJobId) => replies.answer({ inputJobId, callKey: { producer: "tool", key: inputJobId }, text }));
