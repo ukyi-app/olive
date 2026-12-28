@@ -1,22 +1,24 @@
-// 쓸 계정이 없는 동안의 고정 안내(frontdoor/blocked-notice.ts): 실제 장부, 실제 파일 보관소, 실제 세션 박자에 흉내 낸 링크를 붙여, 어느 말에 글이 몇 개
+// 쓸 계정이 없는 동안과 세션이 바뀐 뒤의 고정 안내(frontdoor/blocked-notice.ts): 실제 장부, 실제 파일 보관소, 실제 세션 박자에 흉내 낸 링크를 붙여, 어느 말에 글이 몇 개
 // 나가고 어느 말이 대기에 남는지 본다. 고르기의 답은 시험이 준다(실제 고르기를 지나는 길은 ../runtime/boot-test-reply-loopback.test.ts). ID와 시각은 지어낸 값이다.
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
-import type { HandshakeState, JobRef, JobStatus, LookupOutcome } from "../../../src/contract/v2/index.ts";
+import { type HandshakeState, type JobRef, type JobStatus, type LookupOutcome } from "../../../src/contract/v2/index.ts";
 import type { FrontDoorInputSubmitInput, Ledger } from "../../../src/ledger/index.ts";
 import { WAITING_NOTICES } from "../../../src/session/input.ts";
 import { ACCOUNT_WAITS, type AccountHold, type AccountRef } from "../../../src/supervisor/accounts/fixed.ts";
 import { type SessionLoopPorts, sessionTick } from "../../../src/supervisor/dispatch/session-loop.ts";
-import { type BlockedNoticeNote, createBlockedNotice, NOTICE_BACKOFF_MAX_BEATS, NOTICE_MAX, noticeText } from "../../../src/supervisor/frontdoor/blocked-notice.ts";
+import { type BlockedNoticeNote, createBlockedNotice, INTERRUPTED_HEAD, INTERRUPTED_WITHIN_MS, interruptedText, NOTICE_BACKOFF_MAX_BEATS, NOTICE_MAX, noticeText } from "../../../src/supervisor/frontdoor/blocked-notice.ts";
 import type { FrontDoorLink } from "../../../src/supervisor/frontdoor/link.ts";
 import { maskForPublic } from "../../../src/supervisor/frontdoor/public-check.ts";
-import { ledgerReplyClosures, replyContent } from "../../../src/supervisor/frontdoor/reply-candidates.ts";
+import { createReplyCandidates, ledgerReplyClosures, replyContent, type ReplyPurpose } from "../../../src/supervisor/frontdoor/reply-candidates.ts";
+import { REPLY_WITHHELD_NOTICE } from "../../../src/supervisor/frontdoor/reply-tool.ts";
 import { createTestReply, TEST_REPLY_TEXT, type TestReplyNote } from "../../../src/supervisor/frontdoor/test-reply.ts";
 import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
 import { sweepReplies } from "../../../src/supervisor/scheduler/result-store.ts";
-import { beginSession, digest, id, must, NOW, open, ready, SESSION_EXECUTOR, tempDir, tempPath } from "../../ledger/helpers.ts";
+import { beginSession, digest, from, id, must, NOW, open, ready, sendOutput, SESSION_EXECUTOR, tempDir, tempPath } from "../../ledger/helpers.ts";
+import { FIXED_NOTICES } from "../../session/notices.ts";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -728,4 +730,340 @@ test("등록에 남은 바이트가 그 글의 B-F04 바이트다", async () => 
   await s.beat();
   const [stored] = files(s.dir);
   expect(readFileSync(join(stored!.parentPath, stored!.name)).includes(Buffer.from(replyContent(LIMITED_TEXT)!))).toBe(true);
+});
+
+describe("세션이 바뀌어 끝맺지 못한 말", () => {
+  const TEXT = "대화가 새로 시작돼 이 말의 답을 끝내지 못했어요. 필요하면 다시 부탁해 주세요.";
+  const PUBLISHED = "대화가 새로 시작돼 이 말의 답을 끝내지 못했어요. GitHub에 PR이 생겼는지 먼저 봐 주세요. 필요하면 다시 부탁해 주세요.";
+  type Session = ReturnType<typeof beginSession>;
+  type World = ReturnType<typeof supervisor>;
+
+  // 첫 세션이 살아 있는 감독. 시각은 after가 분 단위로 앞으로 옮긴다.
+  function chat(f = front()) {
+    const disk = { broken: false };
+    const s = supervisor(f, undefined, undefined, (point) => {
+      if (disk.broken && point === "read") throw Object.assign(new Error("disk I/O error"), { code: "SQLITE_IOERR" });
+    });
+    let session = beginSession(s.ledger);
+    const first = session;
+    const after = (minutes: number) => void (s.time.at += minutes * MINUTE);
+    const read = (word: FrontDoorInputSubmitInput, into: Session = session) => {
+      const inputs = s.ledger.listInputs();
+      if (!inputs.known) throw new Error("입력");
+      must(s.ledger.setProcessedSeq({ sessionId: into.sessionId, processedSeq: inputs.value.find((row) => row.requestId === word.jobId)!.seq }));
+      return word;
+    };
+    // 말 하나를 받아 지금 세션에 넣는다.
+    const hear = (over: Partial<FrontDoorInputSubmitInput> = {}) => read(say(s.ledger, { now: s.time.at, ...over }));
+    // 본체의 답. 현관은 늘 받는다. 시작을 알린 글의 목적은 시작 구분을 켠 감독이면 start, 끈 감독이면 answer다.
+    const answer = async (word: FrontDoorInputSubmitInput, text = "답", purpose: ReplyPurpose = "answer") => {
+      const own = createReplyCandidates({ ledger: s.ledger, backend: s.backend, gate: s.intake, current: () => front().link, now: () => s.time.at, random: s.random });
+      expect((await own.answer({ inputJobId: word.jobId, callKey: { producer: "tool", key: id() }, text, purpose })).kind).toBe("answered");
+    };
+    // 지금 세션에 정지를 적고 새 세션을 연다.
+    const change = () => (session = beginSession(s.ledger, { now: s.time.at, previous: session }));
+    const beat = async (times = 1, on: World = s) => {
+      for (let i = 0; i < times; i += 1) {
+        on.notices.beat();
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+    };
+    const got = () => f.sent.map((body) => [body.input_job_id, body.candidate_digest]);
+    return { ...s, disk, f, first, after, read, hear, answer, change, beat, got };
+  }
+  // 그 말로 맡긴 진단의 부탁. 배정 전이다.
+  const ask = (c: ReturnType<typeof chat>, word: FrontDoorInputSubmitInput) =>
+    must(c.ledger.recordToolRequest({ ref: id(), owner: word.jobId, dedupeKey: `start_worker:${id()}`, role: "diagnosis", purpose: "diagnose", sourceRef: `results/${id()}`, inputDigest: digest("q"), sessionId: "session-1", callId: id(), now: c.time.at })).request.ref;
+  // 배정까지 한 것.
+  function work(c: ReturnType<typeof chat>, word: FrontDoorInputSubmitInput) {
+    const { ledger } = c;
+    const now = c.time.at;
+    const ref = ask(c, word);
+    const { run } = must(ledger.assignToolRequest({ ref, runId: id(), snapshotDigest: digest("snapshot"), profileRevision: "profile-1", policyRevision: "policy-1", executorId: "executor/diagnosis/0/store-a", credential: { account: "acct-a", method: "subscription", revision: "cred-1", digest: digest("cred-1") }, deadlineAt: now + 600_000, budgetLeft: 100, now }));
+    const start = () => must(ledger.startRun({ runId: run.runId, requestId: id(), stopGeneration: 0, now: c.time.at }));
+    const end = () => must(ledger.applyReceipt({ action: "receipt_stopped", receiptId: id(), runId: run.runId, exit: "completed", bodyDigest: digest("stopped"), now: c.time.at }, from(run)));
+    const cancel = () => must(ledger.recordStopInstruction({ runId: run.runId, requestId: id(), action: "task_cancel", stopGeneration: 0, now: c.time.at, reason: "requested" }));
+    return { ref, runId: run.runId, start, end, cancel };
+  }
+
+  test("글자가 봇과 정한 그대로이고, 머리가 하나이며, 공개 검사가 바꾸지 않고, 실패를 알리는 글과 겹치지 않는다", () => {
+    expect(INTERRUPTED_HEAD).toBe("대화가 새로 시작돼 이 말의 답을 끝내지 못했어요.");
+    expect([interruptedText(false), interruptedText(true)]).toEqual([TEXT, PUBLISHED]);
+    for (const text of [TEXT, PUBLISHED]) expect([maskForPublic(text), text.startsWith(INTERRUPTED_HEAD), FIXED_NOTICES.includes(text)]).toEqual([text, true, false]);
+  });
+
+  test("답 없이 끊긴 말에 새 세션이 열린 뒤에야 하나 나가고, 되풀이해도 늘지 않으며, 앞의 답한 말과 새 세션의 말에는 나가지 않는다", async () => {
+    const c = chat();
+    const before = c.hear();
+    await c.answer(before);
+    const word = c.hear();
+    await c.beat(3);
+    expect(c.f.sent).toEqual([]);
+    c.change();
+    await c.beat(20);
+    c.hear();
+    await c.beat(20);
+    expect([c.got(), c.f.looked]).toEqual([[[word.jobId, sha(TEXT)]], []]);
+    expect(c.notes).toEqual([{ step: "interrupted", outcome: "answered", reason: "confirmed" }]);
+  });
+
+  // 그 말 뒤에 세션이 바뀐 결과. again이면 앞 감독의 메모리가 없는 새 감독이 본다.
+  const swapped = async (c: ReturnType<typeof chat>, again: boolean) => {
+    c.change();
+    if (!again) return void (await c.beat(3));
+    c.ledger.close();
+    const next = supervisor(c.f, c.path, c.dir);
+    next.time.at = c.time.at;
+    await c.beat(3, next);
+  };
+
+  test("답이라고 적힌 글이 하나라도 있는 말에는, 맡긴 일이 남았거나 늦게 끝났거나 게시 후보를 뒤에 냈어도, 감독이 다시 떴어도 나가지 않는다", async () => {
+    type Way = (c: ReturnType<typeof chat>, word: FrontDoorInputSubmitInput) => Promise<void>;
+    const LOST = "진단을 맡겼는지 확인할 수 없어 결과를 알려 드리지 못했어요.";
+    const ways: [string, Way][] = [
+      ["접수 답을 잃고 못 맡겼다고 답함, 일은 배정 전", async (c, word) => (ask(c, word), c.after(1), c.answer(word, LOST))],
+      ["접수 답을 잃고 못 맡겼다고 답함, 일은 도는 중", async (c, word) => (work(c, word).start(), c.after(1), c.answer(word, LOST))],
+      ["접수 답을 잃고 못 맡겼다고 답함, 일은 그 뒤에 끝남", async (c, word) => {
+        const mine = work(c, word);
+        mine.start();
+        c.after(1);
+        await c.answer(word, LOST);
+        c.after(1);
+        mine.end();
+      }],
+      ["결과를 답함", async (c, word) => {
+        const mine = work(c, word);
+        mine.start();
+        await c.answer(word, "조사를 시작했다", "start");
+        mine.end();
+        c.after(1);
+        await c.answer(word);
+      }],
+      ["돌던 일을 거둔 뒤 답함", async (c, word) => {
+        const mine = work(c, word);
+        mine.start();
+        mine.cancel();
+        c.after(1);
+        await c.answer(word);
+      }],
+      ["답한 뒤 둘째 일을 맡기고 시작을 알림", async (c, word) => {
+        await c.answer(word);
+        c.after(1);
+        ask(c, word);
+        await c.answer(word, "하나 더 조사를 시작했다", "start");
+      }],
+      ["답한 뒤 게시 후보를 냄", async (c, word) => {
+        const mine = work(c, word);
+        mine.start();
+        mine.end();
+        await c.answer(word);
+        c.after(1);
+        sendOutput(c.ledger, "publication_candidate", { runId: mine.runId, now: c.time.at });
+      }],
+      // 받아들인 한계다(session-loop.md): 시작 구분이 꺼진 감독은 시작 글도 답으로 낸다.
+      ["시작 구분이 꺼진 감독의 시작 글, 일은 도는 중", async (c, word) => (work(c, word).start(), c.answer(word, "조사를 시작했다"))],
+      ["시작 글이 비밀 안내로 바뀜", async (c, word) => (work(c, word).start(), c.answer(word, REPLY_WITHHELD_NOTICE, "start"))],
+      ["답이 비밀 안내로 바뀜", async (c, word) => c.answer(word, REPLY_WITHHELD_NOTICE)],
+    ];
+    for (const again of [false, true]) {
+      for (const [name, way] of ways) {
+        const c = chat();
+        await way(c, c.hear());
+        c.after(1);
+        await swapped(c, again);
+        expect([name, again, c.got()]).toEqual([name, again, []]);
+      }
+    }
+  });
+
+  test("목적 start로 시작만 알린 말에는, 맡긴 일이 어떻게 됐든 얼마나 지났든, 감독이 다시 떴어도 하나 나간다", async () => {
+    const ways: [string, (c: ReturnType<typeof chat>, word: FrontDoorInputSubmitInput) => void][] = [
+      ["도는 중", (c, word) => work(c, word).start()],
+      ["알리기 전에 끝남", (c, word) => {
+        const mine = work(c, word);
+        mine.start();
+        mine.end();
+      }],
+      ["배정 전에 거둠", (c, word) => void must(c.ledger.cancelToolRequest({ ref: ask(c, word), owner: word.jobId, sessionId: "session-1", callId: id(), now: c.time.at }))],
+    ];
+    for (const again of [false, true]) {
+      for (const minutes of [1, 180]) {
+        for (const [name, way] of ways) {
+          const c = chat();
+          const word = c.hear();
+          way(c, word);
+          c.after(1);
+          await c.answer(word, "조사를 시작했다", "start");
+          c.after(minutes);
+          await swapped(c, again);
+          expect([name, minutes, again, c.got()]).toEqual([name, minutes, again, [[word.jobId, sha(TEXT)]]]);
+        }
+      }
+    }
+  });
+
+  test("글이 하나도 없는 말: 받은 때나 맡긴 때부터 정해 둔 시간이 지난 뒤의 하루 교체에는 나가지 않고, 그 안이면 끊긴 말로 본다. 맡긴 일이 끝난 때는 보지 않는다", async () => {
+    for (const delegated of [false, true]) {
+      for (const [idle, sent] of [[INTERRUPTED_WITHIN_MS / MINUTE, 1], [INTERRUPTED_WITHIN_MS / MINUTE + 1, 0]] as const) {
+        const c = chat();
+        const word = c.hear();
+        if (delegated) {
+          c.after(20);
+          const mine = work(c, word);
+          mine.start();
+          c.after(5);
+          mine.end();
+        }
+        c.after(delegated ? idle - 5 : idle);
+        c.change();
+        await c.beat(3);
+        expect([delegated, idle, c.f.sent.length]).toEqual([delegated, idle, sent]);
+      }
+    }
+  });
+
+  test("비상 정지로 끊긴 말은 정지가 오래 걸려도 정지를 받은 때로 재서 하나 나간다. 정지보다 오래전에 답 없이 마친 말과, 정지가 풀린 뒤의 세션이 읽고 마친 말에는 나가지 않는다", async () => {
+    // 정지 중에는 session_stop이 적히지 않는다. 정지를 받은 줄만 적고, 푼 뒤의 세션 바뀜은 change가 한다.
+    const halt = (c: ReturnType<typeof chat>) => must(c.ledger.recordFrontDoorJob({ sender: "front-door", jobId: id(), action: "stop_commit", requestDigest: digest("stop"), now: c.time.at }));
+    for (const [idle, sent] of [[5, 1], [INTERRUPTED_WITHIN_MS / MINUTE + 1, 0]] as const) {
+      const c = chat();
+      c.hear();
+      c.after(idle);
+      halt(c);
+      c.after(180);
+      c.change();
+      await c.beat(3);
+      expect([idle, c.f.sent.length]).toEqual([idle, sent]);
+    }
+    // 정지 앞에 받았지만 푼 뒤의 세션이 읽은 말: 그 정지는 이 세션의 끝이 아니다.
+    const c = chat();
+    const word = say(c.ledger, { now: c.time.at });
+    halt(c);
+    c.after(10);
+    c.change();
+    c.read(word);
+    c.after(INTERRUPTED_WITHIN_MS / MINUTE + 1);
+    c.change();
+    await c.beat(3);
+    expect(c.f.sent).toEqual([]);
+  });
+
+  test("긴 앞 턴 뒤에서 기다린 말은 앞의 답이 나간 때부터 센다", async () => {
+    const c = chat();
+    const long = c.hear();
+    const word = say(c.ledger, { now: c.time.at });
+    c.after(50);
+    await c.answer(long);
+    c.read(word);
+    c.after(5);
+    c.change();
+    await c.beat(3);
+    expect(c.got()).toEqual([[word.jobId, sha(TEXT)]]);
+  });
+
+  test("답 없이 게시 후보를 낸 말에는 GitHub를 먼저 보라는 글이 나간다. 시작만 알린 말도 같다", async () => {
+    for (const started of [false, true]) {
+      const c = chat();
+      const word = c.hear();
+      const mine = work(c, word);
+      mine.start();
+      if (started) await c.answer(word, "고치기 시작했다", "start");
+      mine.end();
+      sendOutput(c.ledger, "publication_candidate", { runId: mine.runId });
+      c.change();
+      await c.beat(3);
+      expect([started, c.got()]).toEqual([started, [[word.jobId, sha(PUBLISHED)]]]);
+    }
+  });
+
+  test("경보의 말, 취소하거나 잊은 말, 만료된 말, 실패 글이 이미 나간 말에는 나가지 않고, 더 앞의 말로 넘어가지도 않는다", async () => {
+    const ways: [string, (c: ReturnType<typeof chat>) => Promise<void> | void][] = [
+      ["경보", (c) => void c.hear({ source: "alert" })],
+      ["취소", (c) => void must(c.ledger.applyFrontDoorCancel({ sender: "front-door", jobId: id(), requestDigest: digest("cancel"), inputJobId: c.hear().jobId, now: NOW }))],
+      ["잊음", (c) => void forget(c.ledger, c.hear().sourceRef.ref)],
+      ["만료", (c) => void c.hear({ sourceRef: { ref: `source-store/${id()}`, digest: digest("s"), expiresAt: NOW + MINUTE } })],
+      ...FIXED_NOTICES.map((text): [string, (c: ReturnType<typeof chat>) => Promise<void>] => [
+        text,
+        async (c) => {
+          const word = c.hear();
+          if (text.startsWith("지금은 답하지 못했어요.")) work(c, word).start();
+          await c.answer(word, text);
+        },
+      ]),
+    ];
+    for (const [name, close] of ways) {
+      const c = chat();
+      c.hear();
+      await close(c);
+      c.after(2);
+      c.change();
+      await c.beat(3);
+      expect([name, c.f.sent, files(c.dir).length]).toEqual([name, [], FIXED_NOTICES.includes(name) ? 1 : 0]);
+    }
+  });
+
+  test("다른 말을 처리하던 중에 앞말을 잊어 세션이 끝나면, 잊은 말에는 내지 않고 처리하던 말에 낸다", async () => {
+    const c = chat();
+    const gone = c.hear();
+    await c.answer(gone);
+    const word = c.hear();
+    forget(c.ledger, gone.sourceRef.ref);
+    c.change();
+    await c.beat(3);
+    expect(c.got()).toEqual([[word.jobId, sha(TEXT)]]);
+  });
+
+  test("세션이 잇달아 바뀌고 사이의 세션이 말을 하나도 읽지 않았어도 하나이고, 앞 세션이 읽었다는 것을 늦게 알아도 하나다", async () => {
+    for (const late of [false, true]) {
+      const c = chat();
+      const word = late ? say(c.ledger) : c.hear();
+      c.change();
+      const second = c.change();
+      if (late) {
+        await c.beat(2);
+        expect(c.f.sent).toEqual([]);
+        const inputs = c.ledger.listInputs();
+        if (!inputs.known) throw new Error("입력");
+        must(c.ledger.setProcessedSeq({ sessionId: second.sessionId, processedSeq: inputs.value[0]!.seq, firstRunId: c.first.runId }));
+      }
+      await c.beat(2);
+      c.change();
+      await c.beat(20);
+      expect([late, c.got()]).toEqual([late, [[word.jobId, sha(TEXT)]]]);
+    }
+  });
+
+  test("현관의 답을 잃고 감독이 다시 떠도 같은 작업의 같은 바이트이고, 확정한 뒤로는 더 싣지 않는다", async () => {
+    const c = chat();
+    const word = c.hear();
+    c.change();
+    c.f.state.status = null;
+    await c.beat();
+    expect(c.f.sent.length).toBe(1);
+    c.ledger.close();
+    Object.assign(c.f.state, { status: POSTED, known: false });
+    const again = supervisor(c.f, c.path, c.dir);
+    await c.beat(200, again);
+    expect([c.got(), new Set(c.f.sent.map((body) => body.job_id)).size]).toEqual([[[word.jobId, sha(TEXT)], [word.jobId, sha(TEXT)]], 1]);
+  });
+
+  test("현관의 인사 전이거나 접수가 닫혔거나 하한이 없으면 내지 않고, 읽기가 실패해도 장부는 고장으로 표시되지 않으며, 풀리면 하나 나간다", async () => {
+    const shuts: ((c: ReturnType<typeof chat>) => () => void)[] = [
+      (c) => ((c.f.state.handshake = "none"), () => (c.f.state.handshake = "agreed")),
+      (c) => ((c.gate.open = false), () => (c.gate.open = true)),
+      (c) => ((c.time.floor = 0), () => (c.time.floor = null)),
+      (c) => ((c.disk.broken = true), () => (c.disk.broken = false)),
+    ];
+    for (const shut of shuts) {
+      const c = chat();
+      const word = c.hear();
+      c.change();
+      const reopen = shut(c);
+      await c.beat(3);
+      expect([c.f.sent, files(c.dir)]).toEqual([[], []]);
+      reopen();
+      await c.beat(3);
+      expect(c.got()).toEqual([[word.jobId, sha(TEXT)]]);
+    }
+  });
 });

@@ -812,7 +812,7 @@ export const REPLY_PRODUCER_KINDS = ["test_reply", "tool"] as const;
 export type ReplyProducerKind = (typeof REPLY_PRODUCER_KINDS)[number];
 
 // 감독이 세션 없이 관리자의 말 하나에 낸 고정 안내의 등록인가(src/supervisor/frontdoor/blocked-notice.ts). 키가 그 입력의 job_id라 입력마다 하나이고, 이 등록이
-// 곧 그 말의 닫힘이다. 본체의 답은 제어가 호출마다 새로 뽑은 ID를 키로 써서 겹치지 않는다. NOTICE_REPLY는 같은 조건의 SQL이다.
+// 곧 그 말의 닫힘이다(이미 읽힌 말이면 그 말의 마지막 글이다). 본체의 답은 제어가 호출마다 새로 뽑은 ID를 키로 써서 겹치지 않는다. NOTICE_REPLY는 같은 조건의 SQL이다.
 export const isNoticeKey = (producerKind: string, dedupeKey: string, inputJobId: string): boolean => producerKind === "tool" && dedupeKey === inputJobId;
 const NOTICE_REPLY = "c.producer_kind = 'tool' AND c.dedupe_key = c.input_job_id";
 
@@ -3313,6 +3313,51 @@ export class Ledger {
     const at = time(v.at, "at");
     // 등록 기한은 아래 조회의 만료 조건에 이미 들지만 따로 준다: 빠지면 지난 안내마다 다른 표를 이어 본 뒤에야 거른다.
     return this.#peek(() => (this.#replyCandidates ? this.#selectOpenSelfCandidates(at, `c.recipient = ? AND ${NOTICE_REPLY} AND c.expires_at > ?`, [sender, at]).map((row) => row.inputJobId).reverse() : []));
+  }
+
+  // 바로 앞까지의 세션이 마지막으로 읽었지만 끝맺지 못한 관리자의 말. 없으면 null이다. 가장 최근 세션은 보지 않는다: 새 세션 줄이 있으면 앞 세션은 새 답을
+  // 등록하지 못한다. 등록한 글이 모두 isStart면 끝맺지 못한 말이고, 아닌 글이 하나라도 있으면 끝난 말이다. published는 그 말이 맡긴 작업으로 게시 후보를 냈는가다.
+  // 함정: 글이 하나도 없으면 턴이 정상으로 끝났는지 장부로는 모른다. 그 말의 마지막 일부터 앞 세션의 정지까지 withinMs를 넘으면 답 없이 마친 말로 본다. 비상
+  // 정지가 있었으면 그것을 받은 때를 세션의 정지로 친다: 정지 중에는 session_stop을 적지 않아, 오래 정지했다 풀면 늦은 때로 재게 된다.
+  // 함정: 출처는 말을 고른 뒤에 본다. 고르는 조건에 넣으면 마지막 말이 경보일 때 더 앞 세션의 말로 넘어간다.
+  // 실패해도 장부를 고장으로 표시하지 않고, 만료는 받은 at으로만 거른다(peekOpenNotices와 같은 까닭).
+  peekInterruptedInput(query: { sender: string; at: number; withinMs: number; isStart: (reply: FrontDoorReplyCandidate) => boolean }): Read<{ inputJobId: string; published: boolean } | null> {
+    const v = exact(query, ["sender", "at", "withinMs", "isStart"], "peekInterruptedInput");
+    const sender = oneOf(v.sender, FRONTDOOR_PARTIES, "sender");
+    const at = time(v.at, "at");
+    const withinMs = count(v.withinMs, "withinMs");
+    return this.#peek(() => {
+      if (!this.#replyCandidates) return null;
+      const word = this.#db
+        .query(
+          `SELECT i.request_id AS id, i.seq, i.source, i.received_at, s.run_id FROM sessions s JOIN inputs i ON i.seq = s.processed_seq
+            WHERE s.start_seq < (SELECT MAX(start_seq) FROM sessions) ORDER BY i.seq DESC, s.start_seq DESC LIMIT 1`,
+        )
+        .get() as { id: string; seq: number; source: string; received_at: number; run_id: string } | null;
+      if (word === null || word.source !== "admin" || this.#frontDoorSource(sender, word.id, at) === null) return null;
+      const replies = this.#db.query("SELECT job_id AS id FROM frontdoor_reply_candidates WHERE input_job_id = ?").all(word.id) as { id: string }[];
+      for (const { id } of replies) {
+        const reply = this.#replyCandidate("c.recipient = ? AND c.job_id = ?", sender, id);
+        if (reply === null || !query.isStart(reply)) return null;
+      }
+      const work = this.#db
+        .query(
+          `SELECT MAX(t.created_at) AS asked, MAX(EXISTS (SELECT 1 FROM frontdoor_sent_outputs o WHERE o.recipient = ? AND o.action = 'publication_candidate' AND o.run_id = t.run_id)) AS published
+           FROM tool_requests t WHERE t.owner = ?`,
+        )
+        .get(sender, word.id) as { asked: number | null; published: number | null };
+      const found = { inputJobId: word.id, published: work.published === 1 };
+      if (replies.length > 0) return found;
+      // 그 말이 앞의 말 뒤에서 기다린 시간은 세지 않는다: 앞의 답이 나간 때부터 센다.
+      const idle = this.#db
+        .query(
+          `SELECT 1 AS x FROM instructions n JOIN instructions b ON b.run_id = n.run_id AND b.action = 'session_start' WHERE n.run_id = ? AND n.action = 'session_stop'
+             AND MIN(n.issued_at, COALESCE((SELECT MIN(j.received_at) FROM frontdoor_received_jobs j WHERE j.sender = ? AND j.action = 'stop_commit' AND j.received_at >= MAX(?, b.issued_at)), n.issued_at)) - ?
+               > MAX(?, ?, b.issued_at, COALESCE((SELECT MAX(c.recorded_at) FROM frontdoor_reply_candidates c JOIN inputs p ON p.request_id = c.input_job_id WHERE p.seq < ?), 0)) LIMIT 1`,
+        )
+        .get(word.run_id, sender, word.received_at, withinMs, word.received_at, work.asked ?? 0, word.seq);
+      return idle === null ? found : null;
+    });
   }
 
   // ---- 작업 부탁(start_worker) ----
