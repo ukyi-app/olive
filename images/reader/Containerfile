@@ -30,9 +30,9 @@ RUN mkdir -m 0755 /rootfs/opt/claude \
   && mkdir -p /rootfs/var/tmp \
   && chmod 0755 /rootfs/tmp /rootfs/var/tmp /rootfs/var/lock /rootfs/opt /rootfs/opt/olive \
   && chown 0:0 /rootfs/tmp /rootfs/var/tmp /rootfs/var/lock /rootfs/opt /rootfs/opt/olive
-# 이름으로 찾는 검사는 대입으로 받아 비교한다: find가 실패해도 빈 글이 찍혀 test -z가 통과하는 일을 막는다.
+# 이름으로 찾는 검사는 대입으로 받아 비교한다: find가 실패해도 빈 글이 찍혀 test -z가 통과하는 일을 막는다. -e는 깨진 심링크를 없다고 하므로 -L도 본다.
 RUN claude="$(ls -A /rootfs/opt/claude)" && test -z "$claude" \
-  && test ! -e /rootfs/etc/claude-code \
+  && test ! -e /rootfs/etc/claude-code && test ! -L /rootfs/etc/claude-code \
   && tools="$(find /rootfs \( -name bun -o -name bunx -o -name claude -o -name codex -o -name bwrap -o -name socat -o -name hc -o -name kubectl -o -name jq -o -name sh -o -name bash -o -name dash -o -name busybox -o -name curl -o -name wget -o -name git -o -name apt -o -name dpkg \) ! -path /rootfs/opt/claude ! -type d -print)" && test -z "$tools" \
   && programs="$(stat -c '%u:%g:%a:%n' /rootfs/opt/olive/*)" && test "$programs" = "0:0:555:/rootfs/opt/olive/olive-reader" \
   && raised="$(find /rootfs -type f -perm /6000 -print)" && test -z "$raised" \
