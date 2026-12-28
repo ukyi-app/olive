@@ -75,7 +75,7 @@ import { createFrontDoorLink, FRONT_DOOR_PEER, type FrontDoorLink, type Inbound,
 import { createSourceReader } from "../frontdoor/sources.ts";
 import { BACKOFF_MAX_BEATS, createTestReply, type TestReply, testReplyMarks } from "../frontdoor/test-reply.ts";
 import { recoveryPorts } from "../frontdoor/recovery.ts";
-import type { ConnectionSettings } from "../transport/connections.ts";
+import type { Candidate, ConnectionSettings } from "../transport/connections.ts";
 import { createFrontDoorReceiver, type FrontDoorReceiver } from "../transport/frontdoor-socket.ts";
 import { createLedgerCopyReceiver, DEFAULT_REQUEST_WAIT_MS, DEFAULT_TRANSFER_WAIT_MS } from "../transport/ledger-copy-socket.ts";
 import { frontDoorPairProblem, ledgerCopyPairProblem } from "../transport/tls-server.ts";
@@ -1068,23 +1068,28 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   // 활성 작업자 실행기 가운데 붙지 않은 것과 정책이 다른 것. 필수 이웃이 아니라 빠지거나 어긋나도 접수는 열리므로 다른 기록에는 드러나지 않는다.
   // 5단계를 받아들인 뒤 처음 한 번과 바뀔 때만 적는다: 그 앞에는 다시 뜬 감독에 실행기가 아직 다시 붙는 중이다.
   let workersBefore: string | null = null;
-  const watchWorkers = (): void => {
-    if (executors.workers.length === 0 || stage < 5) return;
+  // 본 연결을 돌려준다. 빈 목록은 붙은 실행기가 없다는 답이고 null은 읽지 못한 것이다.
+  const watchWorkers = (): readonly Candidate[] | null => {
+    if (executors.workers.length === 0 || stage < 5) return null;
     try {
-      // 세대를 모르면 연결 표가 빈 후보를 낸다. 모두 끊긴 것으로 적지 않는다.
-      if (restorer.stopGeneration() === null) return;
-      const here = new Set(table().candidates(restorer).map(candidateName));
-      const differ = mismatched();
+      const connections = table().candidates(restorer);
+      // 세대를 모르면 연결 표가 빈 후보를 낸다. 모두 끊긴 것으로 적지 않는다. 후보를 읽은 뒤에 본다: 그 안의 세대 읽기가 실패한 것도 여기서 드러난다.
+      if (restorer.stopGeneration() === null) return null;
+      const here = new Set(connections.map(candidateName));
+      const differ = mismatchedWorkers(connections, assignPolicy.assignment.expected.policy_revision);
       const fields = {
         missing: executors.workers.filter((name) => !here.has(name)).join(","),
         policyMismatch: executors.workers.filter((name) => differ.has(name)).join(","),
       };
       const text = JSON.stringify(fields);
-      if (text === workersBefore) return;
-      workersBefore = text;
-      log("worker_executors", fields);
+      if (text !== workersBefore) {
+        workersBefore = text;
+        log("worker_executors", fields);
+      }
+      return connections;
     } catch {
       // 연결 표를 읽지 못한 주기는 적지 않는다. 다음 주기가 다시 본다.
+      return null;
     }
   };
   // 활성 작업자 역할마다 1분마다 적는 상태 한 줄. 차례는 ROLES의 것이라 진단이 먼저다. 정지 중에도 적는다: 연결과 자리는 정지와 무관하게 아는
@@ -1097,7 +1102,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     return slots.known ? { known: true, value: heldByRole(slots.value, executors.roles) } : slots;
   };
   const workerWatch =
-    firstWorker === undefined ? null : createWorkerWatch({ role: firstWorker, others: otherWorkers, attached: attachedWorkers, heldSince, now: shared.peek, monoNow: () => deps.monoNow(), log });
+    firstWorker === undefined ? null : createWorkerWatch({ role: firstWorker, others: otherWorkers, attached: (connections, role) => attachedWorkersOf(connections, role, assignPolicy.assignment), heldSince, now: shared.peek, monoNow: () => deps.monoNow(), log });
   // 계정 바꾸기를 켠 감독이 1분마다 적는 구독 계정의 상태 줄. 정지 중에도 적는다: 멈추면 바깥의 경보가 풀린 것을 알지 못한다.
   const accountWatch = settings.accountSwitching === true ? createAccountWatch({ ledger, registry: registeredAccounts, clock: shared, monoNow: () => deps.monoNow(), log }) : null;
   // 계정 바꾸기를 꺼도 적는다: 토큰은 계정이 하나여도 만료된다.
@@ -1992,9 +1997,10 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       // 박자 시간 기록(시계 읽기·기록 포트)은 아래 확인보다 먼저 한다: 확인과 pump 사이에 외부 호출이 없게. 기록 포트 안에서 생긴
       // 장부 고장·허가 폐기도 아래 확인이 본다.
       log("beat_time", { startedMs: beatStarted, endedMs: deps.monoNow() });
-      watchWorkers();
+      const connections = watchWorkers();
+      // 상태 줄은 방금 본 연결을 받아 정지 세대를 다시 읽지 않는다: 그 읽기는 실패하면 장부를 고장으로 표시해 감독이 끝난다.
       // 복원 전에는 실행기가 다시 붙는 중이고 장부의 자리도 맞춰 보기 전이라 모름이다.
-      if (stage >= 5) workerWatch?.tick();
+      if (stage >= 5) workerWatch?.tick(connections);
       // 답 처리(pump) 바로 앞에서 다시 본다: 박자 안이나 기록 안에서 생긴 장부 고장·허가 폐기 뒤에는 쥔 답을 장부에 넘기지 않는다.
       const after = haltReason();
       if (after !== null) return void finish(after);

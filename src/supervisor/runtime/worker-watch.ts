@@ -8,7 +8,8 @@
 // 싣는 것은 역할 이름과 수뿐이다. 실행 ID, 부탁의 글, 까닭은 싣지 않는다.
 import type { Role } from "../../contract/v1/index.ts";
 import type { Read, WorkerSlotPeek } from "../../ledger/index.ts";
-import type { Answer, AttachedWorkers } from "../scheduler/tools.ts";
+import type { AttachedWorkers } from "../scheduler/tools.ts";
+import type { Candidate } from "../transport/connections.ts";
 import { DIAGNOSIS_ROLE } from "./diagnosis-assign.ts";
 import type { ClockReading } from "./shared-clock.ts";
 
@@ -19,7 +20,8 @@ export interface WorkerWatchPorts {
   readonly role: Role;
   // 그 뒤에 이 차례로 줄을 낼 역할. 없으면 줄은 하나다.
   readonly others?: readonly Role[];
-  readonly attached: (role: Role) => Answer<AttachedWorkers>;
+  // 받은 연결만으로 답해야 한다. 정지 세대를 읽는 함수를 넘기면 그 읽기가 역할 수만큼 늘고, 한 번의 실패로 감독이 끝난다.
+  readonly attached: (connections: readonly Candidate[], role: Role) => AttachedWorkers;
   // 자리를 쥔 가장 오래된 것의 시작 시각(장부 시계). 수는 role의 것이고 비어 있으면 null이다. 줄이 여럿이면 역할마다의 표를 준다(없는 역할은
   // 쥐지 않은 것). 줄의 수와 상관없이 박자에 한 번만 부른다.
   readonly heldSince: () => Read<number | null | ReadonlyMap<Role, number>>;
@@ -41,22 +43,19 @@ export function heldByRole(slots: readonly WorkerSlotPeek[], lines: readonly Rol
 }
 
 // tick은 주기마다 불러도 된다. 앞에 읽은 때부터 WORKER_WATCH_EVERY_MS가 지났을 때만 읽는다. 읽지 못한 것도 한 번으로 세어, 고장 난 장부를
-// 주기마다 다시 읽지 않는다. 던지지 않는다.
-export function createWorkerWatch(ports: WorkerWatchPorts): { tick(): void } {
+// 주기마다 다시 읽지 않는다. 던지지 않는다. connections는 그 주기에 읽은 연결이다: 빈 목록은 붙은 실행기가 없는 것이고, null은 읽지 못한 것이라 줄을
+// 내지 않는다.
+export function createWorkerWatch(ports: WorkerWatchPorts): { tick(connections: readonly Candidate[] | null): void } {
   const roles = [ports.role, ...(ports.others ?? [])];
   let last: number | null = null;
   return {
-    tick() {
+    tick(connections) {
       try {
         const mono = ports.monoNow();
         if (!Number.isFinite(mono) || (last !== null && mono - last < WORKER_WATCH_EVERY_MS)) return;
         last = mono;
-        const linked = new Map<Role, 0 | 1>();
-        for (const role of roles) {
-          const attached = ports.attached(role);
-          if (!attached.known) return;
-          linked.set(role, attached.value === "matched" ? 1 : 0);
-        }
+        if (connections === null) return;
+        const linked = new Map<Role, 0 | 1>(roles.map((role) => [role, ports.attached(connections, role) === "matched" ? 1 : 0]));
         const held = ports.heldSince();
         if (!held.known) return;
         const now = ports.now();

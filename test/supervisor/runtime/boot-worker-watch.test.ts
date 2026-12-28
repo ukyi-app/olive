@@ -1,13 +1,14 @@
 // 감독이 1분마다 남기는 작업자 상태 한 줄(worker_watch). 바깥의 경보가 이 줄을 글자로 읽으므로 줄 전체를 고정한다. 세계는 boot-world.ts(실제
 // 임시 장부·실제 조립, 손으로 돌리는 시계)이고 연결 표만 시험이 바꾼다.
 import { describe, expect, test } from "bun:test";
-import { parsePrincipal, type RunStatus } from "../../../src/contract/v1/index.ts";
+import { parsePrincipal, type RunStatus, sealEnvelope } from "../../../src/contract/v1/index.ts";
 import { type OccupancyAnswer, openLedger, type Read } from "../../../src/ledger/index.ts";
 import { logLine } from "../../../src/main/supervisor.ts";
 import { scanText } from "../../../src/secret-scan/scan.ts";
 import { assignmentFrom } from "../../../src/supervisor/runtime/assign-policy.ts";
 import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
 import { createWorkerWatch, WORKER_WATCH_EVERY_MS, type WorkerWatchPorts } from "../../../src/supervisor/runtime/worker-watch.ts";
+import { type Checked, Connections, type Event } from "../../../src/supervisor/transport/connections.ts";
 import { id, must, open, ready, worker } from "../../ledger/helpers.ts";
 import { executorKey, FILES, installedLedger, SESSION_TARGET, WALL, world } from "./boot-world.ts";
 
@@ -44,6 +45,15 @@ async function boot({ rows = [{ role: "diagnosis" }], path = installedLedger().p
   // skewNextMs: 자리의 시작 시각을 읽은 바로 다음 벽시계 읽기 한 번만 이만큼 앞선다.
   // reads: 두 자리 읽기를 합쳐 부른 횟수.
   const faults = { armed: false, skewNextMs: 0, reads: 0 };
+  // 한 주기에서 박자가 끝난 뒤(beat_time)부터 다음 건강 확인까지를 둘로 나눈다. workers는 실행기를 살피는 구간이고 line은 상태 줄이 단조 시계를 읽은
+  // 뒤다. failIn은 던질 구간과 그 안에서 몇 번째 장부 읽기인가, tableDown은 그 구간에서 연결 표가 던지는가, beats는 주기마다 센 것이다.
+  const probe = {
+    at: null as "workers" | "line" | null,
+    failIn: null as { readonly at: "workers" | "line"; readonly nth: number } | null,
+    failed: 0,
+    tableDown: false,
+    beats: [] as { workers: number; line: number; generations: number }[],
+  };
   let skew = 0;
   // 작성 대상이 있는 감독은 묶음 보관소를 열어 진짜 폴더 저장소가 든다. 작성 줄이 없는 시험은 작성 대상 없이 뜬다.
   const author = rows.some((row) => row.role === "code_author");
@@ -73,9 +83,39 @@ async function boot({ rows = [{ role: "diagnosis" }], path = installedLedger().p
       skew = 0;
       return at;
     },
+    log: (event, fields) => {
+      w.events.push({ event, fields: fields ?? {} });
+      if (event !== "beat_time") return;
+      probe.at = "workers";
+      probe.beats.push({ workers: 0, line: 0, generations: 0 });
+    },
+    monoNow: () => {
+      if (probe.at === "workers") probe.at = "line";
+      return w.time.monoNow();
+    },
     openLedger: (file, options) => {
-      const result = plain(file, options);
+      const at = (point: string) => {
+        if (point !== "read" || probe.at === null) return;
+        const beat = probe.beats.at(-1)!;
+        beat[probe.at] += 1;
+        if (probe.failIn?.at !== probe.at || probe.failIn.nth !== beat[probe.at]) return;
+        probe.failIn = null;
+        probe.failed += 1;
+        throw Object.assign(new Error("시험: 장부 읽기 한 번의 실패"), { code: "SQLITE_IOERR" });
+      };
+      const result = plain(file, { ...options, faults: { at } });
       if (!result.ok) return result;
+      const { ledger } = result;
+      const health = ledger.health.bind(ledger);
+      ledger.health = () => {
+        probe.at = null;
+        return health();
+      };
+      const readStop = ledger.readStop.bind(ledger);
+      ledger.readStop = () => {
+        if (probe.at === "line") probe.beats.at(-1)!.generations += 1;
+        return readStop();
+      };
       const faulty = <T>(read: () => Read<T>) => (): Read<T> => {
         faults.reads += 1;
         skew = faults.skewNextMs;
@@ -108,14 +148,16 @@ async function boot({ rows = [{ role: "diagnosis" }], path = installedLedger().p
   server.table = () => {
     const snap = [...links];
     return {
-      candidates: () =>
-        snap.map(([connection, link]) => ({
+      candidates: () => {
+        if (probe.tableDown && probe.at !== null) throw new Error("시험: 연결 표를 읽지 못함");
+        return snap.map(([connection, link]) => ({
           connection,
           target: targetOf(link.who.split("/")[1] as Row["role"]).target,
           keyId: keyId(link.who),
           principal: parsePrincipal(link.who),
           hello: { profile_revision: link.profile, policy_revision: link.policy },
-        })),
+        }));
+      },
       occupancy: (): OccupancyAnswer[] => snap.map(([, link]) => ({ executorId: link.who, coverage: "full", runs: link.runs })),
       greetedCounts: () => new Map(snap.map(([, link]) => [link.who, 1])),
       get: (key: number) => {
@@ -134,6 +176,7 @@ async function boot({ rows = [{ role: "diagnosis" }], path = installedLedger().p
     w,
     end,
     faults,
+    probe,
     running,
     step5: () => w.events.find((e) => e.event === "restore_step" && e.fields.step === 5)?.fields,
     lines: () => w.events.filter((e) => e.event === "worker_watch").map((e) => logLine(e.event, e.fields)),
@@ -149,6 +192,31 @@ async function boot({ rows = [{ role: "diagnosis" }], path = installedLedger().p
         links.delete(connection);
         w.fake.options!.deliver({ kind: "withdrawn", connection, principal: who });
       }
+    },
+    // 가짜 연결 표를 실제 Connections로 바꾸고, 준 실행기를 맞춤과 인사까지 지나게 한다. 복원 5단계 뒤에 부른다.
+    realTable(...names: string[]) {
+      let table = Connections.start();
+      const { privateKey } = executorKey();
+      const nonce = () => id().replaceAll("-", "");
+      const step = (event: Event) => {
+        table = table.step(event, { now: w.wall, registry: w.fake.options!.registry, stop: w.captured.restorer!.value }, { seal: (input) => sealEnvelope(input, privateKey), requestId: id, nonce }).table;
+      };
+      for (const who of names) {
+        const { target, namespace } = targetOf(who.split("/")[1] as Row["role"]);
+        const opened = table.open({ kind: "executor", target, namespace, uri: "" }, w.wall);
+        table = opened.table;
+        const verified = (action: "stop_sync_request" | "hello", body: object) =>
+          step({
+            kind: "envelope",
+            checked: { kind: "verified", connection: opened.id, seq: table.get(opened.id)!.seq, at: w.wall, keyId: keyId(who), result: { ok: true, action, header: { sender: who, request_id: id(), stop_generation: 0, issued_at: w.wall }, body } } as unknown as Checked,
+          });
+        verified("stop_sync_request", { challenge: nonce() });
+        step({ kind: "reply_sent", connection: opened.id, at: w.wall });
+        verified("hello", { profile_revision: "profile-1", policy_revision: "policy-1", runs: [], unacked_ids: [] });
+        expect(table.get(opened.id)?.phase).toBe("greeted");
+      }
+      server.table = () => table;
+      server.recognized = () => null;
     },
     // 장부 시계와 단조 시계를 함께 옮긴다.
     async pass(ms: number) {
@@ -434,6 +502,76 @@ test("장부를 읽지 못한 1분은 줄이 없고 감독은 계속 돈다. 읽
   expect(await t.running.stop()).toBe(0);
 });
 
+// 정지 세대의 읽기는 실패하면 장부를 고장으로 표시해 감독이 끝난다. 실제 연결 표는 후보를 낼 때마다 그 읽기를 하고, 위의 가짜 표는 하지 않는다.
+describe("실제 연결 표", () => {
+  const ALL = ["diagnosis", "isolated_reader", "code_author", "pr_review"] as const;
+  async function linked(roles: readonly WorkerRole[]) {
+    const t = await boot({ rows: roles.map((role) => ({ role })), mapped: roles });
+    await t.restored();
+    const none = roles.map((role) => line(role, 0, 0));
+    expect(t.lines()).toEqual(none);
+    t.realTable(...roles.map((role, i) => `executor/${role}/${i}/store-a`));
+    return { t, none, on: roles.map((role) => line(role, 1, 0)) };
+  }
+
+  for (const roles of [ALL.slice(0, 1), ALL]) {
+    test(`활성 역할 ${roles.length}개: 상태 줄은 자리를 한 번 읽을 뿐 정지 세대를 읽지 않는다`, async () => {
+      const { t, none, on } = await linked(roles);
+      t.probe.beats = [];
+      await t.pass(MINUTE + BEAT_MS);
+      expect(t.lines()).toEqual([...none, ...on]);
+      const beats = t.probe.beats.filter((beat) => beat.line > 0);
+      expect(beats.map(({ line, generations }) => ({ line, generations }))).toEqual([{ line: 1, generations: 0 }]);
+      expect(await t.running.stop()).toBe(0);
+    });
+  }
+
+  test("상태 줄 안의 어느 읽기가 한 번 실패해도 그 1분의 줄만 없고, 감독은 계속 돌아 다음 분에 두 줄이 돌아온다", async () => {
+    let failures = 0;
+    for (let nth = 1; ; nth += 1) {
+      const { t, none, on } = await linked(["diagnosis", "isolated_reader"]);
+      t.probe.failIn = { at: "line", nth };
+      await t.pass(MINUTE + BEAT_MS);
+      if (t.probe.failed === 0) {
+        expect(await t.running.stop()).toBe(0);
+        break;
+      }
+      failures += 1;
+      expect([nth, t.end.code, t.lines()]).toEqual([nth, null, none]);
+      await t.pass(MINUTE + BEAT_MS);
+      expect([nth, t.end.code, t.lines()]).toEqual([nth, null, [...none, ...on]]);
+      expect(await t.running.stop()).toBe(0);
+    }
+    expect(failures).toBeGreaterThan(0);
+  });
+
+  test("실행기를 살피는 세대 읽기가 실패하면 끝나되, 붙어 있던 실행기를 끊긴 것으로 적지 않는다", async () => {
+    for (const nth of [1, 2]) {
+      const { t, none } = await linked(["diagnosis", "isolated_reader"]);
+      await t.pass(BEAT_MS);
+      const seen = () => t.w.events.filter((e) => e.event === "worker_executors").map((e) => e.fields.missing);
+      const before = seen();
+      expect(before.at(-1)).toBe("");
+      t.probe.failIn = { at: "workers", nth };
+      await t.pass(BEAT_MS);
+      expect([nth, t.end.code, seen(), t.lines()]).toEqual([nth, 96, before, none]);
+    }
+  });
+});
+
+test("연결 표를 읽지 못한 1분은 줄이 없다: 붙은 실행기가 없다는 줄로 바꾸지 않는다. 읽히면 다음 줄부터 다시 낸다", async () => {
+  const t = await boot();
+  t.hello();
+  await t.restored();
+  t.probe.tableDown = true;
+  await t.pass(MINUTE + BEAT_MS);
+  expect([t.lines(), t.end.code]).toEqual([[NORMAL], null]);
+  t.probe.tableDown = false;
+  await t.pass(MINUTE + BEAT_MS);
+  expect(t.lines()).toEqual([NORMAL, NORMAL]);
+  expect(await t.running.stop()).toBe(0);
+});
+
 test("상태 줄이 읽은 시각은 공유 시계의 하한을 올리지 않는다: 그 읽기만 한 시간 앞서도 다음 줄은 제 나이다", async () => {
   const t = await boot({ path: ledgerWithRun().path, wall: WALL + 1_860_000 });
   t.hello();
@@ -451,7 +589,7 @@ describe("모름과 시각", () => {
     const state = { mono: 0, reads: 0, lines: [] as string[] };
     const { tick } = createWorkerWatch({
       role: "diagnosis",
-      attached: () => ({ known: true, value: "matched" }),
+      attached: () => "matched",
       heldSince: () => {
         state.reads += 1;
         return { known: true, value: WALL };
@@ -461,19 +599,21 @@ describe("모름과 시각", () => {
       log: (event, fields) => state.lines.push(logLine(event, { ...fields })),
       ...over,
     });
-    return { state, tick };
+    return { state, tick: (connections: Parameters<typeof tick>[0] = []) => tick(connections) };
   }
   const held = (seconds: number) => [`olive supervisor: worker_watch target=diagnosis linked=1 held_s=${seconds}`];
 
-  test("정지 세대, 장부, 시계 가운데 하나라도 모르거나 던지면 줄을 내지 않는다", () => {
+  test("연결, 장부, 시계 가운데 하나라도 모르거나 던지면 줄을 내지 않는다", () => {
     const control = watch();
     control.tick();
     expect(control.state.lines).toEqual(held(60));
     const boom = () => {
       throw new Error("fixture");
     };
+    const unread = watch();
+    unread.tick(null);
+    expect([unread.state.lines, unread.state.reads]).toEqual([[], 0]);
     const unknown: [string, Partial<WorkerWatchPorts>][] = [
-      ["정지 세대를 모름", { attached: () => ({ known: false }) }],
       ["연결 표가 던짐", { attached: boom }],
       ["장부를 모름", { heldSince: () => ({ known: false, reason: "io" }) }],
       ["시계를 읽지 못함", { now: () => ({ state: "unavailable" }) }],
@@ -492,8 +632,11 @@ describe("모름과 시각", () => {
     const control = watch(two);
     control.tick();
     expect(control.state.lines).toEqual([line("diagnosis", 1, 0), line("code_author", 1, 60)]);
+    const boom = () => {
+      throw new Error("fixture");
+    };
     const unknown: [string, Partial<WorkerWatchPorts>][] = [
-      ["둘째 역할의 연결을 모름", { attached: (role) => (role === "diagnosis" ? { known: true, value: "matched" } : { known: false }) }],
+      ["둘째 역할의 연결을 세다 던짐", { attached: (_connections, role) => (role === "diagnosis" ? "matched" : boom()) }],
       ["벽시계가 둘째 역할의 시작보다 뒤", { now: () => ({ state: "ok", at: WALL - 1 }) }],
     ];
     for (const [name, over] of unknown) {
