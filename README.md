@@ -84,8 +84,22 @@ podman build -f images/body/Containerfile .
 `.github/workflows/build.yaml`의 `body` job이 homelab 공용 빌드를 `image-suffix: -body`, `file: images/body/Containerfile`, `context: .`, `test-target: ""`, `deploy-pr: false`로 부른다.
 
 - **PR:** `docker buildx build --platform linux/amd64 --file images/body/Containerfile .`로 빌드만 해 본다(검사 `body / test`). Containerfile에 `test` 단계가 없어 시험 단계는 건너뛰고, 검사는 빌드 안의 `image-check`가 한다.
-- **main push:** 캐시 없이 다시 빌드해 `ghcr.io/ukyi-app/olive-body:sha-<커밋>`로 올리고 GitHub attestation을 만든다. 배포 PR은 없다. 세션 파드 차트 값(homelab `session.body.image`)은 사람 PR로 바꾼다.
+- **main push:** 캐시 없이 다시 빌드해 `ghcr.io/ukyi-app/olive-body:sha-<커밋>`로 올리고 GitHub attestation을 만든다. 배포 PR은 없다. 세션 파드 차트 값(homelab `session.body.image`)은 사람 PR로 바꾼다. 바꾸기 전에 아래 "본체를 올리기 전에 견주기"를 한다.
 - **시험:** olive 이미지의 `bun run test`(`test` 단계)가 Containerfile의 단계와 확인 줄(배포본을 받거나 `/opt/claude` 아래로 복사하는 줄이 없음 포함)과 관리 설정의 키·값을 본다.
+
+### 본체를 올리기 전에 견주기
+
+**꺼진 기능의 글이 섞여 올라가지 않게, 운영의 인자 그대로 앞 판과 새 판이 모델에게 주는 글을 견준다.** 시험 클러스터는 자격이 가짜라 모델이 답하지 않아 이것을 잡지 못한다. 옛 커밋이 있는 복제에서 손으로 돌린다.
+
+```bash
+bun test/body/compare-face.ts <앞 판의 커밋> <새 판의 커밋> search-memory reply-start
+```
+
+- **커밋:** 앞 판은 지금 운영의 본체 이미지, 새 판은 올릴 이미지의 커밋이다. 둘 다 이미지 태그 `sha-<커밋>`에서 `sha-` 뒤의 커밋만 넣는다.
+- **인자:** 올릴 클러스터의 `Deployment/session`에서 본체 컨테이너 `command`의 끝을 읽는다. 첫 자리(본체 init)와 필수 인자 넷을 뺀 나머지를 차례대로 준다. 없으면 주지 않는다. 짐작해 적으면 올릴 본체와 다른 것을 견준다.
+- **견주는 것:** 본체의 지시, 연결기가 내는 도구 전부(이름, 설명, 칸), 지시를 뺀 `claude` argv, 이미지는 실행하지만 이 도구는 거치지 않는 진입점 코드의 글(`src/main/body-init.ts`, `src/main/body-mcp.ts`와 거기서 이어지는 파일). 관리 설정(`config/claude/`), 연결기가 턴 끝에 내는 고정 글, `src/body/config.ts`가 정하는 Claude의 환경과 첫 실행 상태는 견주지 않는다.
+- **종료 코드:** 같으면 0, 다르면 3(바뀐 줄을 `-`와 `+`로 모두 낸다), 견주지 못했으면 2. 한 판이라도 인자를 받지 않으면 그 판과 처음 거절된 낱말을 대고 2로 멈춘다: 그 판은 이 인자로 뜨지 않는다.
+- **3이면 바뀐 줄을 모두 읽는다:** 줄마다 켜지 않은 기능을 부르게 하거나 있다고 말하게 하는지 본다. 하나라도 있으면 올리지 않는다. 진입점 코드의 줄은 주석만 바뀌어도 나온다: 연결기와 `claude`에 넘기는 인자가 바뀌어 꺼진 기능이 켜지는지 본다.
 
 ### 관리 설정(`config/claude/`)
 
