@@ -5,7 +5,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, s
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseResult, type Result } from "../../src/contract/v1/result.ts";
-import { failureOf } from "../../src/diagnosis/failure.ts";
+import { failureOf, isFailure, type Usage, usageOf, withoutFailure } from "../../src/diagnosis/failure.ts";
 import { LIMITS, type Limits, MODEL } from "../../src/diagnosis/limits.ts";
 import { diagnose } from "../../src/diagnosis/run.ts";
 import { type AuditLine, startRelay } from "../../src/observation/relay.ts";
@@ -121,6 +121,8 @@ test("진입점: 질문을 조회와 메모로 바꿔 계약 v1의 결과 하나
       { kind: "next_step", text: "다음: 메모리 상한을 올릴지 정한다." },
       { kind: "finding", text: "본 곳: Kubernetes 상태 /api/v1/namespaces/web/pods" },
       { kind: "risk", text: "한계: 저장소 선언과는 대조하지 않았다. 로그, 지표: 조회하지 않았다." },
+      // 가짜 모델의 응답 둘: 입력 100씩, 출력 10과 50.
+      { kind: "finding", text: "모델 실패: 사용량 260 2 60 1 none" },
     ],
     refs: [],
   });
@@ -319,7 +321,7 @@ test("모델의 실패는 이름과 풀리는 시각만 든 항목으로 실리�
   const abort = new AbortController();
   abort.abort();
   const stopped = accepted(await (await stage([{ hang: "polite" }])).run({}, abort.signal));
-  for (const result of [halted, late, stopped]) expect(texts(result).filter((text) => text.startsWith("모델 실패"))).toEqual([]);
+  for (const result of [halted, late, stopped]) expect(result.items.filter(isFailure)).toEqual([]);
 }, 30_000);
 
 // 가짜 모델의 출력을 모두 읽은 뒤의 끝을 바꾼다. 진단이 띄우는 프로세스는 모델 하나다.
@@ -496,7 +498,7 @@ test("성공이라고 적힌 마지막 결과가 거절, 출력 상한, API 실�
   for (const [change, reason] of [[{ stop_reason: "refusal" }, cut], [{ stop_reason: "max_tokens" }, cut], [{ api_error: "overloaded" }, cut], [{ api_error_type: "invalid_request_error" }, cut], [{ subtype: undefined }, cut], [{ api_error_status: 429 }, `모델 요청이 제한됐다. 사용량 한도인지는 확인하지 못했다. ${cut}`]] as const) {
     const made = await run(change);
     expect([change, stopsOf(made)]).toEqual([change, [`멈춘 까닭: ${reason}`]]);
-    expect({ ...made, items: made.items.filter(({ text }) => !text.startsWith("멈춘 까닭:")) }).toEqual(plain);
+    expect(withoutFailure({ ...made, items: made.items.filter(({ text }) => !text.startsWith("멈춘 까닭:")) })).toEqual(withoutFailure(plain));
   }
 }, 30_000);
 
@@ -540,9 +542,36 @@ test("추가 과금이 켜져 있으면 모델의 글을 버리고, 끄고 다�
       const result = accepted(await s.run());
       expect([name, result.summary]).toEqual([name, `조회 1번까지 하고 결론을 내지 못했다. ${CREDITS_REASON}`]);
       // 모델이 쓴 항목과 계정의 실패로 읽힐 항목은 없고, 코드가 적은 본 곳은 남는다.
-      expect(texts(result)).toEqual([`멈춘 까닭: ${CREDITS_REASON}`, "본 곳: Kubernetes 상태 /api/v1/namespaces/web/pods", expect.stringMatching(/^한계: /)]);
+      expect(texts(withoutFailure(result))).toEqual([`멈춘 까닭: ${CREDITS_REASON}`, "본 곳: Kubernetes 상태 /api/v1/namespaces/web/pods", expect.stringMatching(/^한계: /)]);
     }
 }, 30_000);
+
+test("쓴 토큰을 센 만큼만 싣는다: 세지 못한 수는 0이 아니라 모름이고, 모델의 실패가 실린 결과에는 싣지 않는다", async () => {
+  const none: Usage = { used: null, responses: null, output: null, queries: 0, stop: null };
+  const answered: Usage = { used: 260, responses: 2, output: 60, queries: 1, stop: null };
+  const failed = jsonl({ type: "result", subtype: "error_max_turns", is_error: true, terminal_reason: "max_turns" });
+  const cases: readonly (readonly [string, readonly Step[], Usage | null, { ending?: string; limits?: Partial<Limits> }?])[] = [
+    ["끝까지 간 답", [{ ask: [PODS] }, { say: MEMO }], answered],
+    ["추가 과금이 켜진 답", [{ ask: [PODS] }, { say: MEMO }], { ...answered, stop: "usage_credits" }, { ending: jsonl(limitEvent(CREDITS_ON[0]![1]), RESULT) }],
+    ["응답의 상한에서 끊긴 답", [{ ask: [PODS] }, { say: MEMO, stop: "max_tokens" }], answered],
+    ["토큰 상한에 닿은 답", [{ ask: [PODS] }, { say: "", input: LIMITS.tokens, open: true }], { used: LIMITS.tokens + 110, responses: 2, output: 10, queries: 1, stop: "tokens" }],
+    ["읽지 못한 줄 뒤에 토큰 상한에 닿은 답", [{ ask: [PODS] }, { emit: [[]] }, { say: "", input: LIMITS.tokens, open: true }, { die: 1 }], { ...none, queries: 1, stop: "tokens" }],
+    ["시작이 보이지 않는 응답이 섞임", [{ ask: [PODS] }, { unseen: true }, { hang: "polite" }], { ...none, queries: 1, stop: "usage_unknown" }],
+    ["세지 못한 뒤에 추가 과금이 드러남", [{ ask: [PODS] }, { unseen: true }, { emit: [limitEvent(CREDITS_ON[0]![1])] }, { hang: "polite" }], { ...none, queries: 1, stop: "usage_credits" }],
+    ["읽지 못한 줄이 섞임", [{ ask: [PODS] }, { say: MEMO }], { ...none, queries: 1 }, { ending: `{"type":"stream_ev\n${jsonl(RESULT)}` }],
+    ["응답 없이 시간이 다 됨", [{ hang: "polite" }], { ...none, responses: 0, stop: "time" }, { limits: { totalMs: 3_000, memoMs: 1_000, finishMs: 1_000, graceMs: 500 } }],
+    ["모델이 실패함", [{ ask: [PODS] }, { apiError: "API Error: fake-error-text", status: 429 }], null],
+    ["모델이 도중에 죽음", [{ ask: [PODS] }, { die: "SIGKILL" }], null],
+    ["모델이 다른 까닭으로 멈춤", [{ ask: [PODS] }, { say: MEMO }], null, { ending: failed }],
+  ];
+  for (const [name, steps, usage, { ending, limits } = {}] of cases) {
+    const result = accepted(await (await stage(steps, ending === undefined ? {} : { ending })).run(limits));
+    expect([name, usageOf(result), result.items.some(isFailure)]).toEqual([name, usage, usage === null]);
+  }
+  const s = await stage([]);
+  const absent = accepted(await diagnose({ question: QUESTION, dir: s.work, claudeBin: join(s.work, "none"), connectorBin: s.connectorBin, relayUrl: s.relayUrl, token: TOKEN, proxy: null, limits: LIMITS, signal: new AbortController().signal }));
+  expect([usageOf(absent), failureOf(absent)?.cause]).toEqual([null, "no_result"]);
+}, 60_000);
 
 test("추가 과금이 켜졌는데 상태를 쓰지 못해도 모델을 곧 끝낸다", async () => {
   const s = await stage([{ blockState: true }, { emit: [limitEvent(CREDITS_ON[0]![1])] }, { hang: "polite" }]);

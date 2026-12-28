@@ -6,7 +6,7 @@ import { isKoreanProse } from "../secret-scan/headers.ts";
 import { MARK, withoutMarks } from "../secret-scan/mark.ts";
 import { residue, scanSpans, scanText, type Span, withoutInvisible } from "../secret-scan/scan.ts";
 import type { Verdict } from "../supervisor/accounts/judge.ts";
-import { FAILURE_LABEL, failureItem } from "./failure.ts";
+import { failureItem, isFailure } from "./failure.ts";
 import { koreanWindow } from "./korean-time.ts";
 import type { Limits, Stop } from "./limits.ts";
 import { finishedOf, LOG_TEXT_WITHHELD, meaningOf } from "./relay-routes.ts";
@@ -296,7 +296,7 @@ const resultOf = ({ summary, items }: Draft): Result => ({
 // 없을 때만 참이다. 못 본 것은 코드도 적으므로 세지 않는다. 확인하지 못하는 메모(이름표 없는 글, 가린 메모)는 거짓이다.
 export function finishedByModel({ role, items }: Pick<Result, "role" | "items">): boolean {
   const has = (label: string) => items.some(({ text }) => text.startsWith(`${label}: `));
-  return role === "diagnosis" && !has(STOPPED) && !has(FAILURE_LABEL) && [MEMO_LABELS.observed, MEMO_LABELS.guess, MEMO_LABELS.next].some(has);
+  return role === "diagnosis" && !has(STOPPED) && !items.some(isFailure) && [MEMO_LABELS.observed, MEMO_LABELS.guess, MEMO_LABELS.next].some(has);
 }
 
 const withoutLabel = (text: string) => text.slice(text.indexOf(": ") + 2);

@@ -38,6 +38,8 @@ export class ModelStream {
   failure: Stop | null = null;
   // 부탁한 모델이 쓴 것인지 확인하지 못한 응답이 있다. 조회의 기록과 메모는 그대로 쓸 수 있어 멈추지 않고 메모에 알린다.
   otherModel = false;
+  // 토큰을 세지 못한 응답이 있다. 먼저 선 까닭이 halt에 남아도 used는 실제보다 작다.
+  uncounted = false;
 
   private input = 0;
   private settledOutput = 0;
@@ -133,6 +135,7 @@ export class ModelStream {
   }
 
   private stop(reason: Stop): void {
+    if (reason === "usage_unknown") this.uncounted = true;
     this.halt ??= reason;
   }
 

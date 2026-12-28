@@ -72,6 +72,7 @@ SupervisorDeps.frontDoor: FrontDoorPorts | LiveFrontDoor   // LiveFrontDoor = { 
      - **이 줄은 정지 세대를 읽지 않는다.** 그 읽기는 실패하면 장부를 고장으로 표시해 감독이 끝나므로, 역할마다 읽으면 상태 줄이 감독을 끌 자리가 역할 수만큼 는다. 같은 주기에 `worker_executors`를 적으려고 읽은 연결 하나로 모든 줄의 `linked`를 센다. 그 목록이 비었으면 `linked=0`이고, 읽지 못했으면 줄이 없다.
      - 장부의 자리는 줄을 낼 때 한 번만 읽어 줄마다 나눈다. 이 읽기는 실패해도 장부를 고장으로 표시하지 않아 다음 1분에 줄이 돌아온다. 연결, 장부, 시계 가운데 하나라도 모르거나, 벽시계가 어느 줄의 시작 시각보다 뒤로 가 있어 나이를 모르면 그 1분은 모든 역할의 줄이 없다. 0이나 1로 채우지 않는다.
      - 정지 중에도 적는다. 연결과 자리는 정지와 무관하게 아는 값이고, 정지 중에 조용할지는 정지 기록을 보는 바깥의 경보가 정한다. 여기서 끄면 풀린 직후의 줄 없음과 고장의 줄 없음을 가르지 못한다.
+   - **진단이 끝날 때마다의 한 줄(`diagnosis_usage`, `diagnosis-usage.ts`):** 진단 실행기의 결과 보고나 결과 없는 종료 영수증을 장부가 처음 받은 때 적는다. 같은 보고 ID가 다시 오면 적지 않는다. 장부를 더 읽거나 쓰지 않는다. 다른 역할의 줄은 없다. 칸의 뜻은 `src/diagnosis/diagnosis.md` 의 "쓴 토큰의 기록"이고 꼴은 `diagnosis-usage.test.ts`가 고정한다.
    - **1분마다의 계정 줄(`account_watch`, `account_watch_main`, `accounts/watch.ts`):** `OLIVE_ACCOUNT_SWITCHING=on`일 때만 만든다. 5단계 뒤 처음 한 번과 그 뒤 60초마다, 계정 실패를 적는 부품의 바로 뒤에서 적는다. 정지 중에도 적는다. 끄면 읽기도 줄도 없다. 칸의 뜻은 `accounts/account-judge.md`의 "알림이 읽는 상태 줄"이고 꼴은 `boot-account-watch.test.ts`가 고정한다.
    - **1분마다의 안내 줄(`account_note`, `accounts/note.ts`):** 스위치 없이 늘 만든다. 때는 계정 줄과 같고 정지 중에도 적는다. 계정 폴더의 `TOKEN_ISSUE`를 읽으므로 주기는 그 읽기를 기다리지 않는다. 시계는 주기가 이미 읽은 값을 받아 더 읽지 않는다. 칸의 뜻은 `accounts/account-judge.md`의 "하루 글이 읽는 안내 줄"이고 꼴은 `boot-account-note.test.ts`가 고정한다.
 
