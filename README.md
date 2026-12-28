@@ -903,7 +903,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 | `OLIVE_SUPERVISOR_PORT` | 듣는 TCP 포트(1~65535). 주소는 코드 상수 `0.0.0.0` | 차트(값 8443) | 91 |
 | `OLIVE_LEDGER_DIR` | 장부 폴더(PVC). 파일 이름은 코드 상수 `supervisor.db`. 장부 초기화 진입점도 같은 이름을 읽는다 | 차트 | 91, 장부가 없거나 열리지 않으면 94 |
 | `OLIVE_SIGNING_KEY_DIR` | 그 안의 `supervisor-signing.key`(Ed25519 개인 키 PEM) | 차트(폴더). 파일 이름은 차트 짝(N5c)에서 Secret 키 이름과 맞춘다 | 91, 파일이 없으면 92 |
-| `OLIVE_ACCOUNTS_DIR` | 계정 폴더(`<별칭>/<키 이름>`) | 차트 | 91 |
+| `OLIVE_ACCOUNTS_DIR` | 계정 폴더(`<별칭>/<키 이름>`). 자격 옆의 토큰 발급 기록 `<별칭>/TOKEN_ISSUE`도 읽는다(없어도 뜬다. `src/supervisor/accounts/account-judge.md` "하루 글이 읽는 안내 줄") | 차트 | 91 |
 | `OLIVE_TLS_DIR` | 그 안의 `tls.crt`·`tls.key` | 차트(PKI가 켜진 때만. 진입점에는 필수) | 91, 파일이 없으면 92 |
 | `OLIVE_TRUST_DIR` | 그 안의 `ca-bundle.pem` | 차트(같은 조건부) | 91, 파일이 없으면 92 |
 | `OLIVE_REGISTRY_FILE` | 등록표 문서 파일(D-63) | 차트 짝(N5c) | 91, 읽지 못하거나 거절되면 93 |
@@ -1222,6 +1222,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 - **적힌 상태가 바꾸는 것은 이 명령들의 답과, `OLIVE_ACCOUNT_SWITCHING=on`일 때 작업자 배정과 본체의 새 세션의 계정이다.** 답에서는 목록의 막힘과 다음 후보, `account-use`의 거절(`method_locked`, `account_waiting`)과 `effect`. 적은 기록과 적지 못한 까닭은 감독 로그 `account_record` 한 줄이다. `OLIVE_ACCOUNT_SWITCHING=on`이면 잠깐 적지 못한 실패는 `retrying` 한 줄을 남기고 적힐 때까지 다시 적으며, 그동안 진단과 격리 읽기의 배정과 본체의 새 세션은 기다린다. 본체의 새 세션이 기다리는 까닭은 감독 로그 `session_beat`의 `reason`에 있다. 계정이 모두 막혔거나(`all_blocked`), 거절로 기다리거나(`account_waiting`), 60분 상한에 걸린(`account_switch_capped`) 동안 온 관리자의 말에는 감독이 안내를 내고(로그 `blocked_notice`), 그 밖의 까닭이면 답 없이 기다린다.
 - **거절당한 계정을 다시 고르는 것은 해제가 아니다**(`account_waiting`). 다른 계정은 고를 수 있고, 거절보다 뒤에 고른 그 계정만 쓰인다. 고른 때가 거절의 때를 지나지 않았으면 `clock_behind`로 거절한다: 적어도 거절을 넘지 못하는 선택이라서다. 거절이 막 적혔으면 다음 박자 뒤에 다시 부른다.
 - **`OLIVE_ACCOUNT_SWITCHING=on`이면 감독 로그에 1분마다 상태 줄이 나온다:** 계정마다 `account_watch`(잠김, 넘어감, 거절. 넘어감은 본체의 맨 앞 계정과 본체에 직접 고른 계정의 한도다), 본체에 `account_watch_main`(모두 막힘). 바깥의 경보가 글자로 읽으므로 꼴을 바꾸려면 그쪽과 함께 바꾼다(`src/supervisor/accounts/account-judge.md` "알림이 읽는 상태 줄").
+- **감독 로그에 1분마다 안내 줄 `account_note` 하나가 나온다:** 수동 선택 중인가, 구독 토큰의 만료가 30일 안인가, 발급 기록을 모르는가를 0과 1로만 적는다. `OLIVE_ACCOUNT_SWITCHING`과 상관없이 나온다. 바깥의 변환이 글자로 읽으므로 꼴을 바꾸려면 그쪽과 함께 바꾼다(같은 문서 "하루 글이 읽는 안내 줄").
 - **고른 때는 공유 시계가 이미 확정한 하한이다**(`src/supervisor/runtime/shared-clock.ts`의 `floor`). 선택 기간도 그때부터 세므로 `until`이 벽시계로 센 값보다 조금 이를 수 있다. 같은 감독이 그 뒤에 받는 거절은 하한보다 이르지 않아, 시계가 물러나도 거절을 모르고 고른 선택이 그 거절을 넘지 못한다. 감독이 다시 뜨면 하한이 0부터라 이 보장이 끊긴다: `OLIVE_ACCOUNT_SWITCHING=on`이면 거절을 적을 때 다시 뜨기 전의 선택을 거절의 때로 낮추고(목록의 `pickedAt`도 바뀐다), 적기만 켠 감독은 낮추지 않는다. 하한이 아직 없으면 `clock_unavailable`이고 쓰지 않는다. 계정 명령은 하한을 올리지 않는다: 벽시계가 튄 순간에 불러도 다음 박자의 배정, 재전송, 수명 갱신은 부르지 않은 때와 같다.
 - **한도에 걸린 계정은 고를 수 있다.** 답의 `effect`가 `blocked`면 적혔지만 그 계정이 지금 막혀 있다는 뜻이고, 그동안 역할은 자동 순서를 따른다. 그 역할에 풀지 않은 거절이 있으면 자동 순서로 가지 않고 계속 기다린다(`idle`이 `account_waiting`).
 - **쓰기 전에 계정 표를 먼저 읽는다:** 계정 표가 없는 옛 장부나 고장 난 장부면 `ledger_unreadable`이고 쓰기를 부르지 않는다. 읽지 않고 쓰면 장부 전체가 고장으로 표시되고 감독이 끝난다.

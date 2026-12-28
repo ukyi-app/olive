@@ -50,7 +50,8 @@ function supervisor(doc?: unknown, over: Partial<World["settings"]> = {}, body =
       ...(doc === undefined ? {} : { accountRegistryFile: REGISTRY }),
       ...over,
     },
-    deps: { credentialFiles: { read: async (location) => (reads.push(location.account), { kind: "bytes", bytes: bytes("test-credential") }) } },
+    // reads는 자격 파일을 연 계정이다. 1분마다의 안내 줄이 읽는 발급 기록은 배정과 상관없어 세지 않는다.
+    deps: { credentialFiles: { read: async ({ account, key }) => (key === "CLAUDE_CODE_OAUTH_TOKEN" ? (reads.push(account), { kind: "bytes", bytes: bytes("test-credential") }) : { kind: "missing" }) } },
   });
   w.files.set(FILES.registry, async () => bytes({ environment: "home", revision: 1, executors: [{ target: target.target, role: "diagnosis", instance: "0", storage: "store-a", public_key: executorKey().raw, active: true }, ...(body ? [{ target: SESSION_TARGET.target, role: "session", instance: "1", storage: "store-s", public_key: executorKey().raw, active: true }] : [])] }));
   if (doc !== undefined) w.files.set(REGISTRY, async () => bytes(doc));
