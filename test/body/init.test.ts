@@ -281,8 +281,11 @@ test("본체 지시의 진단 답: 정한 차례와 길이로 짧게 쓰고, 한
     expect(line("저장소와 대조하지 않았다는 것은")).toContain("설정이 맞는지 물었을 때만");
     // 메모가 쓰는 말과 같아야 모델이 그 줄을 알아본다.
     expect(LOG_TEXT_CLOSED).toEndWith("보지 않게 되어 있다");
-    expect(line("보지 않게 되어 있어요")).toContain("고장이나 실패가 아니라");
-    for (const part of ["새로 맡기지 않고", "이 세션에 없으면", "다시 조사할지 묻는다"]) expect(line("자세히 알려 달라고"), part).toContain(part);
+    const closedText = line("보지 않게 되어 있어요");
+    expect(closedText).toContain(`결과에 "${LOG_TEXT_CLOSED}"고 적혀 있으면 고장이나 실패가 아니라`);
+    // 글을 보지 않았다는 한계는 시간 초과만 있을 때에도 붙는다. 그것까지 정해 둔 것으로 말하면 진짜 실패를 부정한다.
+    for (const part of ["그 말이 없으면", "정해 뒀다고 말하지 않는다", "함께 적힌 조회 실패는 정해 둔 것으로 돌리지 않고 실패라고 말한다"]) expect(closedText, part).toContain(part);
+    for (const part of ["새로 맡기지 않고", "이 세션에 없으면 다른 데서 찾지 않고", "다시 조사할지 묻는다"]) expect(line("자세히 알려 달라고"), part).toContain(part);
     for (const old of ["그대로 옮긴다", "어디를 어느 시간 범위로 봤는지"]) expect([old, rules.includes(old)]).toEqual([old, false]);
   }
   // Discord 글 하나의 상한.
