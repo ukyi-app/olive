@@ -128,6 +128,8 @@ test("진입점: 질문을 조회와 메모로 바꿔 계약 v1의 결과 하나
   expect(s.api.requests.map(({ path }) => path)).toEqual(["/api/v1/namespaces/web/pods"]);
   const [answer] = s.answers();
   expect([answer!.isError, answer!.text.startsWith("<관측_자료>\n{"), answer!.text.includes("OOMKilled")]).toEqual([false, true, true]);
+  // 지시문은 kube_get의 답에 이 칸이 있는지로 로그의 글을 넘기는 클러스터인지 가린다. 줄인 모드의 답에 늘 있다는 것은 test/observation/facts.test.ts가 본다.
+  expect(answer!.text).not.toContain('"withheld"');
 
   const notes = s.notes();
   const start = notes.find((note) => note.kind === "start")!;
@@ -189,7 +191,7 @@ test("줄인 모드의 중계: 모델은 표시와 건수로만 답하고, 표�
   expect([answers.length, answers.join().includes("orchard"), answers[0]!.includes('"message":"[withheld]"'), answers[0]!.includes('"withheld":{"texts":1,"fields":0}'), answers[1]!.includes("(log_text_withheld)")]).toEqual([3, false, true, true, true]);
   // 로그 원문의 질의는 저장소에 닿지 않는다.
   expect(vmauth.requests.map(({ path }) => path)).toEqual(["/select/logsql/hits"]);
-  expect(texts(result, "risk")).toEqual(["못 본 것: 로그 조회 2번 가운데 1번은 보지 못했다(로그의 글은 보여 주지 않는 중계 1번).", "한계: 저장소 선언과는 대조하지 않았다. 로그와 메시지의 글은 보지 않았다. 지표: 조회하지 않았다."]);
+  expect(texts(result, "risk")).toEqual(["못 본 것: 로그의 글은 보지 않게 되어 있다.", "한계: 저장소 선언과는 대조하지 않았다. 로그와 메시지의 글은 보지 않았다. 지표: 조회하지 않았다."]);
   // 표시의 뜻은 두 모드가 함께 쓰는 지시문에 있다.
   expect(s.notes().find((note) => note.kind === "start")!.argv.join("\n")).toContain("보여 주지 않은 것이지 없는 것이 아니다");
 }, 30_000);
