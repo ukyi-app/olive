@@ -132,7 +132,7 @@ export function createPublicationTool(ports: PublicationToolPorts): PublicationT
     if (input === undefined) return { state: "unknown" };
     if (input.value === null) return { state: "closed" };
     // 후보에는 같은 세션의 다른 말이 옮겨져 있을 수 있다. 읽지 못한 것을 잊은 말이 없는 것으로 보지 않는다.
-    const beside = ask(() => ledger.peekForgottenBesideStrict({ requestId: owner }));
+    const beside = ask(() => ledger.peekForgottenBesideStrict({ requestId: owner, countPassedOver: true }));
     if (beside === undefined) return { state: "unknown" };
     return beside.value ? { state: "closed" } : { state: "open", closesAt: input.value.expiresAt };
   }

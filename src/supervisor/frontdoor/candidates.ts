@@ -209,7 +209,7 @@ export function ledgerCandidates(deps: CandidateDeps): FrontDoorCandidates {
       if (!input.known || !epoch.known) return "ledger";
       if (input.value === null || input.value.ended) continue;
       // 묶음에는 같은 세션의 다른 말이 옮겨져 있을 수 있다. 함정: inputSource의 result 범위는 잊음을 읽지 못하면 잊은 말이 없다고 답하므로 내줄 근거가 못 된다.
-      const beside = ledger.peekForgottenBesideStrict({ requestId: owner });
+      const beside = ledger.peekForgottenBesideStrict({ requestId: owner, countPassedOver: true });
       if (!beside.known) isForgetUnread = true;
       if (!beside.known || beside.value) continue;
       const gate = gateOf(deps.gate);

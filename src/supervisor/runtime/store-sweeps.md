@@ -10,7 +10,7 @@
 | `results` | `sweepResults` | `peekEndedInputs({ scope: "result" })` | 부탁한 입력이 끝났거나 **같은 세션에 넣은 다른 입력이 잊힌** 작업자 결과(장부에 적힌 것도) |
 | `orphans` | `sweepStored` | `peekReportedResults()`, `peekInstalledAt()` | 장부가 생긴 뒤에 보관됐고, 장부의 어느 보고도 가리키지 않고, `ORPHAN_GRACE_MS`보다 오래된 작업자 결과 |
 | `replies` | `sweepReplies` | `peekReplyRetention()`, `peekInstalledAt()` | 입력이 만료됐거나 잊힌 답 글, **같은 세션에 넣은 다른 입력이 잊힌** 대화 도구의 답 글, 등록되지 않았고 머리의 기한이 지난 답 글, 등록되지 않았고 장부가 생긴 뒤에 보관돼 `ORPHAN_GRACE_MS`가 지난 답 글 |
-| `artifacts` | `ArtifactStore.sweep` | `peekEndedInputs({ scope: "result" })`, 취소도 잊기도(같은 세션의 다른 입력의 잊기까지) 없이 만료만 된 입력의 묶음이 있으면 `publications()` | 부탁한 입력이 끝났거나 **같은 세션에 넣은 다른 입력이 잊혔거나** 보관한 지 `ARTIFACT_RETENTION_MS`가 된 결과 묶음과, 쓰다 끊긴 임시 파일. 작성 역할의 대상이 있는 감독에만 있다 |
+| `artifacts` | `ArtifactStore.sweep` | `peekEndedInputs({ scope: "result", countPassedOver: true })`, 취소도 잊기도(같은 세션의 다른 입력의 잊기까지) 없이 만료만 된 입력의 묶음이 있으면 `publications()` | 부탁한 입력이 끝났거나 **같은 세션에 넣은 다른 입력이 잊혔거나** 보관한 지 `ARTIFACT_RETENTION_MS`가 된 결과 묶음과, 쓰다 끊긴 임시 파일. 작성 역할의 대상이 있는 감독에만 있다 |
 | `memos` | `createMemoSweep`(`memos/memos.ts`) | `peekMemos()` | 30일이 됐거나, 부탁을 취소했거나, 그 말이나 같은 세션의 말을 잊은 진단 메모와, 색인에 줄이 없는 메모 파일. 한 번에 `MEMO_SWEEP_MAX` 개까지다. 메모를 끈 감독은 남은 것이 없음을 확인하면 이 차례를 뺀다(`memos/memos.md`) |
 
 ## 지키는 것

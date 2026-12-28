@@ -6,15 +6,20 @@ import { expect, test } from "bun:test";
 import { createHash, generateKeyPairSync, getRandomValues } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { checkValue, type Envelope as SessionEnvelope, type InputRefusal, sealSessionEnvelope, valueMetaOf, verifySessionEnvelope } from "../../../src/contract/session-io/index.ts";
-import { type Envelope, parsePrincipal, sealEnvelope, verifyEnvelope } from "../../../src/contract/v1/index.ts";
+import { type Envelope, executorName, parsePrincipal, sealEnvelope, verifyEnvelope } from "../../../src/contract/v1/index.ts";
 import type { FrontDoorInputSubmitInput, Ledger } from "../../../src/ledger/index.ts";
 import { SessionInputs } from "../../../src/session/input.ts";
 import { type SessionEvent, SessionStore } from "../../../src/session/store.ts";
 import { ledgerCandidates } from "../../../src/supervisor/frontdoor/candidates.ts";
+import { createFrontDoorOutputs } from "../../../src/supervisor/frontdoor/outputs.ts";
+import { publicationFields } from "../../../src/supervisor/frontdoor/publication-output.ts";
+import { createPublicationTool } from "../../../src/supervisor/frontdoor/publication-tool.ts";
 import { replyContent, replyRequestDigest } from "../../../src/supervisor/frontdoor/reply-candidates.ts";
 import { openMemoFiles } from "../../../src/supervisor/memos/files.ts";
 import { createMemoKeeper, createMemoSweep, type MemoNote } from "../../../src/supervisor/memos/memos.ts";
 import type { SourceReader } from "../../../src/supervisor/frontdoor/sources.ts";
+import { createStoreSweeps, SWEEP_EVERY_MS } from "../../../src/supervisor/runtime/store-sweeps.ts";
+import { openArtifactStore } from "../../../src/supervisor/scheduler/artifact-store.ts";
 import { storeReply } from "../../../src/supervisor/scheduler/result-store.ts";
 import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
 import { BUSY_REST_FIRST_MS, BUSY_REST_MAX_MS, checkSessionIo, createSessionInput, INPUT_RECEIPT_WAIT_MS, type SessionInputNote, type SessionInputPolicy, type SessionInputSender, type SessionInputSource, type SessionInputSourceRead } from "../../../src/supervisor/dispatch/session-input.ts";
@@ -666,6 +671,66 @@ test("다시 뜬 감독이 넣은 줄 모르는 말을 잊으면, 같은 세션�
     expect([when, read(), resultEnded(w, b.jobId)]).toEqual([when, "absent", false]);
     w.state.now += 8 * 24 * HOUR;
     expect([read(), sweep(w.state.now), files.list()]).toEqual(["absent", { deleted: when === "after" ? [run.runId] : [], failed: [], held: [] }, []]);
+  }
+});
+
+test("다시 뜬 감독이 넣은 줄 모르는 말을 잊으면, 같은 세션의 뒷말로 맡긴 변경 묶음은 현관에 주지도 새로 올리지도 않고 확정 전이어도 지운다. 그 말의 취소와 만료로는 닫지 않고, 결과의 판정은 그대로다", async () => {
+  // 낸 뒤에 잊는 경우는 앞말을 취소해 뒷말이 먼저 나가게 한다.
+  for (const when of ["before", "after"] as const) {
+    const first = world();
+    const s = await running(first);
+    const a = said(first, "야간 배치가 세 번 중단됐다");
+    const lost = inputIdOf(await first.sender.tick(POLICY));
+    first.ledger.close();
+
+    const w = world(first.path);
+    expect(await receipt(w, s, lost, "inserted")).toEqual({ kind: "ignored", reason: "unknown_input" });
+    if (when === "before") forgetSource(w, a.ref);
+    else must(w.ledger.cancelInput(a.jobId, w.state.now));
+    const b = said(w, "앞서 말한 문제를 고쳐 줘", 168 * HOUR);
+    expect(await receipt(w, s, inputIdOf(await w.sender.tick(POLICY)), "inserted")).toMatchObject({ kind: "applied", inputJobId: b.jobId });
+
+    const dir = tempDir();
+    const made = createFileResultBackend({ dir, maxRecordBytes: 64 * 1024 });
+    const opened = openArtifactStore(dir, createFileResultBackend);
+    if (made.status !== "ok" || !opened.ok) throw new Error("보관소");
+    const { store } = opened;
+    const bytes = new TextEncoder().encode("변경 묶음");
+    const bundle = createHash("sha256").update(bytes).digest("hex");
+    const { runId } = must(w.ledger.admitRun(worker({ role: "code_author", executorId: executorName("code_author", "0", "store-a"), inputRequestId: b.jobId }))).run;
+    expect(store.keep({ runId, digest: bundle, bytes }, b.jobId, w.state.now)).toBeNull();
+    const now = () => w.state.now;
+    const gate = { intakeOpen: () => true, stopGeneration: () => 0 };
+    const outputs = { ledger: w.ledger, gate, current: () => undefined, now, random: { bytes: (n: number) => getRandomValues(new Uint8Array(n)) } };
+    expect(await createFrontDoorOutputs(outputs).issue({ action: "publication_candidate", fields: publicationFields(runId, bundle, b.jobId) })).toMatchObject({ kind: "unanswered" });
+
+    const candidates = ledgerCandidates({ ledger: w.ledger, backend: made.backend, artifacts: store, gate, now });
+    const session = { id: s.runId, generation: s.runGeneration };
+    const tool = createPublicationTool({
+      session: { context: () => ({ known: true, value: { session, inputJobId: b.jobId, callId: id() } }), liveSession: () => ({ known: true, value: session }), processingInput: () => ({ known: true, value: b.jobId }) },
+      stop: () => ({ known: true, stopped: false }),
+      // 입력이 열려 있어 근거를 찾기까지 가면 not_found다.
+      work: () => ({ known: true, value: null }),
+      artifacts: store,
+      replyWaitMs: 1_000,
+      monoNow: now,
+      outputs,
+    });
+    const sweeps = createStoreSweeps({ ledger: w.ledger, backend: made.backend, artifacts: store, clock: { read: () => ({ state: "ok", at: now() }) }, monoNow: now, log: () => {} });
+    const seen = async () => {
+      const answers = [candidates.piece(bundle, 0)?.state, await tool.call({}, { ref: id() })];
+      w.state.now += SWEEP_EVERY_MS;
+      for (let i = 0; i < 5; i += 1) sweeps.tick();
+      return [when, ...answers, store.read(runId, bundle).status];
+    };
+    if (when === "after") {
+      w.state.now += HOUR;
+      expect(await seen()).toEqual([when, "chunk", expect.objectContaining({ reason: "not_found" }), "ok"]);
+      forgetSource(w, a.ref);
+    }
+    expect(await seen()).toEqual([when, "unavailable", expect.objectContaining({ reason: "input_closed" }), "missing"]);
+    expect(w.ledger.publications()).toMatchObject({ known: true, value: [{ runId, state: "pending" }] });
+    expect(resultEnded(w, b.jobId)).toBe(false);
   }
 });
 
