@@ -21,6 +21,8 @@ export const WITHHELD = "비밀로 보이는 글이 있어 내지 않음";
 const LIMITATION = "저장소 선언과는 대조하지 않았다.";
 const NO_FREE_TEXT = "로그와 메시지의 글은 보지 않았다.";
 const SOME_FREE_TEXT = "일부 조회에서는 로그와 메시지의 글을 볼 수 없었다.";
+// 로그의 글을 넘기지 않는 것은 고장이 아니다. 실패로 적으면 관리자가 로그 저장소를 고치러 간다.
+export const LOG_TEXT_CLOSED = "로그의 글은 보지 않게 되어 있다";
 
 // 글의 조각과 그것을 쓴 쪽. queries는 모델이 쓴 조회문, mark는 가린 자리의 표시, code는 코드가 넣은 나머지(이름표, 구분 글자, 괄호, 자른 표시)다.
 // 자격 검사는 코드가 넣은 글을 빼고 이어 본다. 완성된 글에서는 상한에 걸려 중간에서 잘린 것을 알아볼 수 없으므로, 만들 때 표시하고 자르거나 가릴 때도 나른다.
@@ -148,6 +150,7 @@ const tally = (values: readonly string[]) => {
   for (const value of values) counts.set(value, (counts.get(value) ?? 0) + 1);
   return [...counts].sort((a, b) => b[1] - a[1]).map(([value, count]) => `${value} ${count}번`).join(", ");
 };
+const isTextClosed = ({ code }: QueryRecord) => code === LOG_TEXT_WITHHELD;
 // 없다는 답도 본 것이다.
 const seen = ({ outcome }: QueryRecord) => outcome === "ok" || outcome === "partial" || outcome === "absent";
 
@@ -158,15 +161,21 @@ export const unseenFrom = (queries: readonly QueryRecord[], named = true): strin
 function failedFrom(queries: readonly QueryRecord[]): string[] {
   const out: string[] = [];
   for (const family of FAMILIES) {
-    const asked = queries.filter((query) => query.family === family && query.outcome !== "refused");
+    const made = queries.filter((query) => query.family === family && query.outcome !== "refused");
+    const asked = made.filter((query) => !isTextClosed(query));
     const failed = asked.filter(({ outcome }) => outcome === "failed");
-    if (failed.length === 0) continue;
-    const why = tally(failed.map(({ code }) => meaningOf(code ?? "")));
-    out.push(
-      asked.some(seen)
-        ? `${FAMILY[family]} 조회 ${asked.length}번 가운데 ${failed.length}번은 보지 못했다(${why}).`
-        : `${FAMILY[family]}: 하나도 보지 못했다. 조회 ${failed.length}번이 모두 실패했다(${why}).`,
-    );
+    // 갈래마다 한 줄이다: 부르는 쪽이 갈래의 수만큼만 자리를 둔다.
+    const lines: string[] = [];
+    if (failed.length > 0) {
+      const why = tally(failed.map(({ code }) => meaningOf(code ?? "")));
+      lines.push(
+        asked.some(seen)
+          ? `${FAMILY[family]} 조회 ${asked.length}번 가운데 ${failed.length}번은 보지 못했다(${why}).`
+          : `${FAMILY[family]}: 하나도 보지 못했다. 조회 ${failed.length}번이 모두 실패했다(${why}).`,
+      );
+    }
+    if (asked.length < made.length) lines.push(`${LOG_TEXT_CLOSED}.`);
+    if (lines.length > 0) out.push(lines.join(" "));
   }
   return out;
 }
@@ -198,7 +207,7 @@ function placeCounts(queries: readonly QueryRecord[]): string[] {
 
 // 중계의 모드는 진단 도중에 바뀔 수 있어 조회마다 본다. 글까지 보여 준 답이 하나도 없으면 글을 보지 않은 것이다: 거절과 "대상 없음"만 받으면 모드를 알 수 없는데, 어느 쪽이든 같다.
 function textLimit(queries: readonly QueryRecord[]): string | null {
-  const limited = ({ withheld, code }: QueryRecord) => withheld === true || code === LOG_TEXT_WITHHELD;
+  const limited = (query: QueryRecord) => query.withheld === true || isTextClosed(query);
   if (!queries.some((query) => (query.outcome === "ok" || query.outcome === "partial") && !limited(query))) return NO_FREE_TEXT;
   return queries.some(limited) ? SOME_FREE_TEXT : null;
 }

@@ -105,7 +105,7 @@ export const ROUTES = {
   },
   logs_query: {
     family: "logs",
-    description: `LogsQL로 로그 줄을 읽는다. 창은 최대 1시간, 최대 100줄이다. 창을 비우면 최근 20분이다. 파드의 로그는 여기서 본다. 칸을 모두 받으면 답이 크므로 {namespace="web"} | fields _time, _msg 꼴로 묻는다. ${NEWEST}. 중계가 글을 보여 주지 않게 떠 있으면 log_text_withheld로 거절한다: 그때는 다시 묻지 말고 logs_hits로 센다. ${LOGSQL}`,
+    description: `LogsQL로 로그 줄을 읽는다. 창은 최대 1시간, 최대 100줄이다. 창을 비우면 최근 20분이다. 파드의 로그는 여기서 본다. 칸을 모두 받으면 답이 크므로 {namespace="web"} | fields _time, _msg 꼴로 묻는다. ${NEWEST}. log_text_withheld가 오면 고장이 아니라 로그의 글을 넘기지 않는 클러스터다: 다시 묻지 말고 logs_hits로 센다. ${LOGSQL}`,
     path: "/logs/query",
     params: { query: { description: "LogsQL", required: true }, ...WINDOW, limit: { description: "줄 수. 1~100" } },
   },
@@ -230,7 +230,7 @@ const MEANING: Readonly<Record<string, string>> = {
   query_repeat_too_large: "정규식의 되풀이가 너무 큰 질의",
   query_too_many_count_values: "count_values가 너무 많은 질의",
   not_configured: "중계에 로그와 지표의 주소가 없음",
-  [LOG_TEXT_WITHHELD]: "로그의 글은 보여 주지 않는 중계",
+  [LOG_TEXT_WITHHELD]: "이 클러스터의 진단에는 로그의 글을 넘기지 않음",
   query_unproven: "받지 않는 파이프나 함수나 이름이거나 시간 범위를 확인할 수 없음",
   range_exceeded: "허용한 시간 범위를 넘은 질의",
   step_too_small: "간격이 너무 좁은 질의",
@@ -320,7 +320,7 @@ export function adviceFor(name: RouteName, params: Args, key: string, now: numbe
     case "query_control_char":
       return "질의를 줄바꿈과 탭 없이 한 줄로 고쳐 다시 물어라. 따옴표 속의 \\n처럼 줄바꿈으로 풀리는 이스케이프도 쓰지 않는다. 찾는 글 속의 줄바꿈은 정규식의 .으로 찾아라";
     case LOG_TEXT_WITHHELD:
-      return "질의를 고쳐도 열리지 않는다. 로그가 없다는 뜻이 아니다. logs_hits로 조건에 맞는 줄의 수를 세라. 0건은 그 조건에 맞는 줄이 없다는 뜻일 뿐이다";
+      return "고장이 아니라 그렇게 정해 둔 것이라 질의를 고쳐 다시 불러도 같다. 로그가 없다는 뜻이 아니다. 건수는 볼 수 있다: logs_hits로 조건에 맞는 줄의 수를 세라";
     case "query_too_long":
       return `질의는 UTF-8로 ${familyOf(name) === "metrics" ? METRICS_QUERY_MAX_BYTES : QUERY_MAX_BYTES}바이트까지다. 조건을 줄이거나 여러 번에 나눠 다시 물어라`;
     case "query_too_many_pipes":

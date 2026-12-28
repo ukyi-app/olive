@@ -53,6 +53,22 @@ test("못 본 것: 실패의 까닭과 수, 잘린 답을 적고, 이어 읽은 
   ]);
 });
 
+test("못 본 것: 로그의 글을 넘기지 않는다는 답은 실패로 세지 않고, 진짜 실패는 그대로 실패로 남는다", () => {
+  const closed = query({ family: "logs", outcome: "failed", code: "log_text_withheld" });
+  const failed = query({ family: "logs", outcome: "failed", code: "upstream_timeout" });
+  const hits = query({ family: "logs", withheld: true });
+  const said = "로그의 글은 보지 않게 되어 있다.";
+  const cases: readonly (readonly [string, readonly QueryRecord[], readonly string[]])[] = [
+    ["거절만", [closed, closed], [said]],
+    ["거절 뒤 건수를 셈", [closed, hits], [said]],
+    ["거절과 실패", [closed, failed], [`로그: 하나도 보지 못했다. 조회 1번이 모두 실패했다(뒤쪽 서버가 제때 답하지 않음 1번). ${said}`]],
+    ["거절, 실패, 건수", [closed, failed, hits], [`로그 조회 2번 가운데 1번은 보지 못했다(뒤쪽 서버가 제때 답하지 않음 1번). ${said}`]],
+    ["실패만", [failed], ["로그: 하나도 보지 못했다. 조회 1번이 모두 실패했다(뒤쪽 서버가 제때 답하지 않음 1번)."]],
+    ["글을 넘기는 클러스터", [query({ family: "logs" })], []],
+  ];
+  for (const [label, queries, written] of cases) expect([label, unseenFrom(queries)]).toEqual([label, [...written]]);
+});
+
 test("못 본 것: 이어 읽기가 온전한 답으로 끝나야 앞쪽을 다 본 것으로 센다", () => {
   const first = query({ outcome: "partial", next: "c1" });
   const middle = query({ outcome: "partial", cursor: "c1", next: "c2" });
@@ -479,6 +495,6 @@ test("한계: 모델이 가려진 글을 근거로 적거나, 글이 없다고 �
   for (const text of memos) {
     const result = build({ text, queries: [...queries, ...Array.from({ length: 40 }, (_, at) => query({ outcome: "partial", withheld: true, target: long + at }))], stop: "queries", complete: text !== "" });
     expect([text.slice(0, 30), parseResult(result, "result").items.at(-1)!.text.startsWith(`한계: 저장소 선언과는 대조하지 않았다. ${NO_TEXT}`)]).toEqual([text.slice(0, 30), true]);
-    expect(result.items.some((item) => item.text.startsWith("못 본 것: 로그: 하나도 보지 못했다. 조회 1번이 모두 실패했다(로그의 글은 보여 주지 않는 중계 1번)"))).toBe(true);
+    expect(result.items.some((item) => item.text.startsWith("못 본 것: 로그의 글은 보지 않게 되어 있다."))).toBe(true);
   }
 });
