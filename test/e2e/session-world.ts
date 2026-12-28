@@ -489,18 +489,12 @@ export interface ModelNote {
   readonly answer?: { result?: { content: { type: string; text: string }[]; isError: boolean }; error?: { code: number; message: string } };
 }
 
-// 세션 실행기와 감독 사이의 TCP 중계. 연결을 끊어(cut) 세션 실행기가 다시 붙게 하고, 감독을 다시 띄우면 대상 포트를 바꾼다. mute는 지금 열린 연결에서
-// 감독이 쓴 것을 버린다: 감독의 쓰기는 성공하고 상대는 받지 못한다.
+// 세션 실행기와 감독 사이의 TCP 중계. 연결을 끊어(cut) 세션 실행기가 다시 붙게 하고, 감독을 다시 띄우면 대상 포트를 바꾼다.
 export function proxy() {
   const target = { port: 0 };
   const sockets = new Set<net.Socket>();
-  // 연결마다, 감독이 쓴 바이트를 버리게 하는 함수.
-  const mutes = new Set<() => void>();
   const server = net.createServer((client) => {
     const upstream = net.connect(target.port, HOST);
-    const mute = () => void upstream.unpipe(client).resume();
-    mutes.add(mute);
-    client.on("close", () => mutes.delete(mute));
     client.pipe(upstream);
     upstream.pipe(client);
     for (const socket of [client, upstream]) {
@@ -518,7 +512,7 @@ export function proxy() {
     for (const socket of sockets) socket.destroy();
     server.close();
   });
-  return { target, listening, mute: () => mutes.forEach((mute) => mute()), cut: () => [...sockets].forEach((socket) => socket.destroy()) };
+  return { target, listening, cut: () => [...sockets].forEach((socket) => socket.destroy()) };
 }
 
 export const textOf = (note: ModelNote | undefined) => JSON.parse(note!.answer!.result!.content[0]!.text) as Record<string, unknown>;

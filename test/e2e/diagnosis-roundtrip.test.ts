@@ -37,7 +37,8 @@ const ask = (brief: string) => ["start_worker", { role: "diagnosis", task: { pur
 const RESULT = ["worker_result", { ref: "$ref" }, NOT_YET];
 const SAY = ["request_reply", { text: "답: $said" }];
 const RUNNING = ["worker_status", { ref: "$ref" }, ["waiting_assignment", "assigned"]];
-const STARTED = ["request_reply", { text: "조사를 시작했다" }];
+// 시작 구분을 켠 장면(starts)에서만 쓴다. 끈 본체의 연결기는 목적 칸을 거절한다.
+const STARTED = ["request_reply", { text: "조사를 시작했다", purpose: "start" }];
 // 어느 단계여도 끝나지 않는 물음이라 턴이 이어진다.
 const HELD = ["worker_status", { ref: "$ref" }, [...PHASES]];
 
@@ -111,8 +112,8 @@ function workerExecutor(w: World, port: number, { store, key }: Identity, policy
 }
 
 // 진단을 켠 감독과 세션, 진단 실행기가 모두 붙어 말을 받을 수 있는 상태.
-async function scene(over: { settings?: Partial<typeof SETTINGS>; worker?: "attached" | "absent" | "other_policy" | "other_profile" | "unregistered"; pod?: boolean; disk?: ResultDisk; accountRecord?: boolean; memoKeep?: "on"; searchMemory?: boolean; memory?: true; switchingIn?: object } = {}) {
-  const w = world(undefined, over.memory === undefined ? {} : { memory: over.memory });
+async function scene(over: { settings?: Partial<typeof SETTINGS>; worker?: "attached" | "absent" | "other_policy" | "other_profile" | "unregistered"; pod?: boolean; disk?: ResultDisk; accountRecord?: boolean; memoKeep?: "on"; searchMemory?: boolean; memory?: true; switchingIn?: object; starts?: true } = {}) {
+  const w = world(undefined, { ...(over.memory === undefined ? {} : { memory: over.memory }), ...(over.starts === undefined ? {} : { starts: over.starts }) });
   const storeId = await firstBoot(w);
   const id = await workerIdentity();
   const kind = over.worker ?? "attached";
@@ -120,7 +121,7 @@ async function scene(over: { settings?: Partial<typeof SETTINGS>; worker?: "atta
   const relay = proxy();
   const port = await relay.listening;
   const boot = async () => {
-    const sup = await supervisor(w, storeId, options, over.disk, undefined, { ...(over.accountRecord === undefined ? {} : { accountRecord: over.accountRecord }), ...(over.memoKeep === undefined ? {} : { memoKeep: over.memoKeep }), ...(over.searchMemory === undefined ? {} : { searchMemory: over.searchMemory }), ...(over.switchingIn === undefined ? {} : { accountRecord: true, accountSwitching: true }) }, over.switchingIn);
+    const sup = await supervisor(w, storeId, options, over.disk, undefined, { ...(over.accountRecord === undefined ? {} : { accountRecord: over.accountRecord }), ...(over.memoKeep === undefined ? {} : { memoKeep: over.memoKeep }), ...(over.searchMemory === undefined ? {} : { searchMemory: over.searchMemory }), ...(over.starts === undefined ? {} : { replyStart: true }), ...(over.switchingIn === undefined ? {} : { accountRecord: true, accountSwitching: true }) }, over.switchingIn);
     relay.target.port = sup.port;
     return sup;
   };
@@ -130,7 +131,7 @@ async function scene(over: { settings?: Partial<typeof SETTINGS>; worker?: "atta
   const containers = pod === null ? [bodyInit(w), sessionExecutor(w, port)] : [];
   await running(sup);
   if (worker !== null) await until(() => sup.log.all().some((e) => e.event === "worker_executors" && e.fields.missing === ""), "붙은 진단 실행기");
-  return { w, sup, worker, port, relay, boot, containers, attach: () => workerExecutor(w, port, id) };
+  return { w, sup, worker, port, boot, containers, attach: () => workerExecutor(w, port, id) };
 }
 
 const outputs = (sup: Supervisor, jobId: string) => sup.front.received.all().filter((e) => e.header.action === "reply_candidate" && (e.body as { input_job_id?: unknown }).input_job_id === jobId);
@@ -266,9 +267,10 @@ test("진단이 도는 동안 관리자가 그 말을 취소: 쥐고 있던 work
   await nextQuestionEnds(s.sup);
 }, 60_000);
 
-test("진단이 도는 동안 정지: 쥐고 있던 worker_result가 바로 끝나고 프로세스도 끝난다. 정지를 풀면 새 감독에서 대화와 진단이 이어지고, 정지로 끊긴 말에도 안내가 하나 나간다", async () => {
-  const s = await scene({ pod: true });
-  const input = await s.sup.front.submit([ask("멈춤 질문"), RUNNING, RESULT]);
+test("진단이 도는 동안 정지: 쥐고 있던 worker_result가 바로 끝나고 프로세스도 끝난다. 정지를 풀면 새 감독에서 대화와 진단이 이어지고, 시작만 알리고 정지로 끊긴 말에 안내가 하나 나간다", async () => {
+  const s = await scene({ pod: true, starts: true });
+  const input = await s.sup.front.submit([ask("멈춤 질문"), STARTED, RUNNING, RESULT]);
+  expect(await said(s.sup, input.jobId)).toBe("조사를 시작했다");
   await until(() => s.worker!.cleaner.children.size === 1 && existsSync(s.worker!.question()), "도는 진단 프로세스");
   s.w.stop.generation += 1;
   s.w.stop.stopped = true;
@@ -286,13 +288,13 @@ test("진단이 도는 동안 정지: 쥐고 있던 worker_result가 바로 끝�
   s.w.stop.stopped = false;
   const sup2 = await s.boot();
   await running(sup2);
-  expect(await told(s.sup, input.jobId)).toEqual([]);
+  expect(outputs(s.sup, input.jobId)).toHaveLength(1);
   await nextQuestionEnds(sup2);
   expect(await told(sup2, input.jobId)).toEqual([INTERRUPTED]);
 }, 150_000);
 
-test("진단이 도는 동안 감독이 다시 뜸: 도는 실행이 자리를 놓고, 새 세션에서 대화와 진단이 이어진다. 앞 질문에는 끝내지 못했다는 안내가 하나 나간다", async () => {
-  const s = await scene({ pod: true, settings: { assignDeadlineMs: 15_000 } });
+test("진단이 도는 동안 감독이 다시 뜸: 도는 실행이 자리를 놓고, 새 세션에서 대화와 진단이 이어진다. 시작만 알린 앞 질문에 안내가 하나 나간다", async () => {
+  const s = await scene({ pod: true, starts: true, settings: { assignDeadlineMs: 15_000 } });
   const input = await s.sup.front.submit([ask("멈춤 질문"), STARTED, RUNNING, RESULT]);
   expect(await said(s.sup, input.jobId)).toBe("조사를 시작했다");
   await until(() => s.worker!.cleaner.children.size === 1 && existsSync(s.worker!.question()), "도는 진단 프로세스");
@@ -306,38 +308,6 @@ test("진단이 도는 동안 감독이 다시 뜸: 도는 실행이 자리를 �
   expect(await told(sup2, input.jobId)).toEqual([INTERRUPTED]);
   expect(s.worker!.launcher.spawned).toBe(2);
 }, 90_000);
-
-// 감독은 부탁을 적고 답도 썼지만 본체는 받지 못한 채 연결이 끊긴다. 끊긴 동안 같은 인자로 다시 부른 것도 모름이다.
-for (const [name, after, expected] of [
-  ["못 맡겼다고 마지막 답을 하고 세션이 바뀌면 안내가 나가지 않는다", [["request_reply", { text: "진단을 맡겼는지 확인할 수 없다" }]], ["진단을 맡겼는지 확인할 수 없다"]],
-  ["다시 붙은 뒤 다시 불러 답을 받고 시작만 알린 채 세션이 바뀌면 안내가 하나 나간다", [ask("잃은 질문"), STARTED], ["조사를 시작했다", INTERRUPTED]],
-] as const) {
-  test(`start_worker의 답을 잃음: ${name}`, async () => {
-    const s = await scene({ worker: "absent" });
-    const plan = (calls: readonly unknown[], file: string) => writeFileSync(join(s.w.model.plans, file), JSON.stringify({ calls }));
-    const input = await s.sup.front.submit([]);
-    await until(() => arrivals(s.w, input.bytes) === 1, "본체에 간 말");
-    await s.sup.log.next((e) => e.event === "session_receipt" && e.fields.inputJobId === input.jobId && e.fields.kind === "applied", "입력의 반영");
-    s.relay.mute();
-    plan([ask("잃은 질문"), ask("잃은 질문")], "lost.json");
-    await until(() => s.sup.log.all().some((e) => e.event === "tool_call" && e.fields.kind === "answer" && e.fields.tool === "start_worker"), "감독이 쓴 답");
-    expect(s.sup.log.all().filter((e) => e.event === "tool_call" && e.fields.kind === "answer").map((e) => e.fields.outcome)).toEqual(["written"]);
-    const hellos = () => count(s.sup.log.all(), (e) => e.event === "hello");
-    const before = hellos();
-    s.relay.cut();
-    await until(() => answers(s.w, "start_worker").length === 2, "두 부름의 끝");
-    expect(answers(s.w, "start_worker").map((answer) => answer.outcome)).toEqual([undefined, undefined]);
-    expect(waiting(s.sup)).toHaveLength(1);
-    await until(() => hellos() > before, "다시 붙은 세션 실행기");
-    plan(after, "after.json");
-    expect(await said(s.sup, input.jobId)).toBe(expected[0]);
-    await replaceSession(s);
-    const next = await s.sup.front.submit([["request_reply", { text: "다음 답" }]]);
-    expect(await said(s.sup, next.jobId)).toBe("다음 답");
-    expect(await told(s.sup, input.jobId)).toEqual([...expected]);
-    expect(waiting(s.sup)).toHaveLength(1);
-  }, 90_000);
-}
 
 // 돌아온 감독은 앞 감독이 시작한 실행의 임대를 늘리지 않는다. 그 실행이 이어지는 것은 남은 임대(RUN_LEASE_MAX_MS) 안에 끝날 때까지다.
 for (const finishes of ["감독이 없는 사이", "감독이 돌아온 뒤 남은 임대 안에"] as const) {
@@ -375,7 +345,7 @@ for (const finishes of ["감독이 없는 사이", "감독이 돌아온 뒤 남�
 }
 
 test("진단이 도는 동안 세션이 바뀜: 새 세션에서 대화와 진단이 이어지고, 앞 질문은 다시 들어가지 않으며, 시작만 알린 그 말에 안내가 하나 더 나간다", async () => {
-  const s = await scene({ settings: { assignDeadlineMs: 15_000 } });
+  const s = await scene({ starts: true, settings: { assignDeadlineMs: 15_000 } });
   const input = await s.sup.front.submit([ask("멈춤 질문"), STARTED, RUNNING, RESULT]);
   expect(await said(s.sup, input.jobId)).toBe("조사를 시작했다");
   await until(() => s.worker!.cleaner.children.size === 1 && existsSync(s.worker!.question()), "도는 진단 프로세스");
@@ -387,7 +357,7 @@ test("진단이 도는 동안 세션이 바뀜: 새 세션에서 대화와 진�
 }, 90_000);
 
 test("결과를 받았지만 답하기 전에 세션이 바뀜: 그 말에 안내가 하나 나간다", async () => {
-  const s = await scene();
+  const s = await scene({ starts: true });
   const input = await s.sup.front.submit([ask("정상 질문"), STARTED, RESULT, HELD]);
   await until(() => answers(s.w, "worker_result").at(-1)?.outcome === "ok", "모델이 받은 결과", 30_000);
   await replaceSession(s);
@@ -402,7 +372,7 @@ for (const [name, calls, replies] of [
   ["실패를 답함", [ask("실패 질문"), RESULT, SAY], 1],
 ] as const) {
   test(`답을 끝낸 말(${name})은 세션이 바뀌어도 안내가 나가지 않는다`, async () => {
-    const s = await scene();
+    const s = await scene({ starts: true });
     const input = await s.sup.front.submit(calls as unknown as unknown[][]);
     await said(s.sup, input.jobId, replies);
     await replaceSession(s);

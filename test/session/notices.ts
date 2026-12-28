@@ -7,6 +7,6 @@ const textsOf = (value: unknown): string[] => (typeof value === "string" ? [valu
 
 // LEFT_NOTICES는 혼자 나가지 않고 FAILURE_NOTICES의 글에 붙는다.
 export const FIXED_NOTICES: readonly string[] = [
-  ...lists.filter(([, value]) => value !== report.LEFT_NOTICES).flatMap(([, value]) => textsOf(value)),
-  ...Object.values(report.FAILURE_NOTICES).flatMap((notice) => Object.values(report.LEFT_NOTICES).map((left) => `${notice} ${left}`)),
+  ...lists.filter(([, value]) => value !== input.LEFT_NOTICES).flatMap(([, value]) => textsOf(value)),
+  ...Object.values(report.FAILURE_NOTICES).flatMap((notice) => Object.values(input.LEFT_NOTICES).map((left) => `${notice} ${left}`)),
 ];

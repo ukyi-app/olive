@@ -3316,23 +3316,16 @@ export class Ledger {
   }
 
   // 바로 앞까지의 세션이 마지막으로 읽었지만 끝맺지 못한 관리자의 말. 없으면 null이다. 가장 최근 세션은 보지 않는다: 새 세션 줄이 있으면 앞 세션은 새 답을
-  // 등록하지 못한다. 답을 등록했어도 맡긴 일이 그 뒤에 끝났거나 아직 끝나지 않았거나, 그 뒤에 게시 후보를 냈으면 끝맺지 못한 말이다. isStart가 참인 글은
-  // 답으로 세지 않는다. 고정 글(고정 안내, 시험 고정 답, 부르는 쪽이 준 digest의 글)을 이미 등록한 말은 낸다고 하지 않는다. published는 그 말이 맡긴
-  // 작업으로 게시 후보를 냈는가다.
-  // unheardRefs는 맡겼다는 답을 본체가 받지 못한 부탁이다. 본체는 못 맡겼다고 답하므로, 부탁한 뒤의 답이 그 일의 끝이다.
-  // 함정: 턴이 정상으로 끝났는지는 장부에 없다. 그 말에서 알 수 있는 마지막 일부터 앞 세션의 정지까지 withinMs를 넘으면 답 없이 마친 말로 본다. 비상 정지가
-  // 있었으면 그것을 받은 때를 세션의 정지로 친다: 정지 중에는 session_stop을 적지 않아, 오래 정지했다 풀면 늦은 때로 재게 된다.
+  // 등록하지 못한다. 등록한 글이 모두 isStart면 끝맺지 못한 말이고, 아닌 글이 하나라도 있으면 끝난 말이다. published는 그 말이 맡긴 작업으로 게시 후보를 냈는가다.
+  // 함정: 글이 하나도 없으면 턴이 정상으로 끝났는지 장부로는 모른다. 그 말의 마지막 일부터 앞 세션의 정지까지 withinMs를 넘으면 답 없이 마친 말로 본다. 비상
+  // 정지가 있었으면 그것을 받은 때를 세션의 정지로 친다: 정지 중에는 session_stop을 적지 않아, 오래 정지했다 풀면 늦은 때로 재게 된다.
   // 함정: 출처는 말을 고른 뒤에 본다. 고르는 조건에 넣으면 마지막 말이 경보일 때 더 앞 세션의 말로 넘어간다.
   // 실패해도 장부를 고장으로 표시하지 않고, 만료는 받은 at으로만 거른다(peekOpenNotices와 같은 까닭).
-  peekInterruptedInput(query: { sender: string; at: number; withinMs: number; fixedDigests: readonly string[]; unheardRefs: readonly string[]; isStart: (reply: FrontDoorReplyCandidate) => boolean }): Read<{ inputJobId: string; published: boolean } | null> {
-    const v = exact(query, ["sender", "at", "withinMs", "fixedDigests", "unheardRefs", "isStart"], "peekInterruptedInput");
+  peekInterruptedInput(query: { sender: string; at: number; withinMs: number; isStart: (reply: FrontDoorReplyCandidate) => boolean }): Read<{ inputJobId: string; published: boolean } | null> {
+    const v = exact(query, ["sender", "at", "withinMs", "isStart"], "peekInterruptedInput");
     const sender = oneOf(v.sender, FRONTDOOR_PARTIES, "sender");
     const at = time(v.at, "at");
     const withinMs = count(v.withinMs, "withinMs");
-    if (!Array.isArray(v.fixedDigests)) throw new LedgerInputError("fixedDigests: 배열이 아니다");
-    const fixed = v.fixedDigests.map((each) => str(each, SHA256, "fixedDigests"));
-    if (!Array.isArray(v.unheardRefs)) throw new LedgerInputError("unheardRefs: 배열이 아니다");
-    const unheard = v.unheardRefs.map((each) => str(each, UUID, "unheardRefs"));
     return this.#peek(() => {
       if (!this.#replyCandidates) return null;
       const word = this.#db
@@ -3342,32 +3335,19 @@ export class Ledger {
         )
         .get() as { id: string; seq: number; source: string; received_at: number; run_id: string } | null;
       if (word === null || word.source !== "admin" || this.#frontDoorSource(sender, word.id, at) === null) return null;
-      const replies = this.#db
-        .query(
-          `SELECT c.job_id AS id, c.recorded_at AS at, (${NOTICE_REPLY}) OR c.producer_kind = 'test_reply' OR c.candidate_digest IN (SELECT value FROM json_each(?)) AS fixed
-             FROM frontdoor_reply_candidates c WHERE c.input_job_id = ?`,
-        )
-        .all(JSON.stringify(fixed), word.id) as { id: string; at: number; fixed: number }[];
-      if (replies.some((row) => row.fixed !== 0)) return null;
-      const isAnswer = (jobId: string) => {
-        const reply = this.#replyCandidate("c.recipient = ? AND c.job_id = ?", sender, jobId);
-        return reply === null || !query.isStart(reply);
-      };
-      // 마지막 답의 때. 0은 답이 없는 것이다.
-      const answeredAt = Math.max(0, ...replies.filter((row) => isAnswer(row.id)).map((row) => row.at));
-      // 맡긴 일마다 그 끝을 처음 안 때. 영수증 없이 닫힌 실행은 닫은 때이고, 끝을 모르면 가장 큰 수다.
+      const replies = this.#db.query("SELECT job_id AS id FROM frontdoor_reply_candidates WHERE input_job_id = ?").all(word.id) as { id: string }[];
+      for (const { id } of replies) {
+        const reply = this.#replyCandidate("c.recipient = ? AND c.job_id = ?", sender, id);
+        if (reply === null || !query.isStart(reply)) return null;
+      }
       const work = this.#db
         .query(
-          `SELECT MAX(CASE WHEN t.ref IN (SELECT value FROM json_each(?)) THEN t.created_at ELSE COALESCE((SELECT MIN(e.at) FROM (
-               SELECT d.received_at AS at FROM deliveries d WHERE d.run_id = t.run_id AND d.action IN ('report_result', 'receipt_stopped')
-               UNION ALL SELECT n.issued_at FROM instructions n WHERE n.run_id = t.run_id AND n.action = 'task_cancel'
-               UNION ALL SELECT r.updated_at FROM runs r WHERE r.run_id = t.run_id AND r.state = 'not_started') e), ${Number.MAX_SAFE_INTEGER}) END) AS ended,
-             MAX((SELECT MAX(o.recorded_at) FROM frontdoor_sent_outputs o WHERE o.recipient = ? AND o.action = 'publication_candidate' AND o.run_id = t.run_id)) AS published
-           FROM tool_requests t WHERE t.owner = ? AND t.cancelled_at IS NULL`,
+          `SELECT MAX(t.created_at) AS asked, MAX(EXISTS (SELECT 1 FROM frontdoor_sent_outputs o WHERE o.recipient = ? AND o.action = 'publication_candidate' AND o.run_id = t.run_id)) AS published
+           FROM tool_requests t WHERE t.owner = ?`,
         )
-        .get(JSON.stringify(answeredAt === 0 ? [] : unheard), sender, word.id) as { ended: number | null; published: number | null };
-      const worked = Math.max(work.ended ?? 0, work.published ?? 0);
-      if (answeredAt > 0 && worked <= answeredAt) return null;
+        .get(sender, word.id) as { asked: number | null; published: number | null };
+      const found = { inputJobId: word.id, published: work.published === 1 };
+      if (replies.length > 0) return found;
       // 그 말이 앞의 말 뒤에서 기다린 시간은 세지 않는다: 앞의 답이 나간 때부터 센다.
       const idle = this.#db
         .query(
@@ -3375,8 +3355,8 @@ export class Ledger {
              AND MIN(n.issued_at, COALESCE((SELECT MIN(j.received_at) FROM frontdoor_received_jobs j WHERE j.sender = ? AND j.action = 'stop_commit' AND j.received_at >= MAX(?, b.issued_at)), n.issued_at)) - ?
                > MAX(?, ?, b.issued_at, COALESCE((SELECT MAX(c.recorded_at) FROM frontdoor_reply_candidates c JOIN inputs p ON p.request_id = c.input_job_id WHERE p.seq < ?), 0)) LIMIT 1`,
         )
-        .get(word.run_id, sender, word.received_at, withinMs, word.received_at, worked, word.seq);
-      return idle === null ? { inputJobId: word.id, published: work.published !== null } : null;
+        .get(word.run_id, sender, word.received_at, withinMs, word.received_at, work.asked ?? 0, word.seq);
+      return idle === null ? found : null;
     });
   }
 

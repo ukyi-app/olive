@@ -17,7 +17,7 @@ const RUN = id();
 const SESSION = { sessionId: id(), generation: 2, runId: RUN };
 const nonce = () => Buffer.from(getRandomValues(new Uint8Array(16))).toString("hex");
 
-async function verifiedCall(args: Uint8Array, callId: string = id(), at = NOW, tool = "echo"): Promise<Verified> {
+async function verifiedCall(args: Uint8Array, callId: string = id(), at = NOW): Promise<Verified> {
   const envelope = sealSessionEnvelope(
     {
       sender: SESSION_EXECUTOR,
@@ -28,7 +28,7 @@ async function verifiedCall(args: Uint8Array, callId: string = id(), at = NOW, t
       run_generation: 1,
       issued_at: at,
       nonce: nonce(),
-      body: { call_id: callId, run_id: RUN, input_job_id: id(), tool, value_digest: valueDigestOf(args), value_length: args.length },
+      body: { call_id: callId, run_id: RUN, input_job_id: id(), tool: "echo", value_digest: valueDigestOf(args), value_length: args.length },
     },
     keys.privateKey,
   );
@@ -69,7 +69,7 @@ function world(handler: ToolHandler = async (_facts, args) => ({ outcome: "ok", 
     },
     clock: { now: () => clock.now },
     random: { bytes: (n) => getRandomValues(new Uint8Array(n)) },
-    handlers: { echo: handler, start_worker: handler, worker_status: handler },
+    handlers: { echo: handler },
     watchReceipt: (_runId, _inputJobId, done) => {
       if (!receipts.waiting) return null;
       receipts.watching.add(done);
@@ -355,35 +355,4 @@ test("영수증 기다림의 상한은 실행기의 넣기 상한보다 짧지 �
   // 게시 도구는 이 상한 안에서만 현관의 답을 기다린다.
   expect(RECEIPT_WAIT_MS + frontReplyMs).toBeLessThanOrEqual(PUBLICATION_HOLD_MS);
   expect(PUBLICATION_HOLD_MS).toBeLessThan(TOOL_WAIT_MS);
-});
-
-test("본체가 받았다는 근거가 없는 부탁: start_worker의 답을 썼어도 같은 연결의 다음 호출이나 그 ref를 든 호출이 와야 빠진다. 쓰지 못한 답은 같은 연결의 다음 호출로도 빠지지 않는다", async () => {
-  const REF = id();
-  // 처리기의 답. 처리하는 동안 연결을 바꿀 수 있다.
-  const flow = async (steps: readonly { readonly on?: number; readonly tool: string; readonly args?: object; readonly answer?: object; readonly loses?: boolean }[]) => {
-    let step: (typeof steps)[number];
-    const w = world(async () => {
-      if (step.loses === true) w.wire.recognized.value = null;
-      return step.answer ?? { outcome: "ok" };
-    });
-    const left: (readonly string[])[] = [];
-    for (step of steps) {
-      const on = step.on ?? 7;
-      w.wire.recognized.value = on;
-      const args = bytesOf(JSON.stringify(step.args ?? {}));
-      const call = await verifiedCall(args, id(), NOW, step.tool);
-      w.calls.onCall(on, call);
-      w.calls.onValue(on, { id: (call.body as { call_id: string }).call_id, digest: valueDigestOf(args), value: args.slice() });
-      await settle();
-      left.push(w.calls.unheard());
-    }
-    return left;
-  };
-  const start = { tool: "start_worker", answer: { outcome: "ok", ref: REF } };
-  expect(await flow([start, { tool: "echo" }])).toEqual([[REF], []]);
-  expect(await flow([start, { on: 8, tool: "echo" }, { on: 8, tool: "worker_status", args: { ref: id() } }, { on: 8, tool: "worker_status", args: { ref: REF } }])).toEqual([[REF], [REF], [REF], []]);
-  expect(await flow([{ ...start, loses: true }, { tool: "echo" }, start, { tool: "echo" }])).toEqual([[REF], [REF], [REF], []]);
-  // 다시 불러 모름을 받은 것은 맡긴 것을 알려 주지 않는다.
-  expect(await flow([start, { on: 8, tool: "start_worker", answer: { outcome: "unknown" } }, { on: 8, tool: "echo" }])).toEqual([[REF], [REF], [REF]]);
-  expect(await flow([{ tool: "worker_status", args: { ref: REF }, answer: { outcome: "ok", ref: REF }, loses: true }, { tool: "start_worker", answer: { outcome: "refused", reason: "stopped" } }])).toEqual([[], []]);
 });

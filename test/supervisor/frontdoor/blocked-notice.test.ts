@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
-import { type HandshakeState, type JobRef, type JobStatus, type LookupOutcome, REPLY_PURPOSES } from "../../../src/contract/v2/index.ts";
+import { type HandshakeState, type JobRef, type JobStatus, type LookupOutcome } from "../../../src/contract/v2/index.ts";
 import type { FrontDoorInputSubmitInput, Ledger } from "../../../src/ledger/index.ts";
 import { WAITING_NOTICES } from "../../../src/session/input.ts";
 import { ACCOUNT_WAITS, type AccountHold, type AccountRef } from "../../../src/supervisor/accounts/fixed.ts";
@@ -13,6 +13,7 @@ import { type BlockedNoticeNote, createBlockedNotice, INTERRUPTED_HEAD, INTERRUP
 import type { FrontDoorLink } from "../../../src/supervisor/frontdoor/link.ts";
 import { maskForPublic } from "../../../src/supervisor/frontdoor/public-check.ts";
 import { createReplyCandidates, ledgerReplyClosures, replyContent, type ReplyPurpose } from "../../../src/supervisor/frontdoor/reply-candidates.ts";
+import { REPLY_WITHHELD_NOTICE } from "../../../src/supervisor/frontdoor/reply-tool.ts";
 import { createTestReply, TEST_REPLY_TEXT, type TestReplyNote } from "../../../src/supervisor/frontdoor/test-reply.ts";
 import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
 import { sweepReplies } from "../../../src/supervisor/scheduler/result-store.ts";
@@ -62,11 +63,9 @@ function supervisor(f: ReturnType<typeof front>, path = tempPath(), results?: st
   if (made.status !== "ok") throw new Error("보관소");
   const { backend } = made;
   const notes: BlockedNoticeNote[] = [];
-  // 맡겼다는 답을 본체가 받지 못한 부탁. 감독의 메모리라 다시 뜬 감독은 빈 채로 시작한다.
-  const unheard: string[] = [];
   const random = { bytes: (n: number) => crypto.getRandomValues(new Uint8Array(n)) };
   const intake = { intakeOpen: () => gate.open, stopGeneration: () => gate.stop };
-  const notices = createBlockedNotice({ ledger, backend, gate: intake, current: () => f.link, now: () => time.at, random, floor: () => time.floor ?? time.at, unheard: () => unheard, observe: (note) => notes.push(note) });
+  const notices = createBlockedNotice({ ledger, backend, gate: intake, current: () => f.link, now: () => time.at, random, floor: () => time.floor ?? time.at, observe: (note) => notes.push(note) });
   // 실행기는 끊겨 있다.
   const ports: SessionLoopPorts = {
     ledger,
@@ -95,7 +94,7 @@ function supervisor(f: ReturnType<typeof front>, path = tempPath(), results?: st
     if (!read.known) throw new Error("대기열");
     return read.value.inputs.pending.map((row) => row.requestId);
   };
-  return { ledger, backend, path, dir, time, gate, picked, notes, unheard, notices, beat, pending, intake, random };
+  return { ledger, backend, path, dir, time, gate, picked, notes, notices, beat, pending, intake, random };
 }
 
 function say(ledger: Ledger, over: Partial<FrontDoorInputSubmitInput> = {}): FrontDoorInputSubmitInput {
@@ -808,135 +807,114 @@ describe("세션이 바뀌어 끝맺지 못한 말", () => {
     expect(c.notes).toEqual([{ step: "interrupted", outcome: "answered", reason: "confirmed" }]);
   });
 
-  test("맡긴 일이 끝난 뒤에 답한 말, 바로 답한 말, 거둔 뒤 답한 말, 시작하지 못하고 닫힌 일을 답한 말에는 나가지 않는다. 답이 그보다 앞이면 하나 나간다", async () => {
-    const ends: [string, ((w: ReturnType<typeof work>) => void) | null][] = [
-      ["끝남", (w) => (w.start(), w.end())],
-      ["거둠", (w) => (w.start(), w.cancel())],
-      ["시작하지 못함", (w) => w.cancel()],
-      ["맡기지 않음", null],
+  // 그 말 뒤에 세션이 바뀐 결과. again이면 앞 감독의 메모리가 없는 새 감독이 본다.
+  const swapped = async (c: ReturnType<typeof chat>, again: boolean) => {
+    c.change();
+    if (!again) return void (await c.beat(3));
+    c.ledger.close();
+    const next = supervisor(c.f, c.path, c.dir);
+    next.time.at = c.time.at;
+    await c.beat(3, next);
+  };
+
+  test("답이라고 적힌 글이 하나라도 있는 말에는, 맡긴 일이 남았거나 늦게 끝났거나 게시 후보를 뒤에 냈어도, 감독이 다시 떴어도 나가지 않는다", async () => {
+    type Way = (c: ReturnType<typeof chat>, word: FrontDoorInputSubmitInput) => Promise<void>;
+    const LOST = "진단을 맡겼는지 확인할 수 없어 결과를 알려 드리지 못했어요.";
+    const ways: [string, Way][] = [
+      ["접수 답을 잃고 못 맡겼다고 답함, 일은 배정 전", async (c, word) => (ask(c, word), c.after(1), c.answer(word, LOST))],
+      ["접수 답을 잃고 못 맡겼다고 답함, 일은 도는 중", async (c, word) => (work(c, word).start(), c.after(1), c.answer(word, LOST))],
+      ["접수 답을 잃고 못 맡겼다고 답함, 일은 그 뒤에 끝남", async (c, word) => {
+        const mine = work(c, word);
+        mine.start();
+        c.after(1);
+        await c.answer(word, LOST);
+        c.after(1);
+        mine.end();
+      }],
+      ["결과를 답함", async (c, word) => {
+        const mine = work(c, word);
+        mine.start();
+        await c.answer(word, "조사를 시작했다", "start");
+        mine.end();
+        c.after(1);
+        await c.answer(word);
+      }],
+      ["돌던 일을 거둔 뒤 답함", async (c, word) => {
+        const mine = work(c, word);
+        mine.start();
+        mine.cancel();
+        c.after(1);
+        await c.answer(word);
+      }],
+      ["답한 뒤 둘째 일을 맡기고 시작을 알림", async (c, word) => {
+        await c.answer(word);
+        c.after(1);
+        ask(c, word);
+        await c.answer(word, "하나 더 조사를 시작했다", "start");
+      }],
+      ["답한 뒤 게시 후보를 냄", async (c, word) => {
+        const mine = work(c, word);
+        mine.start();
+        mine.end();
+        await c.answer(word);
+        c.after(1);
+        sendOutput(c.ledger, "publication_candidate", { runId: mine.runId, now: c.time.at });
+      }],
+      // 받아들인 한계다(session-loop.md): 시작 구분이 꺼진 감독은 시작 글도 답으로 낸다.
+      ["시작 구분이 꺼진 감독의 시작 글, 일은 도는 중", async (c, word) => (work(c, word).start(), c.answer(word, "조사를 시작했다"))],
+      ["시작 글이 비밀 안내로 바뀜", async (c, word) => (work(c, word).start(), c.answer(word, REPLY_WITHHELD_NOTICE, "start"))],
+      ["답이 비밀 안내로 바뀜", async (c, word) => c.answer(word, REPLY_WITHHELD_NOTICE)],
     ];
-    for (const [name, close] of ends) {
-      for (const [order, purpose] of [["끝난 뒤 답", "answer"], ["답한 뒤 끝", "answer"], ["답한 뒤 끝", "start"]] as const) {
+    for (const again of [false, true]) {
+      for (const [name, way] of ways) {
         const c = chat();
-        const word = c.hear();
-        const mine = close === null ? null : work(c, word);
+        await way(c, c.hear());
         c.after(1);
-        if (order === "답한 뒤 끝") await c.answer(word, "조사를 시작했다", purpose);
-        c.after(1);
-        if (mine !== null) close!(mine);
-        c.after(1);
-        if (order === "끝난 뒤 답") await c.answer(word);
-        c.change();
-        await c.beat(3);
-        const cut = order === "답한 뒤 끝" && (close !== null || purpose === "start");
-        expect([name, order, purpose, c.got()]).toEqual([name, order, purpose, cut ? [[word.jobId, sha(TEXT)]] : []]);
+        await swapped(c, again);
+        expect([name, again, c.got()]).toEqual([name, again, []]);
       }
     }
   });
 
-  test("시작을 알린 말의 일이 아직 도는 채 세션이 바뀌면, 오래 지난 말이어도 하나 나간다", async () => {
-    for (const purpose of REPLY_PURPOSES) {
-      const c = chat();
-      const word = c.hear();
-      work(c, word).start();
-      await c.answer(word, "조사를 시작했다", purpose);
-      c.after(120);
-      c.change();
-      await c.beat(3);
-      expect([purpose, c.got()]).toEqual([purpose, [[word.jobId, sha(TEXT)]]]);
-    }
-  });
-
-  test("목적이 start로 나간 시작 글은 마지막 답이 아니다: 그 앞에 끝난 일의 결과를 답하지 못했거나, 부탁이 배정 전에 거둬진 말에 하나 나간다", async () => {
-    for (const early of ["끝남", "거둠"] as const) {
-      const c = chat();
-      const word = c.hear();
-      if (early === "끝남") {
+  test("목적 start로 시작만 알린 말에는, 맡긴 일이 어떻게 됐든 얼마나 지났든, 감독이 다시 떴어도 하나 나간다", async () => {
+    const ways: [string, (c: ReturnType<typeof chat>, word: FrontDoorInputSubmitInput) => void][] = [
+      ["도는 중", (c, word) => work(c, word).start()],
+      ["알리기 전에 끝남", (c, word) => {
         const mine = work(c, word);
         mine.start();
         mine.end();
-      } else must(c.ledger.cancelToolRequest({ ref: ask(c, word), owner: word.jobId, sessionId: "session-1", callId: id(), now: c.time.at }));
-      c.after(1);
-      await c.answer(word, "조사를 시작했다", "start");
-      c.change();
-      await c.beat(3);
-      expect([early, c.got()]).toEqual([early, [[word.jobId, sha(TEXT)]]]);
-    }
-  });
-
-  test("맡겼다는 답을 본체가 받지 못한 일: 그 뒤에 답했으면 일이 남아 있어도 나가지 않고, 답이 없거나 부탁보다 앞이면 하나 나간다", async () => {
-    const cases: [string, number, boolean, boolean][] = [
-      ["뒤에 답함", 0, true, false],
-      ["뒤에 답하고, 일은 답보다 늦게 끝남", 0, true, true],
-      ["답이 없음", 1, false, false],
+      }],
+      ["배정 전에 거둠", (c, word) => void must(c.ledger.cancelToolRequest({ ref: ask(c, word), owner: word.jobId, sessionId: "session-1", callId: id(), now: c.time.at }))],
     ];
-    for (const [name, sent, told, ends] of cases) {
-      const c = chat();
-      const word = c.hear();
-      const mine = work(c, word);
-      c.unheard.push(mine.ref);
-      mine.start();
-      c.after(1);
-      if (told) await c.answer(word, "진단을 맡겼는지 확인할 수 없어 결과를 알려 드리지 못했어요.");
-      c.after(told ? 1 : 120);
-      if (ends) mine.end();
-      c.change();
-      await c.beat(3);
-      expect([name, c.f.sent.length]).toEqual([name, sent]);
-    }
-    const c = chat();
-    const word = c.hear();
-    await c.answer(word, "잠시만요");
-    c.after(1);
-    c.unheard.push(work(c, word).ref);
-    c.change();
-    await c.beat(3);
-    expect(c.got()).toEqual([[word.jobId, sha(TEXT)]]);
-  });
-
-  test("받지 못한 일이 있어도 받은 다른 일이 답보다 늦으면 하나 나가고, 다시 부른 부름의 답을 받아 기억에서 빠진 일도 같다", async () => {
-    for (const heard of ["다른 일", "같은 일"] as const) {
-      const c = chat();
-      const word = c.hear();
-      c.unheard.push(work(c, word).ref);
-      if (heard === "다른 일") ask(c, word);
-      else c.unheard.pop();
-      c.after(1);
-      await c.answer(word, "조사를 시작했다");
-      c.change();
-      await c.beat(3);
-      expect([heard, c.got()]).toEqual([heard, [[word.jobId, sha(TEXT)]]]);
+    for (const again of [false, true]) {
+      for (const minutes of [1, 180]) {
+        for (const [name, way] of ways) {
+          const c = chat();
+          const word = c.hear();
+          way(c, word);
+          c.after(1);
+          await c.answer(word, "조사를 시작했다", "start");
+          c.after(minutes);
+          await swapped(c, again);
+          expect([name, minutes, again, c.got()]).toEqual([name, minutes, again, [[word.jobId, sha(TEXT)]]]);
+        }
+      }
     }
   });
 
-  // 알려진 한계다(session-loop.md). 고치면 0으로 바꾼다.
-  test("받지 못한 일에 답까지 한 뒤 감독이 다시 떠 세션이 바뀌면, 기억이 없어 안내가 하나 나간다", async () => {
-    const c = chat();
-    const word = c.hear();
-    c.unheard.push(work(c, word).ref);
-    c.after(1);
-    await c.answer(word);
-    c.change();
-    c.ledger.close();
-    const again = supervisor(c.f, c.path, c.dir);
-    again.time.at = c.time.at;
-    await c.beat(3, again);
-    expect(c.got()).toEqual([[word.jobId, sha(TEXT)]]);
-  });
-
-  test("답 없이 정상으로 마친 말: 정해 둔 시간이 지난 뒤의 하루 교체에는 나가지 않고, 그 안이면 끊긴 말로 본다. 결과를 받고도 답하지 않은 말도 같다", async () => {
+  test("글이 하나도 없는 말: 받은 때나 맡긴 때부터 정해 둔 시간이 지난 뒤의 하루 교체에는 나가지 않고, 그 안이면 끊긴 말로 본다. 맡긴 일이 끝난 때는 보지 않는다", async () => {
     for (const delegated of [false, true]) {
       for (const [idle, sent] of [[INTERRUPTED_WITHIN_MS / MINUTE, 1], [INTERRUPTED_WITHIN_MS / MINUTE + 1, 0]] as const) {
         const c = chat();
         const word = c.hear();
         if (delegated) {
+          c.after(20);
           const mine = work(c, word);
           mine.start();
-          await c.answer(word, "조사를 시작했다");
-          c.after(20);
+          c.after(5);
           mine.end();
         }
-        c.after(idle);
+        c.after(delegated ? idle - 5 : idle);
         c.change();
         await c.beat(3);
         expect([delegated, idle, c.f.sent.length]).toEqual([delegated, idle, sent]);
@@ -983,33 +961,18 @@ describe("세션이 바뀌어 끝맺지 못한 말", () => {
     expect(c.got()).toEqual([[word.jobId, sha(TEXT)]]);
   });
 
-  test("게시 후보를 낸 말에는 GitHub를 먼저 보라는 글이 나간다", async () => {
-    const c = chat();
-    const word = c.hear();
-    const mine = work(c, word);
-    mine.start();
-    mine.end();
-    sendOutput(c.ledger, "publication_candidate", { runId: mine.runId });
-    c.change();
-    await c.beat(3);
-    expect(c.got()).toEqual([[word.jobId, sha(PUBLISHED)]]);
-  });
-
-  test("마지막 답 뒤에 게시 후보를 냈으면 하나 나가고, 낸 뒤에 답했으면 나가지 않는다", async () => {
-    for (const last of ["게시 후보", "답"] as const) {
+  test("답 없이 게시 후보를 낸 말에는 GitHub를 먼저 보라는 글이 나간다. 시작만 알린 말도 같다", async () => {
+    for (const started of [false, true]) {
       const c = chat();
       const word = c.hear();
       const mine = work(c, word);
       mine.start();
+      if (started) await c.answer(word, "고치기 시작했다", "start");
       mine.end();
-      const steps = [() => c.answer(word), async () => void sendOutput(c.ledger, "publication_candidate", { runId: mine.runId, now: c.time.at })];
-      for (const step of last === "답" ? steps.reverse() : steps) {
-        c.after(1);
-        await step();
-      }
+      sendOutput(c.ledger, "publication_candidate", { runId: mine.runId });
       c.change();
       await c.beat(3);
-      expect([last, c.got()]).toEqual([last, last === "답" ? [] : [[word.jobId, sha(PUBLISHED)]]]);
+      expect([started, c.got()]).toEqual([started, [[word.jobId, sha(PUBLISHED)]]]);
     }
   });
 

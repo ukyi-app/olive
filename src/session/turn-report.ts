@@ -6,7 +6,6 @@
 // - 식별자는 Claude Code가 훅에 주는 prompt_id 그대로다. 사람의 말이 연 턴마다 다르고 시작과 끝이 같다(2.1.348 실측). 다음 말을 여는 끝(opens)은 이것이
 //   지금 말의 것과 맞을 때만 쓰고, 세션을 끝내는 끝은 어느 턴의 것이든 받는다.
 import { STOP_FAILURE_ERRORS } from "../contract/v1/index.ts";
-import type { Unheard } from "./word.ts";
 
 export const TURN_REPORT = "turn_report";
 // 감독이 답 글(request_reply)의 인자에서 실패한 턴의 까닭으로 읽는 칸. 연결기는 모델의 호출에 이 칸이 있으면 거절한다. 감독은 같은
@@ -57,13 +56,6 @@ export const FAILURE_NOTICES: Readonly<Record<FailureKind, string>> = {
   // rate_limit에는 계정의 사용 한도와 서버의 일시 제한이 함께 들어 있어(2.1.358 실측) 어느 쪽인지 말하지 않는다.
   limit: "지금은 답하지 못했어요. 모델 사용이 제한돼 있어요.",
   error: "지금은 답하지 못했어요. 모델을 쓰는 중에 오류가 났어요.",
-};
-
-// 답을 낸 뒤 실패한 말의 글에 붙는 끝. 맡긴 일의 결과는 다음 말에서 받을 수 없다: 감독은 부탁한 입력에만 결과를 준다. 붙이는 것은 제어(input.ts)이고, 감독은
-// 이 글이 이미 나간 말을 알아본다(src/supervisor/frontdoor/blocked-notice.ts).
-export const LEFT_NOTICES: Readonly<Record<Exclude<Unheard, "silent">, string>> = {
-  work: "맡긴 일의 결과는 전해 드리지 못하니, 필요하면 다시 부탁해 주세요.",
-  publication: "부탁한 PR이나 리뷰는 올라갔을 수 있으니, 다시 부탁하기 전에 GitHub에서 확인해 주세요.",
 };
 
 // end의 error가 null이면 모델이 턴을 마쳤다. turn이 null이면 식별자가 없거나 꼴이 틀렸다.

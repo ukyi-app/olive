@@ -110,8 +110,6 @@ interface Pending {
 }
 
 export interface ToolCalls {
-  // 본체가 그 답을 받았다는 근거가 없는 start_worker의 부탁(ref). 메모리에만 있다.
-  unheard(): readonly string[];
   // 서버가 전달한 session_io 가운데 tool_call. 값 틀을 기다린다.
   onCall(connection: number, verified: SessionVerified): void;
   // 서버가 받은 차례대로 넘긴 값 틀. 넘겨받은 값은 이 함수가 0으로 채운다.
@@ -161,9 +159,6 @@ export function createToolCalls(ports: ToolCallPorts): ToolCalls {
   const inflight = new Set<Promise<void>>();
   // 영수증을 기다리는 호출을 깨우는 함수. 끝 차례가 상한까지 기다리지 않게 한다.
   const waits = new Set<() => void>();
-  // 부탁의 ref → 그 ref를 실은 start_worker의 답을 쓴 연결. 쓰지 못했으면 null이다.
-  // 함정: 썼다는 것은 받았다는 뜻이 아니다. 상대가 이미 놓은 연결에도 쓰기는 성공한다. 그래서 같은 연결의 다음 호출이나 그 ref를 든 호출이 올 때 뺀다.
-  const unheard = new Map<string, number | null>();
   let stopping = false;
   const keyOf = (connection: number, callId: string) => `${connection}/${callId}`;
 
@@ -228,13 +223,7 @@ export function createToolCalls(ports: ToolCallPorts): ToolCalls {
     } finally {
       wipe(bytes);
     }
-    hear(connection, args);
     track(entry, () => handle(entry, args, now));
-  }
-
-  function hear(connection: number, args: unknown): void {
-    const asked = (args as { ref?: unknown } | null)?.ref;
-    for (const [ref, wrote] of unheard) if (wrote === connection || ref === asked) unheard.delete(ref);
   }
 
   // 장부의 지금 세션이 그 호출의 실행이면 그 세션, 아니면 처리기를 부르지 않고 낼 답.
@@ -338,11 +327,7 @@ export function createToolCalls(ports: ToolCallPorts): ToolCalls {
   function respond(entry: Pending, answer: unknown): void {
     const tool = entry.body.tool;
     const label = answerLabel(answer);
-    const { ref } = (answer ?? {}) as { ref?: unknown };
-    const done = (outcome: "written" | "not_sent", reason: string | null) => {
-      if (tool === "start_worker" && typeof ref === "string") unheard.set(ref, outcome === "written" ? entry.connection : null);
-      note({ kind: "answer", outcome, reason, connection: entry.connection, tool, answer: label });
-    };
+    const done = (outcome: "written" | "not_sent", reason: string | null) => note({ kind: "answer", outcome, reason, connection: entry.connection, tool, answer: label });
     let bytes: Uint8Array;
     try {
       bytes = new TextEncoder().encode(JSON.stringify(answer));
@@ -419,5 +404,5 @@ export function createToolCalls(ports: ToolCallPorts): ToolCalls {
     while (inflight.size > 0) await Promise.allSettled([...inflight]);
   }
 
-  return { unheard: () => [...unheard.keys()], onCall, onValue, unfinished, stop };
+  return { onCall, onValue, unfinished, stop };
 }

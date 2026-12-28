@@ -39,7 +39,7 @@ import type { BodyPort, InsertOutcome, InsertReadiness } from "./start.ts";
 import { quietLog } from "./quiet-log.ts";
 import type { InputSeen, NewSessionEvent, SessionEvent, SessionStore } from "./store.ts";
 import type { ToolReply } from "./tool-wire.ts";
-import { FAILURE_KINDS, FAILURE_NOTICES, type FailureKind, LEFT_NOTICES, opens, type StopFailure, type TurnReport } from "./turn-report.ts";
+import { FAILURE_KINDS, FAILURE_NOTICES, type FailureKind, opens, type StopFailure, type TurnReport } from "./turn-report.ts";
 import { type Unheard, Word } from "./word.ts";
 
 // 상태 읽기(insert.read) 한 번의 상한. hc get은 core에 한 번 묻는 읽기라 보내기처럼 조용함을 기다리지 않는다. 넘으면 아직 아무것도
@@ -88,6 +88,11 @@ export const WAITING_NOTICES: Readonly<Record<FailureKind, string>> = {
   error: `지금은 답할 수 없어요. 모델을 쓰는 중에 오류가 났어요. ${PUT_OFF}`,
 };
 export const BLOCKED_NOTICE = `지금은 답할 수 없어요. ${PUT_OFF}`;
+// 답을 낸 뒤 실패한 말의 글에 붙는 끝. 맡긴 일의 결과는 다음 말에서 받을 수 없다: 감독은 부탁한 입력에만 결과를 준다.
+export const LEFT_NOTICES: Readonly<Record<Exclude<Unheard, "silent">, string>> = {
+  work: "맡긴 일의 결과는 전해 드리지 못하니, 필요하면 다시 부탁해 주세요.",
+  publication: "부탁한 PR이나 리뷰는 올라갔을 수 있으니, 다시 부탁하기 전에 GitHub에서 확인해 주세요.",
+};
 // 턴이 실패한 말의 글을 가리키는 로그의 머리.
 const UNFINISHED = "답을 마치지 못한 턴의 말에 실패를 알리는 글을";
 const failureNotice = (kind: FailureKind, unheard: Unheard): string => (unheard === "silent" ? FAILURE_NOTICES[kind] : `${FAILURE_NOTICES[kind]} ${LEFT_NOTICES[unheard]}`);

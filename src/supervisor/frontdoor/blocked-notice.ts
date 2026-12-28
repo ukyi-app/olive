@@ -22,10 +22,10 @@
 // 것이 있을 때만 시계를 읽고 다시 거른다: 만료된 안내가 자리를 쓰면 아직 열린 안내가 다음 박자로 밀려 만료된다.
 import { createHash } from "node:crypto";
 import type { FrontDoorReplyCandidate, Ledger } from "../../ledger/index.ts";
-import { FAILURE_NOTICES, LEFT_NOTICES } from "../../session/turn-report.ts";
 import type { AccountHold } from "../accounts/fixed.ts";
 import { DAILY_ROTATION } from "../dispatch/session-loop.ts";
 import { createReplyCandidates, issuedPurpose, replyContent, type ReplyDeps, replyFinished, type ReplyOutcome, replyReady, replyReason } from "./reply-candidates.ts";
+import { REPLY_WITHHELD_NOTICE } from "./reply-tool.ts";
 
 const FRONT_DOOR = "front-door";
 
@@ -64,25 +64,21 @@ export const INTERRUPTED_HEAD = "대화가 새로 시작돼 이 말의 답을 �
 // 세션이 바뀌어 끝맺지 못한 말의 글. published는 그 말에서 게시 후보를 냈는가다: 이미 올라갔을 수 있어, 그대로 다시 부탁하면 둘이 된다.
 export const interruptedText = (published: boolean): string => `${INTERRUPTED_HEAD}${published ? " GitHub에 PR이 생겼는지 먼저 봐 주세요." : ""} 필요하면 다시 부탁해 주세요.`;
 
-// 그 말의 마지막 일부터 앞 세션의 정지까지 이보다 길면 답 없이 정상으로 마친 말로 본다. 감독은 턴의 끝을 모른다. 짧게 잡으면 도구를 부르지 않고 길게 답을
-// 쓰던 말을 놓치고, 길게 잡으면 답할 것이 없던 말에 하루 교체 뒤 엉뚱한 안내가 나간다. 정지는 감독이 적으므로, 감독이 이보다 오래 꺼져 있었으면 일을 맡기지
-// 않은 말은 놓친다.
+// 글이 하나도 나가지 않은 말에만 쓴다. 그 말의 마지막 일부터 앞 세션의 정지까지 이보다 길면 답 없이 정상으로 마친 말로 본다: 감독은 턴의 끝을 모른다. 짧게
+// 잡으면 길게 답을 쓰던 말을 놓치고, 길게 잡으면 답할 것이 없던 말에 하루 교체 뒤 엉뚱한 안내가 나간다. 정지는 감독이 적으므로, 감독이 이보다 오래 꺼져
+// 있었으면 끊긴 말도 놓친다.
 export const INTERRUPTED_WITHIN_MS = 30 * MINUTE_MS;
 
-// 턴이 실패했다고 세션이 이미 낸 글. 맡긴 일이 남아 있어도 관리자는 그 말이 끝난 것을 안다.
-const FAILED_DIGESTS = Object.values(FAILURE_NOTICES)
-  .flatMap((text) => [text, ...Object.values(LEFT_NOTICES).map((left) => `${text} ${left}`)])
-  .map((text) => createHash("sha256").update(replyContent(text) as Uint8Array).digest("hex"));
+// 비밀이 든 답 대신 나간 글. 답이 나가지 못했다는 것을 이미 말했으므로 목적이 start여도 시작을 알린 글로 보지 않는다.
+const WITHHELD_DIGEST = createHash("sha256").update(replyContent(REPLY_WITHHELD_NOTICE) as Uint8Array).digest("hex");
 
-// 시작을 알린 글인가. 시작 구분이 꺼진 감독은 그 글도 답으로 내므로 답으로 읽힌다: 그때는 아직 끝나지 않은 일이 끊긴 말임을 말해 준다.
-const isStart = (reply: FrontDoorReplyCandidate) => issuedPurpose(reply, reply.requestDigest) === "start";
+// 시작만 알린 글인가. 시작 구분이 꺼진 감독은 그 글도 답으로 내므로 답으로 읽힌다.
+const isStart = (reply: FrontDoorReplyCandidate) => reply.candidateDigest !== WITHHELD_DIGEST && issuedPurpose(reply, reply.requestDigest) === "start";
 
 export type BlockedNoticeDeps = Omit<ReplyDeps, "ledger" | "reads"> & {
   readonly ledger: ReplyDeps["ledger"] & Pick<Ledger, "peekNoticeInputs" | "peekOpenNotices" | "peekInterruptedInput" | "peekReplyReads">;
   // 공유 시계의 지금 하한. 하한을 올리지 않는다. 0은 아직 아무도 시각을 읽지 않은 것이다.
   readonly floor: () => number;
-  // 맡겼다는 답을 본체가 받았다는 근거가 없는 부탁(dispatch/tool-calls.ts).
-  readonly unheard: () => readonly string[];
   // 기록 한 줄. 갈래 이름뿐이다(글과 job_id 없음). 던져도 무시한다.
   readonly observe?: (note: BlockedNoticeNote) => void;
 };
@@ -138,7 +134,7 @@ export function createBlockedNotice(deps: BlockedNoticeDeps): BlockedNotice {
   function interrupted(): void {
     const at = deps.floor();
     if (at === 0) return;
-    const read = deps.ledger.peekInterruptedInput({ sender: FRONT_DOOR, at, withinMs: INTERRUPTED_WITHIN_MS, fixedDigests: FAILED_DIGESTS, unheardRefs: deps.unheard(), isStart });
+    const read = deps.ledger.peekInterruptedInput({ sender: FRONT_DOOR, at, withinMs: INTERRUPTED_WITHIN_MS, isStart });
     if (!read.known || read.value === null || !ready(read.value.inputJobId) || !replyReady(deps)) return;
     const text = interruptedText(read.value.published);
     call("interrupted", [read.value.inputJobId], (inputJobId) => replies.answer({ inputJobId, callKey: { producer: "tool", key: inputJobId }, text }));
