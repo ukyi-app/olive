@@ -19,6 +19,7 @@ import { callTool } from "../../src/body/socket.ts";
 import { assembleCandidate, type CandidateChunkReply } from "../../src/contract/v2/index.ts";
 import { TOOL_SOCKET } from "../../src/session/relay-layout.ts";
 import { encodeToolRequest } from "../../src/session/tool-wire.ts";
+import { interruptedText } from "../../src/supervisor/frontdoor/blocked-notice.ts";
 import { executorKey, loopbackTime } from "../supervisor/runtime/boot-world.ts";
 import { fakeHcFiles, startOf } from "../session/fake-body.ts";
 import { writeNetDir } from "../session/proc-net-fixture.ts";
@@ -424,7 +425,7 @@ for (const [when, texts] of [
   }, 60_000);
 }
 
-test("계정을 고르는 감독: 실패 글을 끝내 보관하지 못하고 그 턴의 끝 보고도 오지 않으면, 계정이 막혔다고 적은 때부터 10분에 막힌 세션을 끝내고 다음 계정이 다음 말에 답한다", async () => {
+test("계정을 고르는 감독: 실패 글을 끝내 보관하지 못하고 그 턴의 끝 보고도 오지 않으면, 계정이 막혔다고 적은 때부터 10분에 막힌 세션을 끝내고 다음 계정이 다음 말에 답하며, 글을 받지 못한 말에는 끝내지 못했다는 안내가 나간다", async () => {
   // 쓰기 시험은 이 시험 동안 돌지 않는다: 답 글만 보관하지 못하는 고장에서는 그 시험이 통과한다.
   const disk = { locked: false, probeEveryMs: 3_600_000 };
   const real = loopbackTime();
@@ -459,7 +460,10 @@ test("계정을 고르는 감독: 실패 글을 끝내 보관하지 못하고 �
 
   disk.locked = false;
   expect((await s.say(goodTurn("다음 계정의 답"))).text).toBe("다음 계정의 답");
-  expect([replies(s.sup, failed.jobId), stops(), s.sessions()]).toEqual([0, ["account_blocked:stop_sent"], 2]);
+  await until(() => replies(s.sup, failed.jobId) > 0, "앞 말의 안내");
+  const notices = s.sup.front.received.all().filter((e) => e.header.action === "reply_candidate" && (e.body as { input_job_id?: unknown }).input_job_id === failed.jobId);
+  expect(await Promise.all(notices.map((e) => s.sup.front.textIn(e)))).toEqual([interruptedText(false)]);
+  expect([stops(), s.sessions()]).toEqual([["account_blocked:stop_sent"], 2]);
 }, 60_000);
 
 test("맡긴 뒤 실패한 턴: 시작을 알린 말에 결과를 전하지 못한다는 글이 하나 더 나가고, 맡긴 일을 거두고 답까지 한 말에는 더 나가지 않는다", async () => {
