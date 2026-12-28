@@ -4,6 +4,7 @@ import { expect, test } from "bun:test";
 import { claudeArgv, claudeEnv, diagnosisInput, questionInput } from "../../src/diagnosis/claude.ts";
 import { LIMITS } from "../../src/diagnosis/limits.ts";
 import { SYSTEM_PROMPT } from "../../src/diagnosis/prompt.ts";
+import { SUPERVISOR_EXIT } from "../../src/supervisor/runtime/boot.ts";
 
 test("합의한 상한: 5분, 토큰 200,000, 출력 12,000, 조회 60번", () => {
   expect(LIMITS).toMatchObject({ totalMs: 300_000, tokens: 200_000, outputTokens: 12_000, queries: 60 });
@@ -75,20 +76,40 @@ test("시스템 지시: 중계가 내용을 비운 줄은 보지 못한 것으�
   expect(SYSTEM_PROMPT).toContain("blocked가 true인 줄은 비밀로 보이는 글이 있어 내용을 비운 줄이다. 줄이 있었다는 것만 알고 내용은 보지 못한 것이다.");
 });
 
-test("시스템 지시: 배포하며 다시 뜬 것은 다섯 조건이 모두 맞을 때만 이상에서 빼고, 하나라도 어긋나면 재시작으로 적게 한다", () => {
-  const rule = SYSTEM_PROMPT.split("\n").find((one) => one.startsWith("- 배포하며 다시 뜬 컨테이너는 이상으로 세지 않는다")) ?? "";
-  const [head = "", ...conditions] = rule.split(/\(\d\) /);
-  expect(head).toMatch(/다섯 가운데 하나라도 어긋나거나 보지 못했으면.*재시작으로 적는다/);
-  // 조건마다 견줄 칸과 넘으면 안 되는 값. 하나를 빼면 되풀이해 죽는 새 파드나 배포 없이 다시 만든 파드가 정상으로 읽힌다.
+// 배포하며 다시 뜬 것을 가르는 줄. 까닭 (가)(나), 그 밖의 까닭, 때의 조건 (1)~(3)의 차례다.
+const restartRule = SYSTEM_PROMPT.split("\n").find((one) => one.startsWith("- 다시 뜬 컨테이너를 배포하며 다시 뜬 것으로 보고")) ?? "";
+
+test("시스템 지시: 배포하며 다시 뜬 것으로 보는 까닭은 둘뿐이고, 그 밖의 까닭은 한 번이어도 재시작으로 적게 한다", () => {
+  const [reasons = ""] = restartRule.split("까닭이 맞아도");
+  const [head = "", all = "", rest = "", ...more] = reasons.split(/\([가-다]\) /);
+  const [supervisor = "", others = ""] = rest.split("그 밖의 까닭");
+  expect(more).toEqual([]);
+  expect(head).toContain("까닭은 둘뿐이다");
+  expect(all).toMatch(/^lastState\.terminated\.reason이 RestartingAllContainers이고 restartCount가 2 이하다\. $/);
+  expect(supervisor).toMatch(/^네임스페이스 olive-control의 컨테이너 supervisor가 exitCode \d+로 끝났고 restartCount가 1이다\. $/);
+  // 감독의 진짜 고장(다른 코드의 Error)과 앱의 오류 종료가 배포로 읽히지 않게 하는 문장이다.
+  expect(others).toMatch(/다른 코드의 Error, OOMKilled, 모르는 까닭.*한 번이어도 재시작으로 적는다/);
+});
+
+test("시스템 지시: 배포로 보는 감독의 종료 코드는 감독이 실제로 쓰는 값과 같다", () => {
+  expect(restartRule.match(/exitCode (\d+)로 끝났고/)?.[1]).toBe(String(SUPERVISOR_EXIT.rejoined));
+});
+
+test("시스템 지시: 까닭이 맞아도 때의 조건 셋 가운데 하나라도 어긋나거나 못 봤으면 재시작으로 적게 한다", () => {
+  const [head = "", ...conditions] = (restartRule.split("까닭이 맞아도")[1] ?? "").split("init 컨테이너도")[0]!.split(/\(\d\) /);
+  expect(head).toMatch(/셋 가운데 하나라도 어긋나거나 못 봤으면 재시작이다/);
+  // 하나를 빼면 배포 없이 다시 만든 파드나 배포와 무관한 때의 재시작, 아직 뜨는 중인 파드가 정상으로 읽힌다.
   const needed = [
-    [/파드의 metadata\.creationTimestamp/, /ReplicaSet.*ownerReferences.*metadata\.creationTimestamp/, /5분 안/],
-    [/state\.running\.startedAt/, /파드의 metadata\.creationTimestamp/, /5분 안/],
-    [/state\.running\.startedAt/, /now보다 1분 넘게 앞/, /ready가 true/],
-    [/restartCount가 1이다/, /2는 lastState\.terminated\.reason이 RestartingAllContainers일 때만/],
-    [/lastState\.terminated\.reason이 OOMKilled가 아니다/, /137이면 reason이 RestartingAllContainers일 때만/],
+    [/파드의 metadata\.creationTimestamp/, /ReplicaSet\(ownerReferences의 name\)의 것부터 5분 안/],
+    [/state\.running\.startedAt이 파드의 creationTimestamp부터 5분 안/],
+    [/그 startedAt이 now보다 1분 넘게 앞/, /ready가 true/],
   ];
   expect(conditions).toHaveLength(needed.length);
   needed.forEach((parts, at) => parts.forEach((part) => expect(conditions[at]).toMatch(part)));
+});
+
+test("시스템 지시: init 컨테이너는 본 컨테이너와 따로 가르고, 끝나 있는 것은 끝난 실행의 시작 때로 대 보게 한다", () => {
+  expect(restartRule).toMatch(/init 컨테이너도 따로 가르고, 지금 exitCode 0으로 끝나 있으면 state\.terminated\.startedAt으로 대 본다\.$/);
 });
 
 test("시스템 지시: 137만으로 메모리 초과라고 하지 않고, 배포하며 다시 뜬 것을 확인하라고 다음에 적지 않게 한다", () => {
