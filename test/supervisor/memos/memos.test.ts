@@ -161,16 +161,18 @@ test("같은 결과가 두 번 오거나 다시 떠도 메모는 하나이고 �
 
 test("질문과 시각이 겹치거나 질문을 그대로 옮긴 요약과 줄도 바꾸지 않고 담는다. 질문의 파일이 없어도 같다", () => {
   const question = "12-28 05:40 한국 시간에 울린 디스크 경보의 원인을 찾아 줘. 결제 화면이 자꾸 멈춘다고 한다";
-  const answers = [
+  const cases: [question: string, answer: Result][] = [
     // 시각만 겹친다.
-    result({ summary: "12-28 05:40 한국 시간에 이미지 캐시가 디스크를 채웠다.", items: [{ kind: "finding", text: "관찰: 12-28 05:40 한국 시간에 사용률이 91%였다." }] }),
+    [question, result({ summary: "12-28 05:40 한국 시간에 이미지 캐시가 디스크를 채웠다.", items: [{ kind: "finding", text: "관찰: 12-28 05:40 한국 시간에 사용률이 91%였다." }] })],
     // 질문의 문구 그대로다.
-    result({ summary: question, items: [{ kind: "finding", text: `관찰: ${question}` }, { kind: "question", text: "추정: 결제 화면이 자꾸 멈춘다고 한다" }] }),
+    [question, result({ summary: question, items: [{ kind: "finding", text: `관찰: ${question}` }, { kind: "question", text: "추정: 결제 화면이 자꾸 멈춘다고 한다" }] })],
+    // 두세 낱말짜리 문장이 통째로 들어 있다.
+    ["web-0 봐줘. 언제 다시 떴어?", result({ items: [{ kind: "finding", text: "관찰: web-0 봐줘 라고 했다." }, { kind: "question", text: "추정: 언제 다시 떴어 라는 물음의 답은 05:40이다." }] })],
   ];
   for (const lost of [false, true]) {
-    for (const answer of answers) {
+    for (const [asked, answer] of cases) {
       const w = world();
-      const run = w.done(answer, question);
+      const run = w.done(answer, asked);
       if (lost) expect(deleteStored(w.backend, run.brief).status).toBe("deleted");
       expect(w.settle(run.runId)).toEqual(["kept"]);
       expect(w.read(run.runId)).toMatchObject({ status: "ok", summary: answer.summary, items: answer.items });
@@ -197,6 +199,24 @@ test("부탁한 말이나 같은 세션의 앞말의 원문 기한이 지난 진
     run.report();
     w.time.now = at;
     expect([asked, at, w.settle(run.runId)]).toEqual([asked, at, [want]]);
+    expect(w.onDisk()).toEqual(want === "kept" ? [run.runId] : null);
+  }
+});
+
+test("본체에 넣지 않은 것으로 기억된 앞말의 원문 기한도 본다. 그 기한이 지나면 같은 세션의 진단을 담지 않는다", () => {
+  const EXPIRED = NOW + HOUR;
+  for (const [at, want] of [[EXPIRED - 1, "kept"], [EXPIRED, "skipped:expired"]] as const) {
+    const w = world();
+    const passed = ask(w.ledger, NOW, EXPIRED);
+    must(w.ledger.cancelInput(passed.owner, NOW));
+    const { owner } = ask(w.ledger);
+    must(w.ledger.setProcessedSeq({ sessionId: w.sessionId, processedSeq: 3, unsettled: [3] }));
+    // 넣지 않은 말을 빼고 읽으면 부탁한 말(owner)은 끝나지 않았다. 끝난 것으로 나오면 아래 단언은 그 말을 세는지 가르지 못한다.
+    expect(w.ledger.peekEndedInputs({ now: EXPIRED, scope: "session" })).toEqual({ known: true, value: [passed.owner] });
+    const run = diagnosis(w.ledger, w.backend, { owner, sessionId: w.sessionId });
+    run.report();
+    w.time.now = at;
+    expect([at, w.settle(run.runId)]).toEqual([at, [want]]);
     expect(w.onDisk()).toEqual(want === "kept" ? [run.runId] : null);
   }
 });
@@ -287,6 +307,16 @@ test("잊었는지를 읽지 못하면 담지 않고, 읽어 주지도 지우지
     expect(w.ledger.health(), point).toEqual({ writable: true });
     expect(w.onDisk(), point).toEqual([kept.runId]);
   }
+});
+
+test("세션의 기한만 읽지 못해도 담지 않는다. 파일도 색인의 줄도 없고, 다시 떠서 읽으면 담는다", () => {
+  const w = world();
+  const run = w.done();
+  w.ledger.peekEndedInputs = () => ({ known: false, reason: "io" });
+  expect(w.settle(run.runId)).toEqual(["failed:ledger_unread"]);
+  expect([w.onDisk(), w.rows()]).toEqual([null, []]);
+  w.restart();
+  expect(w.settle()).toEqual(["kept"]);
 });
 
 // ---- 중간에 죽음 ----
