@@ -1,7 +1,7 @@
 // 작업자 자리의 시작 시각 읽기(peekWorkerSlotSince). 감독의 상태 줄이 이 값으로 자리의 나이를 센다.
 import type { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { RESTORE_KEY } from "../../src/ledger/ledger.ts";
+import { RESTORE_KEY, type WorkerSlotPeek } from "../../src/ledger/ledger.ts";
 import { grant, id, must, NOW, open, ready, session, SESSION_EXECUTOR, startedWorker, tempPath, worker, WORKER_EXECUTOR } from "./helpers.ts";
 
 const HOUR = 3_600_000;
@@ -63,6 +63,35 @@ test("점유 관측: 장부가 시작한 실행은 관측을 다시 적어도 �
   expect(ledger.peekWorkerSlotSince()).toEqual(since(NOW + 3 * HOUR));
   release(again);
   expect(ledger.peekWorkerSlotSince()).toEqual(since(null));
+});
+
+test("peekWorkerSlots: 쥔 것마다 역할과 시작 시각이다. 시작 지시가 장부에 없는 실행의 역할은 실행기의 이름으로 짐작하지 않고 null이다", () => {
+  const { ledger } = moving();
+  const slots = (value: WorkerSlotPeek[]) => ({ known: true, value }) as const;
+  expect(ledger.peekWorkerSlots()).toEqual(slots([]));
+  const executorId = "executor/code_author/0/store-a";
+  const run = startedWorker(ledger, { role: "code_author", executorId });
+  expect(ledger.peekWorkerSlots()).toEqual(slots([{ role: "code_author", since: NOW }]));
+  const hold = (runId: string, why: "outside_ledger" | "generation", when: number) =>
+    must(ledger.holdSlots(RESTORE_KEY, [{ executorId, runId, kind: "worker", runGeneration: 7, holdsSlot: true, why }], when));
+  hold(run.runId, "generation", NOW + HOUR);
+  hold(id(), "outside_ledger", NOW + 2 * HOUR);
+  const all = ledger.peekWorkerSlots();
+  if (!all.known) throw new Error(all.reason);
+  expect([...all.value].sort((a, b) => a.since - b.since)).toEqual([
+    { role: "code_author", since: NOW },
+    { role: "code_author", since: NOW },
+    { role: null, since: NOW + 2 * HOUR },
+  ]);
+  ledger.close();
+  expect(ledger.peekWorkerSlots()).toEqual({ known: false, reason: "closed" });
+
+  // 실행 줄은 있어도 시작 지시를 낸 적이 없으면 역할을 모르는 것이다.
+  const other = moving().ledger;
+  ready(other);
+  const { run: queued } = must(other.admitRun(worker({ role: "code_author", executorId })));
+  must(other.holdSlots(RESTORE_KEY, [{ executorId, runId: queued.runId, kind: "worker", runGeneration: 7, holdsSlot: true, why: "generation" }], NOW + HOUR));
+  expect(other.peekWorkerSlots()).toEqual(slots([{ role: null, since: NOW + HOUR }]));
 });
 
 test("읽지 못하면 모름이고 장부의 건강과 접수 허가는 그대로다", () => {

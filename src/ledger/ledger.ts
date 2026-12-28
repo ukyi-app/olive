@@ -142,6 +142,12 @@ export interface HoldSlotPeek {
   readonly heldAt: number;
 }
 
+// peekWorkerSlots가 내는, 작업자 자리를 쥔 것 하나. role은 시작 지시가 장부에 있는 실행의 역할이고, 없으면 null이다. since는 시작 시각이다.
+export interface WorkerSlotPeek {
+  readonly role: Role | null;
+  readonly since: number;
+}
+
 // more: cap에서 멈췄다(실행 줄과 점유 관측을 합쳐 cap개 넘게 있다). workerSlotFree: 새 작업자 실행이 자리를 받을 수 있는가(slotFree("worker")와 같은 판정).
 export interface HoldsPeek {
   readonly runs: readonly HoldRunPeek[];
@@ -2937,12 +2943,27 @@ export class Ledger {
   // 함정: 나이를 지키려고 held_at에 앞 값을 남기면 안 된다. 점유 관측 풀기(releaseSlotHold)가 새 파드가 그 시각 뒤에 떴는지를 그 값으로 본다.
   peekWorkerSlotSince(): Read<number | null> {
     return this.#peek(() => {
-      const first = "(SELECT MIN(i.issued_at) FROM instructions i WHERE i.run_id = s.run_id AND i.action = 'task_start')";
-      const run = this.#db.query(`SELECT ${first} AS at FROM runs s WHERE s.kind = 'worker' AND s.${SLOT_HELD} LIMIT 1`).get() as { at: number | null } | null;
-      const holds = this.#db.query(`SELECT MIN(s.held_at, COALESCE(${first}, s.held_at)) AS at FROM slot_holds s WHERE s.kind = 'worker' AND s.holds_slot = 1`).all() as { at: number }[];
-      const starts = [...(run === null ? [] : [run]), ...holds].map((row) => safe(row.at, "worker_slot.since"));
+      const starts = this.#workerSlots().map((slot) => slot.since);
       return starts.length === 0 ? null : Math.min(...starts);
     });
+  }
+
+  // 같은 것을 하나씩, 쥔 역할과 함께 낸다. 실패의 뜻도 위와 같다.
+  peekWorkerSlots(): Read<readonly WorkerSlotPeek[]> {
+    return this.#peek(() => this.#workerSlots());
+  }
+
+  #workerSlots(): WorkerSlotPeek[] {
+    const first = "(SELECT MIN(i.issued_at) FROM instructions i WHERE i.run_id = s.run_id AND i.action = 'task_start')";
+    type Row = { at: number | null; role: string | null };
+    const run = this.#db.query(`SELECT ${first} AS at, s.role AS role FROM runs s WHERE s.kind = 'worker' AND s.${SLOT_HELD} LIMIT 1`).get() as Row | null;
+    const holds = this.#db
+      .query(
+        `SELECT MIN(s.held_at, COALESCE(${first}, s.held_at)) AS at, CASE WHEN ${first} IS NULL THEN NULL ELSE r.role END AS role
+         FROM slot_holds s LEFT JOIN runs r ON r.run_id = s.run_id WHERE s.kind = 'worker' AND s.holds_slot = 1`,
+      )
+      .all() as Row[];
+    return [...(run === null ? [] : [run]), ...holds].map((row) => ({ role: ROLES.find((role) => role === row.role) ?? null, since: safe(row.at, "worker_slot.since") }));
   }
 
   // 감독 관리 통로의 두 닫기가 쓰기 직전에 보는 실행 줄의 지금 상태. 없는 실행이면 null이다. peekHolds와 같이 실패해도 장부를 고장으로

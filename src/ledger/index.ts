@@ -186,6 +186,7 @@ export {
   type UnansweredInstructions,
   type UnreceivedClosureInput,
   type WaitingToolRequest,
+  type WorkerSlotPeek,
 } from "./ledger.ts";
 export { MEMO_MAX_BYTES, MEMO_RETENTION_MS, type MemoBar, type MemoEntry, type MemoRecordInput, type MemoSource } from "./memos.ts";
 export { loadMigrations, type Migration, MIGRATIONS_DIR } from "./migrate.ts";
