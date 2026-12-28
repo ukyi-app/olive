@@ -4,6 +4,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Result } from "../contract/v1/index.ts";
 import { type ClaudePlan, diagnosisInput, startModel } from "./claude.ts";
+import { type Usage, withUsage } from "./failure.ts";
 import type { Limits, Stop } from "./limits.ts";
 import { buildResult } from "./memo.ts";
 import { ModelStream } from "./model-stream.ts";
@@ -99,8 +100,10 @@ export async function diagnose(options: DiagnosisOptions): Promise<Result> {
   }
 
   let queries: QueryRecord[] = [];
+  let queriesRead = false;
   try {
     queries = readQueries(runDir);
+    queriesRead = true;
   } catch {
     // 기록을 읽지 못해도 모델의 글은 낸다. 본 곳은 "없음"이 되고 요약 앞에 보지 못했다고 붙는다.
   }
@@ -112,5 +115,16 @@ export async function diagnose(options: DiagnosisOptions): Promise<Result> {
   const complete = ok && !unread && stream.halt === null && stream.settled && stream.ended && stream.memo.trim() !== "";
   // 추가 과금으로 돈 답은 싣지 않는다. 조회 기록은 연결기가 적은 것이라 남긴다.
   const text = stream.halt === "usage_credits" ? "" : stream.memo;
-  return buildResult({ text, queries, stop, complete, unread, dropped: stream.dropped, otherModel: stream.otherModel, failure, forbidden: [options.token], limits });
+  const result = buildResult({ text, queries, stop, complete, unread, dropped: stream.dropped, otherModel: stream.otherModel, failure, forbidden: [options.token], limits });
+  // 읽지 못한 줄에 응답의 시작이 있었을 수 있다. 응답을 하나도 보지 못했으면 쓴 토큰이 0이라고 말할 근거가 없다.
+  const counted = !unread && !stream.uncounted;
+  const usage: Usage = {
+    used: counted && stream.message > 0 ? stream.used : null,
+    responses: counted ? stream.message : null,
+    output: counted && stream.message > 0 ? stream.output : null,
+    // 상한에 걸려 중계에 묻지 않은 부름은 세지 않는다.
+    queries: queriesRead ? queries.filter(({ outcome }) => outcome !== "refused").length : null,
+    stop,
+  };
+  return withUsage(result, usage);
 }

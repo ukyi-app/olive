@@ -71,7 +71,7 @@ LINKED_PORTS = ["liveSession", "inputPinned", "findByRetryKey", "readOwnedWork",
 - **기한은 부탁한 입력 하나의 수명이고, 같은 세션의 어느 입력이든 잊으면 닫힌다**(장부의 `inputSource`, `scope: "result"`). 질문과 달리 같은 세션의 다른 입력의 만료는 보지 않는다. 결과를 보관한 때부터 따로 세는 기한은 없다.
 - **검사와 자르기는 `scheduler/result-release.ts`에 있다.** 비밀의 꼴은 `src/secret-scan/scan.ts`가 정한다. 칸마다 가린 뒤, 가리기 전의 모든 칸을 이은 글도 검사한다. 이어서 가린 글이 칸마다 가린 글과 다르면 비밀이 칸을 넘은 것이라 안내 글만 낸다. 같은 검사를 보관하기 전에도 하므로(`storeScanned`) 걸린 원문은 보관소에 없다. 내줄 때 다시 보는 것은 검사 규칙이 보관한 뒤에 늘 수 있어서다.
 - **상한은 계약 v1 결과의 것(`RESULT_*`)이다.** 받은 결과는 이미 그 안이고, 가린 표시가 원래 값보다 길 때만 넘는다. 전체 바이트를 넘으면 참조, 항목 순으로 뒤에서부터 빼고 요약 끝에 잘림을 적는다. 참조는 자르지 않고 뺀다.
-- **진단이 실은 모델 실패의 항목은 뺀다.** 감독만 읽는 줄이다(`src/diagnosis/failure.ts`의 `withoutFailure`). 보관한 바이트와 digest는 그대로다.
+- **진단이 실은 모델 실패와 사용량의 항목은 뺀다.** 감독만 읽는 줄이다(`src/diagnosis/failure.ts`의 `withoutFailure`). 보관한 바이트와 digest는 그대로다.
 - **격리 읽기의 결과는 `reading` 하나로만 나간다**(`scheduler/reader-result.ts`). 묶음 보관소가 있는지 보기 전에 부탁의 줄에서 역할을 읽는다: 역할을 모르고 내주면 남의 글을 읽은 말이 진단의 결과로 나간다. 그래서 진단만 켠 감독도 부탁의 줄을 읽지 못하면 모름이다.
 - **공개 PR 리뷰의 결과는 `pull_review` 하나로만 나간다**(`scheduler/pull-review-result.ts`). 역할이 자체 리뷰와 같아 부탁의 줄에서 목적까지 읽는다. PR 리뷰를 끈 감독도 같다: 자체 리뷰의 읽기로 읽으면 영수증이 없어 늘 버려진다.
 - **작성 부탁의 결과에는 상태(`change`)가 붙는다.** 역할은 결과 줄이 아니라 부탁의 줄(`readToolRequest`)에서 읽는다. 작성 접수를 끈 감독도 같다. 묶음 보관소가 없거나 읽지 못하면 모름이다(`scheduler/author-result.ts`).

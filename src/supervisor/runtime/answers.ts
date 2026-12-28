@@ -77,6 +77,8 @@ export interface AnswerLinePorts {
   // 자격 값 보내기의 두 문. 조립(issuance.ts의 createIssuance)이 같은 서버·장부·시계로 만든 송신기를 감싸 넘긴다. 빠지면 값을 보내지 않는다
   // (실행기는 그 시작을 띄우지 못하고 실행기 쪽 기한으로 실패한다).
   readonly credentials?: AnswerCredentials;
+  // 장부가 받은 영수증과 보고를 본문과 함께 넘긴다. 기록용이고 동기여야 한다. 던져도 무시한다.
+  readonly onAccepted?: (forward: ForwardInput["forward"], outcome: ReceiptOutcome) => void;
   // D-90 증거의 장부(createAnswerEvidenceBook). 서버를 새로 만들어 답 줄을 다시 만들 때 같은 값을 넘겨야 변경 번호가 이어지고
   // 앞 줄이 쥔 채 버린 답이 오염으로 남는다. 빠지면 이 답 줄만 쓰는 장부를 새로 만든다.
   readonly evidenceBook?: AnswerEvidenceBook;
@@ -535,6 +537,11 @@ export function createAnswerLines(ports: AnswerLinePorts): AnswerLines {
         ports.credentials?.onReceipt(forward, outcome);
       } catch {
         // 감싼 송신기는 던지지 않는다. 던져도 ack와 줄은 그대로다.
+      }
+      try {
+        ports.onAccepted?.(forward, outcome);
+      } catch {
+        // 기록 실패는 영수증의 처리를 바꾸지 않는다.
       }
     }
     note({ kind: "receipt", connection: forward.connection, outcome });

@@ -167,6 +167,8 @@ async function replaceSession(s: Awaited<ReturnType<typeof scene>>) {
 // 그 감독이 앞 말에 낸 글이 정확히 이것들인가. 뒤의 말이 끝까지 간 다음에 부른다: 그때까지 박자가 여러 번 돌았다.
 const told = async (sup: Supervisor, jobId: string) => Promise.all(outputs(sup, jobId).map((e) => sup.front.textIn(e)));
 const INTERRUPTED = interruptedText(false);
+const usages = (sup: Supervisor) => sup.log.all().filter((e) => e.event === "diagnosis_usage").map((e) => e.fields);
+const UNCOUNTED = { runId: expect.any(String), used: "unknown", responses: "unknown", output: "unknown", queries: "unknown", stop: "unknown" };
 
 test("질문 하나: 시작을 알리는 답이 먼저 나가고, 진단 프로세스가 받은 질문의 메모가 같은 턴의 답으로 나간다. 질문과 메모는 기록에 없다", async () => {
   const s = await scene();
@@ -186,16 +188,32 @@ test("질문 하나: 시작을 알리는 답이 먼저 나가고, 진단 프로�
   expect(arrivals(s.w, input.bytes)).toBe(1);
 }, 60_000);
 
-for (const [name, brief, settings, expected] of [
-  ["프로그램이 실패", "실패 질문", {}, "답: result_check_failed"],
-  ["프로그램이 배정 기한까지 끝나지 않음", "멈춤 질문", { assignDeadlineMs: 12_000 }, "답: result_check_failed"],
-  ["메모가 비밀로 막힘", "비밀 질문", {}, `답: ${WITHHELD_SUMMARY}`],
+test("진단이 사용량을 실어도 본체가 받는 답은 싣지 않은 진단과 바이트까지 같고, 감독의 기록에 실행마다 한 줄이 남는다", async () => {
+  const s = await scene();
+  const told_: string[] = [];
+  for (const brief of ["사용량 질문", "정상 질문"]) {
+    const input = await s.sup.front.submit([ask(brief), RESULT, SAY]);
+    told_.push(await said(s.sup, input.jobId));
+  }
+  expect(told_[0]).toBe("답: 관찰: 파드 하나가 다시 떴다\n추정: 메모리 상한\n못 본 것: 지난주 로그");
+  expect(told_[1]).toBe(told_[0]!);
+  const results = modelResults(s.w).filter((r) => r.name === "worker_result").map((r) => JSON.stringify(r)).filter((text) => text.includes("다시 떴"));
+  expect(results).toHaveLength(2);
+  for (const text of results) expect(["사용량", "모델 실패", "184230"].filter((word) => text.includes(word))).toEqual([]);
+  expect(usages(s.sup)).toEqual([{ runId: runs(s.sup)[0]!.runId, used: 184_230, responses: 9, output: 4_120, queries: 12, stop: "none" }, { ...UNCOUNTED, runId: runs(s.sup)[1]!.runId }]);
+}, 60_000);
+
+for (const [name, brief, settings, expected, stop] of [
+  ["프로그램이 실패", "실패 질문", {}, "답: result_check_failed", "failed"],
+  ["프로그램이 배정 기한까지 끝나지 않음", "멈춤 질문", { assignDeadlineMs: 12_000 }, "답: result_check_failed", "deadline"],
+  ["메모가 비밀로 막힘", "비밀 질문", {}, `답: ${WITHHELD_SUMMARY}`, "unknown"],
 ] as const) {
   test(`결과를 받지 못해도 답이 나간다(${name}): 자리를 놓고 다음 질문이 끝까지 간다`, async () => {
     const s = await scene({ settings });
     const input = await s.sup.front.submit([ask(brief), RESULT, SAY]);
     expect(await said(s.sup, input.jobId)).toBe(expected);
     await nextQuestionEnds(s.sup);
+    expect(usages(s.sup)).toEqual([{ ...UNCOUNTED, stop }, UNCOUNTED]);
   }, 60_000);
 }
 
@@ -253,6 +271,7 @@ test("진단이 도는 동안 모델이 거둠: 도는 프로세스가 끝나고
   expect(answers(s.w, "cancel_worker")).toEqual([{ outcome: "ok", tool: "cancel_worker", ref: expect.any(String), cancel: "accepted", phase: expect.any(String) }]);
   expect(s.worker!.cleaner.children.size).toBe(0);
   await nextQuestionEnds(s.sup);
+  expect(usages(s.sup)).toEqual([{ ...UNCOUNTED, stop: "cancelled" }, UNCOUNTED]);
 }, 60_000);
 
 test("진단이 도는 동안 관리자가 그 말을 취소: 쥐고 있던 worker_result가 바로 끝나고 프로세스도 끝나며 다음 질문이 끝까지 간다", async () => {
@@ -283,6 +302,7 @@ test("진단이 도는 동안 정지: 쥐고 있던 worker_result가 바로 끝�
   await until(() => s.worker!.cleaner.children.size === 0, "끝난 진단 프로세스", limits.RUN_LEASE_MAX_MS + 10_000);
   // 풀기는 종료 영수증이 장부에 닿은 뒤에만 준비된다. 프로세스가 끝난 때는 그보다 앞이다.
   await until(() => runs(s.sup).every((run) => run.state === "failed_stopped"), "장부에 적힌 종료");
+  expect(usages(s.sup)).toEqual([{ ...UNCOUNTED, stop: "failed" }]);
   const prepared = (await s.sup.front.statusOf({ ...generation, job_id: crypto.randomUUID() }, "release_prepare")) as { result: { execution_generation: number } };
   expect(await s.sup.front.statusOf({ ...generation, job_id: crypto.randomUUID(), execution_generation: prepared.result.execution_generation }, "release_commit")).toMatchObject({ state: "confirmed" });
   await s.sup.done;

@@ -2,14 +2,16 @@
 // 결과의 꼴은 진단 프로그램의 메모와 같다: 요약과, 이름표로 시작하는 항목.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { failureItem } from "../../src/diagnosis/failure.ts";
+import type { Result } from "../../src/contract/v1/index.ts";
+import { failureItem, withUsage } from "../../src/diagnosis/failure.ts";
 import { PRIVATE_KEY } from "../secret-scan/plants.ts";
 
 const question = readFileSync(0);
 writeFileSync(join(process.cwd(), "received-question.bin"), question);
 writeFileSync(join(process.cwd(), "received-credential.txt"), process.env.CLAUDE_CODE_OAUTH_TOKEN ?? "");
-const memo = (summary: string, ...items: string[]) =>
-  process.stdout.write(JSON.stringify({ role: "diagnosis", outcome: "completed", summary, items: items.map((text) => ({ kind: "finding", text })), refs: [] }));
+const made = (summary: string, ...items: string[]): Result => ({ role: "diagnosis", outcome: "completed", summary, items: items.map((text) => ({ kind: "finding", text })), refs: [] });
+const memo = (summary: string, ...items: string[]) => process.stdout.write(JSON.stringify(made(summary, ...items)));
+const FOUND = ["관찰: 파드 하나가 다시 떴다", "추정: 메모리 상한", "못 본 것: 지난주 로그"] as const;
 
 switch (question.toString("utf8").split(" ")[0]) {
   case "실패":
@@ -33,6 +35,10 @@ switch (question.toString("utf8").split(" ")[0]) {
     memo(`관찰: ${head}`, rest.join("\n"));
     break;
   }
+  case "사용량":
+    process.stdout.write(JSON.stringify(withUsage(made(...FOUND), { used: 184_230, responses: 9, output: 4_120, queries: 12, stop: null })));
+    break;
   default:
-    memo("관찰: 파드 하나가 다시 떴다", "추정: 메모리 상한", "못 본 것: 지난주 로그");
+    // 사용량을 싣지 않는 판의 진단이기도 하다.
+    memo(...FOUND);
 }
