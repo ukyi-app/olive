@@ -14,7 +14,7 @@ import { type PublicationKind, publicationFields } from "../../../src/supervisor
 import { openArtifactStore } from "../../../src/supervisor/scheduler/artifact-store.ts";
 import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
 import { deleteStored, type ResultBackend, storeResult } from "../../../src/supervisor/scheduler/result-store.ts";
-import { digest, id, must, NOW, open, ready, sendOutput, startedWorker, tempDir, tempPath, worker } from "../../ledger/helpers.ts";
+import { beginSession, digest, id, must, NOW, open, ready, sendOutput, startedWorker, tempDir, tempPath, worker } from "../../ledger/helpers.ts";
 
 const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const UNAVAILABLE: CandidatePiece = { state: "unavailable" };
@@ -122,7 +122,17 @@ const KEPT_MS = 168 * 3_600_000;
 // 입력 하나가 맡긴 작성 실행과 보관된 묶음. 후보는 실제 송신기로 장부에 적는다(붙은 링크가 없어 싣지는 않는다).
 function bundled(bytes: Uint8Array = new TextEncoder().encode("변경 묶음")) {
   const time = { at: NOW };
-  const real = ready(open(tempPath(), { clock: () => time.at }));
+  // 남은 수만큼 잊음을 가르는 조회가 실패한다.
+  const forgetFails = { left: 0 };
+  const faults = {
+    at(point: string) {
+      if (point === "forget_read" && forgetFails.left > 0) {
+        forgetFails.left -= 1;
+        throw new Error("읽기 오류");
+      }
+    },
+  };
+  const real = ready(open(tempPath(), { clock: () => time.at, faults }));
   const owner = id();
   const source = { ref: `source-store/${id()}`, digest: digest("원문"), expiresAt: NOW + 3_600_000 };
   must(real.applyFrontDoorInput({ sender: "front-door", jobId: owner, requestDigest: digest("입력"), stopGeneration: 0, source: "admin", sourceRef: source, now: NOW }));
@@ -173,7 +183,7 @@ function bundled(bytes: Uint8Array = new TextEncoder().encode("변경 묶음")) 
       observe: (note) => notes.push(note),
     });
   const candidates = portOf(true);
-  return { real, time, owner, source, runId, author, contentDigest, gate, state, reads, issue, notes, portOf, ask: (offset = 0) => candidates.piece(contentDigest, offset) };
+  return { real, time, forgetFails, owner, source, runId, author, contentDigest, gate, state, reads, issue, notes, portOf, ask: (offset = 0) => candidates.piece(contentDigest, offset) };
 }
 type Bundled = ReturnType<typeof bundled>;
 // 링크가 봉투에 옮기는 조각의 칸. 기한과 다시 판정은 싣지 않는다.
@@ -236,6 +246,53 @@ test("게시 후보: 취소, 잊기, 확정, 세대가 바뀐 뒤에는 주지 �
     await change(w, await w.issue());
     expect<unknown[]>([label, w.ask(), w.notes]).toEqual([label, ...(expected as unknown[])]);
   }
+});
+
+// 맡긴 말(순번 1)과 이웃 말(순번 2)을 한 세션에 넣고, 셋째 말은 다음 세션에 넣는다.
+function besides(w: Bundled) {
+  const say = () => {
+    const [jobId, ref] = [id(), `source-store/${id()}`];
+    must(w.real.applyFrontDoorInput({ sender: "front-door", jobId, requestDigest: digest(jobId), stopGeneration: 0, source: "admin", sourceRef: { ref, digest: digest("원문"), expiresAt: NOW + 1_800_000 }, now: NOW }));
+    return { jobId, forget: () => must(w.real.applyFrontDoorForget({ sender: "front-door", jobId: id(), requestDigest: digest("잊기"), sourceRef: ref, now: NOW })) };
+  };
+  const neighbour = say();
+  const first = beginSession(w.real);
+  must(w.real.setProcessedSeq({ sessionId: first.sessionId, processedSeq: 2 }));
+  const later = say();
+  const second = beginSession(w.real, { previous: first });
+  must(w.real.setProcessedSeq({ sessionId: second.sessionId, processedSeq: 3 }));
+  return { neighbour, later };
+}
+
+test("게시 후보: 같은 세션의 다른 말을 잊으면 주지 않고, 잊었는지 읽지 못하면 답하지 않는다. 다른 말의 만료와 취소, 다른 세션의 잊음은 막지 않는다", async () => {
+  const w = bundled();
+  const { neighbour, later } = besides(w);
+  await w.issue();
+  must(w.real.cancelInput(neighbour.jobId, NOW));
+  later.forget();
+  w.time.at = NOW + 1_800_000;
+  expect(w.ask()).toMatchObject({ state: "chunk" });
+
+  neighbour.forget();
+  w.forgetFails.left = 1;
+  expect(w.ask()).toBeUndefined();
+  expect(w.notes.splice(0)).toEqual([{ kind: "unknown", cause: "ledger" }]);
+  expect(w.ask()).toEqual(UNAVAILABLE);
+  expect([w.notes, w.real.health()]).toEqual([[], { writable: true }]);
+});
+
+test("게시 후보: 같은 묶음을 다른 세션의 실행도 냈으면, 앞 세션의 말을 잊었거나 그 잊음을 읽지 못해도 그것으로 준다", async () => {
+  const w = bundled();
+  const { neighbour, later } = besides(w);
+  await w.issue();
+  await w.issue(w.author(later.jobId), later.jobId);
+  // 게시 줄의 차례는 난수라, 어느 줄을 먼저 보든 한 번의 실패로는 막히지 않아야 한다.
+  w.forgetFails.left = 1;
+  expect([w.ask()?.state, w.forgetFails.left]).toEqual(["chunk", 0]);
+  neighbour.forget();
+  expect(w.ask()).toMatchObject({ state: "chunk" });
+  later.forget();
+  expect(w.ask()).toEqual(UNAVAILABLE);
 });
 
 test("게시 후보: 보관 기한 정각부터는 정리가 지우기 전이라도 주지 않는다. 읽는 동안 지났거나 봉하기 직전에 지난 것도 같고, 시각을 모르면 답하지 않는다", async () => {

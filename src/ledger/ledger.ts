@@ -3541,8 +3541,8 @@ export class Ledger {
   // 범위에 든 입력의 가장 이른 만료와, 잊은 것이 있는가. 세션을 시작하기 전에 이미 만료된 입력은 그 세션에 넣은 적이 없으므로 뺀다:
   // 넣으면 감독이 오래 꺼져 있던 뒤의 첫 세션에서 모든 부탁이 닫힌다. 잊은 입력은 언제 넣었는지 시계로 가를 수 없을 때가 있어 늘 센다.
   // 취소는 세지 않는다: 넣기 전에 취소한 대기 입력과 구별되지 않고, 취소는 원문을 지우라는 뜻이 아니다.
-  // unsettled는 범위 밖이어도 세는 순번이다.
-  #spanSource(span: SessionSpan, unsettled: readonly number[] = []): SessionSource {
+  // unsettled는 범위 밖이어도 세는 순번이고, skipped는 범위 안이어도 세지 않는 순번이다.
+  #spanSource(span: SessionSpan, unsettled: readonly number[] = [], skipped: ReadonlySet<number> = this.#passedOver): SessionSource {
     const forgotten = this.#sourceDigestColumn ? "source_forgotten" : "0";
     const row = this.#db
       .query(
@@ -3550,7 +3550,7 @@ export class Ledger {
           WHERE ((seq > ? AND seq <= ? AND seq NOT IN (SELECT value FROM json_each(?))) OR seq IN (SELECT value FROM json_each(?)))
             AND (${forgotten} <> 0 OR source_expires_at > ?)`,
       )
-      .get(span.from, span.to, JSON.stringify([...this.#passedOver]), JSON.stringify(unsettled), span.startedAt) as { expires_at: number | null; forgotten: number | null };
+      .get(span.from, span.to, JSON.stringify([...skipped]), JSON.stringify(unsettled), span.startedAt) as { expires_at: number | null; forgotten: number | null };
     return { expiresAt: row.expires_at === null ? null : safe(row.expires_at, "inputs.source_expires_at"), forgotten: (row.forgotten ?? 0) !== 0 };
   }
 
@@ -3575,15 +3575,21 @@ export class Ledger {
     return (requestId, seq) => this.#forgetRead(false, () => beside(requestId, seq));
   }
 
-  #readForgottenBeside(): (requestId: string, seq: number) => boolean {
+  #readForgottenBeside(skipped: ReadonlySet<number> = this.#passedOver): (requestId: string, seq: number) => boolean {
     let spans: SessionSpan[] | null = null;
     const seen = new Map<SessionSpan, boolean>();
     return (requestId, seq) =>
       this.#spansOf(requestId, seq, (spans ??= this.#sessionSpans())).some((span) => {
-        const forgotten = seen.get(span) ?? this.#spanSource(span).forgotten;
+        const forgotten = seen.get(span) ?? this.#spanSource(span, [], skipped).forgotten;
         seen.set(span, forgotten);
         return forgotten;
       });
+  }
+
+  // 세션의 범위에서 뺄 순번. 다시 뜬 송신기는 앞 감독이 보낸 말을 몰라, 본체에 들어간 말도 #passedOver에 들 수 있다. 밖으로 나가면 거둘 수 없는 것을
+  // 판정하는 쪽은 countPassedOver로 그 말도 센다: 정말 넣지 않은 말을 잊어도 닫힌다.
+  #skipped(countPassedOver: unknown): ReadonlySet<number> {
+    return bool(countPassedOver ?? false, "countPassedOver") ? new Set() : this.#passedOver;
   }
 
   // 그 입력을 넣은 세션에서 잊은 것이 있는가. 접수하지 않은 입력이면 false다. 실패해도 장부를 고장으로 표시하지 않는다.
@@ -3596,13 +3602,15 @@ export class Ledger {
   }
 
   // 위와 같은 물음이고, 잊음을 가르는 조회가 실패하면 false가 아니라 모름이다. 기다렸다가 다시 물을 수 있는 자리만 쓴다.
-  peekForgottenBesideStrict(query: { requestId: string }): Read<boolean> {
-    const requestId = str(exact(query, ["requestId"], "peekForgottenBesideStrict").requestId, UUID, "requestId");
+  peekForgottenBesideStrict(query: { requestId: string; countPassedOver?: boolean }): Read<boolean> {
+    const v = exact(query, ["requestId", "countPassedOver"], "peekForgottenBesideStrict");
+    const requestId = str(v.requestId, UUID, "requestId");
+    const skipped = this.#skipped(v.countPassedOver);
     return this.#peek(() => {
       const row = this.#db.query("SELECT seq FROM inputs WHERE request_id = ?").get(requestId) as { seq: number } | null;
       if (row === null) return false;
       this.#faults.at("forget_read");
-      return this.#readForgottenBeside()(requestId, safe(row.seq, "inputs.seq"));
+      return this.#readForgottenBeside(skipped)(requestId, safe(row.seq, "inputs.seq"));
     });
   }
 
@@ -3610,15 +3618,15 @@ export class Ledger {
     return (this.#db.query(`SELECT request_id FROM inputs WHERE ${this.#sourceEnded()} ORDER BY seq`).all(now) as { request_id: string }[]).map((row) => row.request_id);
   }
 
-  // inputSource가 같은 scope로 끝났다고 답하는 입력 전부. 두 판정이 갈리면 읽히지 않는 글이 남거나 읽히는 글이 지워진다.
-  #endedInSession(now: number, scope: "session" | "result"): string[] {
+  // skipped가 #passedOver이면 inputSource가 같은 scope로 끝났다고 답하는 입력 전부다. 두 판정이 갈리면 읽히지 않는 글이 남거나 읽히는 글이 지워진다.
+  #endedInSession(now: number, scope: "session" | "result", skipped: ReadonlySet<number>): string[] {
     const ended = new Set(this.#endedInputs(now));
     const closed = new Set<string>();
     const spans = this.#sessionSpans();
     let open = { expiresAt: Number.POSITIVE_INFINITY, forgotten: false };
     const closes = () => open.forgotten || (scope === "session" && open.expiresAt <= now);
     for (const span of spans) {
-      const { expiresAt, forgotten } = this.#spanSource(span);
+      const { expiresAt, forgotten } = this.#spanSource(span, [], skipped);
       open = { expiresAt: expiresAt ?? Number.POSITIVE_INFINITY, forgotten };
       if (!closes()) continue;
       closed.add(span.sessionId);
@@ -3664,14 +3672,16 @@ export class Ledger {
   }
 
   // 원문을 더 쓸 수 없는 입력. scope마다 inputSource가 끝났다고 답하는 입력과 같다. input은 endedInputs와 같은 목록이다.
-  peekEndedInputs(input: { now: number; scope: SourceScope }): Read<string[]> {
-    const v = exact(input, ["now", "scope"], "peekEndedInputs");
+  // countPassedOver를 실으면 inputSource가 빼는 말도 세므로 inputSource보다 많이 낼 수 있다.
+  peekEndedInputs(input: { now: number; scope: SourceScope; countPassedOver?: boolean }): Read<string[]> {
+    const v = exact(input, ["now", "scope", "countPassedOver"], "peekEndedInputs");
+    const skipped = this.#skipped(v.countPassedOver);
     const now = time(v.now, "now");
     const scope = oneOf(v.scope, SOURCE_SCOPES, "scope");
     return this.#peek(() => {
-      if (scope === "session") return this.#endedInSession(now, scope);
+      if (scope === "session") return this.#endedInSession(now, scope, skipped);
       const own = this.#endedInputs(now);
-      return scope === "input" ? own : this.#forgetRead(own, () => this.#endedInSession(now, scope));
+      return scope === "input" ? own : this.#forgetRead(own, () => this.#endedInSession(now, scope, skipped));
     });
   }
 

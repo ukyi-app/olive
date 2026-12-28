@@ -95,14 +95,13 @@ export function createStoreSweeps(ports: StoreSweepPorts): StoreSweeps {
   const { ledger, backend, artifacts, memos } = ports;
   const clockSettled = clockGuard(ports);
   const closures = ledgerReplyClosures(ledger);
-  const ended = (scope: "input" | "session", now: number) => ledger.peekEndedInputs({ now, scope });
 
   const sweeps: { readonly name: StoreSweepName; readonly run: (now: number) => Outcome; readonly finished?: () => boolean }[] = [
     {
       name: "briefs",
       run(now) {
         // 끝난 입력을 모르면 부르지 않는다: sweepBriefs는 그때도 머리의 기한이 지난 것을 지운다.
-        const endings = ended("session", now);
+        const endings = ledger.peekEndedInputs({ now, scope: "session" });
         if (!endings.known) return "ledger";
         const answer = sweepBriefs(backend, { now }, { ended: () => endings });
         if (answer.status !== "ok") return answer.status === "invalid" ? "failed" : "store";
@@ -149,14 +148,17 @@ export function createStoreSweeps(ports: StoreSweepPorts): StoreSweeps {
           {
             name: "artifacts" as const,
             run(now: number): Outcome {
-              const endings = ended("input", now);
-              const withdrawn = ended("input", WITHDRAWN_ONLY_AT);
+              // 묶음에도 같은 세션의 다른 말이 옮겨져 있을 수 있어 결과와 같은 범위로 본다. 이웃 말을 잊어 닫힌 입력은 만료된 것이 아니라 거둔 것이다.
+              // 두 읽기의 범위가 다르면 이웃을 잊은 것이 만료만 된 것으로 보여 확정 전인 묶음이 남는다.
+              const closed = (at: number) => ledger.peekEndedInputs({ now: at, scope: "result", countPassedOver: true });
+              const endings = closed(now);
+              const withdrawn = closed(WITHDRAWN_ONLY_AT);
               if (!endings.known || !withdrawn.known) return "ledger";
               const lapsed = new Set(endings.value).difference(new Set(withdrawn.value));
               // 만료만 된 입력이 없으면 남길 묶음이 없다. 읽지 못한 묶음이 있어도(runsOf가 낸다) 게시 줄을 읽지 않는다: 그 읽기가 실패해 지울 것까지 남는다.
               const runs = lapsed.size === 0 ? [] : artifacts.runsOf([...lapsed]);
               if (runs.length === 0) return artifacts.sweep(now, endings.value);
-              // 현관이 아직 받아 가는 중일 수 있는 묶음은 입력이 만료돼도 남긴다. 취소하거나 잊은 입력의 것은 현관에 주지 않으므로(candidates.ts) 남기지 않는다.
+              // 현관이 아직 받아 가는 중일 수 있는 묶음은 입력이 만료돼도 남긴다. 거둔 입력의 것은 현관에 주지 않으므로(candidates.ts) 남기지 않는다.
               const listed = ledger.publications();
               if (!listed.known) return "ledger";
               const unsettled = new Set(listed.value.filter(({ state }) => state !== "confirmed").map(({ runId }) => runId));

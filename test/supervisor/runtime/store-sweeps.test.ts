@@ -17,7 +17,7 @@ const bytes = (text: string) => new TextEncoder().encode(text);
 const sha = (body: Uint8Array) => createHash("sha256").update(body).digest("hex");
 
 function world() {
-  const fault = { ledger: false, keys: false };
+  const fault = { ledger: false, keys: false, forget: false };
   // 첫 설치는 하루 앞이다. 여기서 쓰는 글은 모두 이 장부가 생긴 뒤에 보관된 것이다.
   const ledgerClock = { at: NOW - 24 * HOUR };
   const ledger = ready(
@@ -25,7 +25,7 @@ function world() {
       clock: () => ledgerClock.at,
       faults: {
         at(point) {
-          if (fault.ledger && point === "read") throw Object.assign(new Error("disk I/O error"), { code: "SQLITE_IOERR" });
+          if ((fault.ledger && point === "read") || (fault.forget && point === "forget_read")) throw Object.assign(new Error("disk I/O error"), { code: "SQLITE_IOERR" });
         },
       },
     }),
@@ -503,6 +503,55 @@ test("확정 전인 게시 후보의 묶음은 입력이 만료돼도 남고 확
   expect(pass(NOW + HOUR + 2 * SWEEP_EVERY_MS)).toEqual([waiting.runId]);
   expect(pass(NOW + 168 * HOUR - 1)).toEqual([waiting.runId]);
   expect(pass(NOW + 168 * HOUR + SWEEP_EVERY_MS)).toEqual([]);
+});
+
+test("결과 묶음은 같은 세션의 다른 말을 잊으면 현관이 받아 가는 중이어도 다음 정리에 사라진다. 잊음을 읽지 못하면 그 묶음만 남아 다음을 기다리고, 다른 말의 만료나 다른 세션의 잊음으로는 사라지지 않는다", () => {
+  const w = world();
+  const dir = tempDir();
+  const made = openArtifactStore(dir, createFileResultBackend);
+  if (!made.ok) throw new Error(made.reason);
+  const time = { mono: 5_000, now: NOW };
+  const sweeps = createStoreSweeps({ ledger: w.ledger, backend: w.backend, artifacts: made.store, clock: { read: () => ({ state: "ok", at: time.now }) }, monoNow: () => time.mono, log: () => {} });
+  const pass = (ms = SWEEP_EVERY_MS) => {
+    time.mono += ms;
+    time.now += ms;
+    for (let i = 0; i < 5; i += 1) sweeps.tick();
+    return readdirSync(join(dir, "artifacts")).sort();
+  };
+  const body = bytes("묶음");
+  const say = (hours: number) => {
+    const owner = id();
+    const sourceRef = { ref: `source-store/${id()}`, digest: digest("source"), expiresAt: NOW + hours * HOUR };
+    must(w.ledger.applyFrontDoorInput({ sender: "front-door", jobId: owner, requestDigest: digest(owner), stopGeneration: 0, source: "admin", sourceRef, now: NOW }));
+    return { owner, ref: sourceRef.ref };
+  };
+  const put = (hours: number) => {
+    const { owner } = say(hours);
+    const { runId } = must(w.ledger.admitRun(worker({ inputRequestId: owner }))).run;
+    expect(made.store.keep({ runId, digest: sha(body), bytes: body }, owner, NOW)).toBeNull();
+    return { owner, runId, jobId: sendOutput(w.ledger, "publication_candidate", { candidateDigest: sha(body), runId }).job.jobId };
+  };
+  // 앞 세션: 잊을 말, 확정 전인 것, 만료만 되고 확정 전인 것, 이미 올라간 것. 뒤 세션: 확정 전인 것, 취소할 것.
+  const said = say(100);
+  const [waiting, lapsed, posted] = [put(100), put(1), put(100)];
+  const first = beginSession(w.ledger);
+  must(w.ledger.setProcessedSeq({ sessionId: first.sessionId, processedSeq: 4 }));
+  const [elsewhere, cancelled] = [put(100), put(100)];
+  const second = beginSession(w.ledger, { previous: first });
+  must(w.ledger.setProcessedSeq({ sessionId: second.sessionId, processedSeq: 6 }));
+  must(w.ledger.settleFrontDoorPublication({ recipient: "front-door", jobId: posted.jobId, outcome: "posted", prNumber: 17, now: NOW }));
+  const names = (...kept: { runId: string }[]) => kept.map(({ runId }) => runId).sort();
+  expect(pass(HOUR)).toEqual(names(waiting, lapsed, posted, elsewhere, cancelled));
+
+  const rows = w.ledger.publications();
+  must(w.ledger.applyFrontDoorForget({ sender: "front-door", jobId: id(), requestDigest: digest("forget"), sourceRef: said.ref, now: NOW }));
+  must(w.ledger.cancelInput(cancelled.owner, NOW));
+  w.fault.forget = true;
+  expect(pass()).toEqual(names(waiting, lapsed, posted, elsewhere));
+  w.fault.forget = false;
+  expect(pass()).toEqual(names(elsewhere));
+  expect(w.ledger.publications()).toEqual(rows);
+  expect(w.ledger.health()).toEqual({ writable: true });
 });
 
 test("만료만 된 입력이 없으면 읽지 못한 묶음이 있어도 게시 줄을 읽지 않고, 취소된 입력의 묶음을 지운다", () => {
