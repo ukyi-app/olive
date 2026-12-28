@@ -196,9 +196,21 @@ test("넣지 않고 지나간 말은 잊어도 세지 않는다. 답을 모르�
   const forgotten = (target: Ledger) => target.sessionSource({ runId: s.runId });
   forget(ledger, refs[1]!);
   expect(forgotten(ledger)).toEqual({ known: true, value: { expiresAt: NOW + 9 * HOUR, forgotten: false } });
+  // 마지막 말에서 본 두 읽기. countPassedOver를 실은 답은 지나간 말을 기억하지 못하는 다시 연 장부의 답과 같아야 한다.
+  const requestId = refs[3]!.slice("inbox/".length);
+  const closed = (target: Ledger, over: { countPassedOver?: boolean } = {}) => {
+    const listed = SOURCE_SCOPES.map((scope) => target.peekEndedInputs({ now: NOW, scope, ...over }));
+    return [target.peekForgottenBesideStrict({ requestId, ...over }), ...listed.map((read) => read.known && read.value.includes(requestId))];
+  };
+  const counted = closed(ledger, { countPassedOver: true });
+  expect(closed(ledger)).toEqual([{ known: true, value: false }, false, false, false]);
+  expect(closed(ledger, { countPassedOver: false })).toEqual(closed(ledger));
+  expect(() => closed(ledger, { countPassedOver: 1 as never })).toThrow(LedgerInputError);
   ledger.close();
   const again = ready(open(path, { clock: () => NOW }));
   expect(forgotten(again)).toMatchObject({ known: true, value: { forgotten: true } });
+  expect(counted).toEqual(closed(again));
+  expect(counted[0]).toEqual({ known: true, value: true });
   again.close();
 
   const other = world();

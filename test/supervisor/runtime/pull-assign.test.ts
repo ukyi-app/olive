@@ -16,6 +16,9 @@ import { type AssignLoopPolicy, type AssignLoopPorts, assignAndStartTick } from 
 import { resendTick } from "../../../src/supervisor/dispatch/resend.ts";
 import { roleCredentialPort } from "../../../src/supervisor/dispatch/role-credential.ts";
 import { type UnreceivedPorts, unreceivedTick } from "../../../src/supervisor/dispatch/unreceived.ts";
+import { ledgerCandidates } from "../../../src/supervisor/frontdoor/candidates.ts";
+import { createFrontDoorOutputs } from "../../../src/supervisor/frontdoor/outputs.ts";
+import { publicationFields } from "../../../src/supervisor/frontdoor/publication-output.ts";
 import { type PullRequestRead, readAskedPull } from "../../../src/supervisor/frontdoor/pull-request.ts";
 import { ROLE_POLICIES } from "../../../src/supervisor/roles/policy.ts";
 import { DIAGNOSIS_ENV, diagnosisFactSource, diagnosisToolPolicy, withDiagnosis } from "../../../src/supervisor/runtime/diagnosis-assign.ts";
@@ -94,12 +97,13 @@ function world({ source = "admin", pull: takes = true, accounts = [SUBSCRIPTION]
     purposeOf: runPurpose(ledger),
   };
   const session = beginSession(ledger);
-  const next = (expiresAt = NOW + 180 * MINUTE) => {
+  // unsettled를 실으면 앞서 받고 지나간 입력을 넣지 않은 것으로 기억한다.
+  const next = (expiresAt = NOW + 180 * MINUTE, unsettled?: readonly number[]) => {
     const requestId = id();
     must(ledger.enqueueInput({ requestId, source, sourceRef: { ref: `inbox/${requestId}`, expiresAt }, receivedAt: time.at }));
     const inputs = ledger.listInputs();
     if (!inputs.known) throw new Error("입력");
-    must(ledger.setProcessedSeq({ sessionId: session.sessionId, processedSeq: inputs.value.find((entry) => entry.requestId === requestId)!.seq }));
+    must(ledger.setProcessedSeq({ sessionId: session.sessionId, processedSeq: inputs.value.find((entry) => entry.requestId === requestId)!.seq, ...(unsettled === undefined ? {} : { unsettled }) }));
     return requestId;
   };
   let owner = next();
@@ -137,7 +141,7 @@ function world({ source = "admin", pull: takes = true, accounts = [SUBSCRIPTION]
   };
   const reader = pullReviewReader(ledger, results);
   const work = pullPublicationWork(reader, clock, () => ({ known: true, value: null }));
-  return { work, bytes: pullReviewBytes(ledger, reader, clock), time, state, dir, base, policy, ledger, loop, brief, sent, claims, session, waiting, runs, beat, finish, call, next: (expiresAt?: number) => (owner = next(expiresAt)), owner: () => owner, start: (args: unknown) => call("start_worker", args), nothing: () => [waiting(), readdirSync(dir)] };
+  return { work, bytes: pullReviewBytes(ledger, reader, clock), time, state, dir, base, policy, ledger, loop, brief, sent, claims, session, waiting, runs, beat, finish, call, next: (expiresAt?: number, unsettled?: readonly number[]) => (owner = next(expiresAt, unsettled)), owner: () => owner, start: (args: unknown) => call("start_worker", args), nothing: () => [waiting(), readdirSync(dir)] };
 }
 
 const REVIEWER = { tool: "reviewer", version: "1.0.0", model: "model-a" } as const;
@@ -503,6 +507,24 @@ describe("결과", () => {
     const later = await finished();
     later.w.next(early);
     expect(later.read()).toMatchObject({ status: "ok", expiresAt: early });
+  });
+
+  test("넣지 않은 것으로 기억한 같은 세션의 말을 잊으면, 내용을 다시 지을 수 있어도 현관에 주지 않는다", async () => {
+    const ref = `inbox/${id()}`;
+    const f = await finished((w) => {
+      must(w.ledger.enqueueInput({ requestId: ref.slice("inbox/".length), source: "admin", sourceRef: { ref, expiresAt: NOW + 180 * MINUTE }, receivedAt: NOW }));
+      w.next(undefined, []);
+    });
+    const { ledger, dir, bytes } = f.w;
+    const [gate, now] = [{ intakeOpen: () => true, stopGeneration: () => 0 }, () => f.w.time.at];
+    const outputs = createFrontDoorOutputs({ ledger, gate, current: () => undefined, now, random: { bytes: (length) => crypto.getRandomValues(new Uint8Array(length)) } });
+    await outputs.issue({ action: "publication_candidate", fields: publicationFields(f.w.runs()[0]!.runId, f.content.digest, f.query.owner, "pull_request_review") });
+    const made = createFileResultBackend({ dir, maxRecordBytes: 20_480 });
+    if (made.status !== "ok") throw new Error("보관소");
+    const candidates = ledgerCandidates({ ledger, backend: made.backend, reviews: bytes, gate, now });
+    expect([candidates.piece(f.content.digest, 0)?.state, f.read().status]).toEqual(["chunk", "ok"]);
+    must(ledger.applyFrontDoorForget({ sender: "front-door", jobId: id(), requestDigest: digest("잊기"), sourceRef: ref, now: now() }));
+    expect([candidates.piece(f.content.digest, 0)?.state, f.read().status]).toEqual(["unavailable", "ok"]);
   });
 
   test("역할이 낼 수 있는 실패는 단계와 까닭으로, 역할이 결과를 내지 못했으면 둘 다 빈 채로, 비밀로 막혔으면 withheld로 나간다", () => {
