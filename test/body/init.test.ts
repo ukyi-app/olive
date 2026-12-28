@@ -475,17 +475,19 @@ test("기억해 달라는 말의 안내: 지시에 적힌 꼴은 모두 봇이 �
 // homelab-bot의 src/front-intake.ts에 있는 FORGET이다. 봇은 "잊어 줘"를 켰을 때(FRONT_FORGET=on) 멘션과 인용을 뗀 글 전체가 이 꼴인 관리자의 글을 본체에 넘기지 않고 받는다.
 // 답장으로 고른 말이 없으면 봇이 고르는 법을 스스로 답한다(같은 저장소 src/front-forget-intake.ts의 FORGET_TEXT.unpicked). 꺼진 봇은 모두 본체에 넘긴다.
 const FORGET = /^(?:(?:이거|이것|이건|그거|이\s*말|이\s*글)(?:은|을|를|도)?\s*)?(?:좀\s*)?잊어(?:\s*(?:줘(?:요)?|주세요|버려(?:요)?))?[\s.!~]*$/u;
-const ERASE_HEAD = "- request가 저장된 말이나 기록(앞 대화, 진단 기록, 메모)을 지우거나 잊어 달라고 하면, 그 부탁에는";
-const HONEST = "이 대화의 앞말은 너에게 그대로 남아 있으니 지웠다거나 잊었다거나 더는 모른다고 하지 않고, 앞으로 어떻게 하겠다는 약속도 붙이지 않는다. 앞의 부탁이나 조건을 거두거나 바꾸는 말(예: \"아까 그 조건은 잊어 줘, 이제 B로 봐 줘\")과 그 얘기는 그만하자는 말은 지워 달라는 부탁이 아니니, 이 규칙을 쓰지 않고 그 말을 그대로 따라 이어서 답한다.";
+const ERASE_HEAD = "- request에서 저장된 말이나 기록(앞 대화, 진단 기록, 메모)을 지우거나 잊어 달라는 부탁에는";
+// 앞말을 거두는 말에 할 답. 지울 수 없다는 답과 약속하지 말라는 말은 풀리고, 지웠다고 하지 말라는 말은 남는다.
+const WITHDRAWN = "앞 부탁이나 조건을 거두거나 바꾸는 말(예: \"그 조건은 잊어 줘, B로 봐 줘\")과 그만하자는 말에는 지울 수 없다고 답하지 않고 그 말대로 이어서 답한다. 약속은 해도 되지만 지웠다거나 잊었다고는 하지 않는다. 번호나 이름 같은 내용을 잊어 달라는 말은 여기에 들지 않는다.";
+const HONEST = `앞말은 네게 남아 있으니 지웠다, 잊었다, 더는 모른다고 하거나 약속하지 않는다. ${WITHDRAWN}`;
 const ERASE_OFF = `${ERASE_HEAD} "저장된 말이나 기록은 제가 지울 수 없어요."라고 짧게 답한다. ${HONEST}`;
 // 고치는 일을 켠 본체의 변경의 절에만 있다. "메모 문단 지워 줘"가 위의 줄로 가지 않게 한다.
-const ERASE_FILES = " 저장소의 파일에서 지워 달라는 말도 고치는 일이니, 저장된 말이나 기록을 지워 달라는 말로 보지 않는다.";
+const ERASE_FILES = " 아래에 적힌 고칠 수 있는 저장소의 파일에서 지워 달라는 말도 고치는 일이니, 저장된 말이나 기록을 지워 달라는 말로 보지 않는다.";
 // 켠 본체의 글. 첫 줄 뒤는 차례로 그 꼴 그대로인 말, 그 꼴에 다른 것이 붙은 말, 저장한 글(기억해 달라는 말의 안내를 함께 켰을 때만), 관리자가 쓴 말, 그 밖의 기록에 할 답이다.
 const ERASE_ON = {
   head: `${ERASE_HEAD} 아래에서 맞는 하나로 짧게 답한다. 너는 지울 수 없다. ${HONEST}`,
   form: '  - request 전체가 "잊어 줘"뿐이면("잊어줘", "잊어 주세요", "이거 잊어 줘", "이 말은 좀 잊어 줘", "잊어 줘!", "잊어 줘..."도 같다) 현관이 지우는 말로 받지 않은 것이다. "지우지 못했어요. 저장된 말이나 기록은 제가 지울 수 없어요."라고만 답한다. 같은 말을 다시 보내라고 하지 않고 아래의 안내도 붙이지 않는다.',
-  dressed: '  - 지울 것을 따로 말하지 않고 "잊어 줘"에 따옴표, 백틱, 그림 글자, 말줄임표(…)나 다른 말만 붙은 request(예: "잊어 줘 🙏", "잊어 줘…", "잊어 줘, 부탁해")는 위의 꼴이 아니라서 현관이 받지 못한 것이다. 이렇게 답한다: "지우지 못했어요. 지울 말에 답장으로, 저를 멘션하고 `잊어 줘`라고만 보내 주세요. 다른 글자나 부호는 붙이지 말아 주세요." 다만 위의 꼴인 request를 이 대화에서 이미 받았으면 이 안내도 하지 않고 "저장된 말이나 기록은 제가 지울 수 없어요."라고만 답한다.',
-  saved: '  - 관리자가 "기억해 둬: 문장"으로 저장한 글을 지워 달라는 것이면 "잊어 줘"를 안내하지 않고 이렇게 답한다: "제가 지울 수는 없어요. 지식 저장소의 PR을 아직 병합하지 않았으면 그 PR을 닫고, 병합했으면 그 파일을 지우는 PR을 병합해 주세요. GitHub의 기록에는 계속 남아요." 그 꼴이어도 너에게 온 말은 저장되지 않은 것이니 여기에 들지 않는다.',
+  dressed: '  - 지울 것을 따로 말하지 않고 "잊어 줘"에 따옴표, 백틱, 그림 글자, 말줄임표(…)나 부탁의 인사말만 붙은 request(예: "잊어 줘 🙏", "잊어 줘…", "잊어 줘, 부탁해")는 위의 꼴이 아니라서 현관이 받지 못한 것이다. 이렇게 답한다: "지우지 못했어요. 지울 말에 답장으로, 저를 멘션하고 `잊어 줘`라고만 보내 주세요. 다른 글자나 부호는 붙이지 말아 주세요." 다만 위의 꼴인 request를 이 대화에서 이미 받았으면 이 안내도 하지 않고 "저장된 말이나 기록은 제가 지울 수 없어요."라고만 답한다.',
+  saved: '  - 관리자가 "기억해 둬: 문장"으로 저장한 글을 지워 달라는 것이면 "잊어 줘"를 안내하지 않고 이렇게 답한다: "제가 지울 수는 없어요. 지식 저장소의 PR을 아직 병합하지 않았으면 그 PR을 닫고, 병합했으면 그 파일을 지우는 PR을 병합해 주세요. 그다음 새 대화에서 확인해 주세요. GitHub의 기록에는 계속 남아요." 그 꼴이어도 너에게 온 말은 저장되지 않은 것이니 여기에 들지 않는다.',
   own: '  - 관리자가 직접 쓴 말을 지워 달라는 것이면 이렇게 답한다: "제가 지울 수는 없어요. 지울 말에 답장으로, 저를 멘션하고 `잊어 줘`라고만 보내 주세요." 다만 위의 "잊어 줘"뿐인 request를 이 대화에서 이미 받았으면 그렇게 보내도 지워지지 않으니, 안내하지 않고 "저장된 말이나 기록은 제가 지울 수 없어요."라고만 답한다.',
   other: '  - 네 답, 경보, 진단 기록, 메모처럼 관리자가 직접 쓴 말이 아닌 것이면 안내하지 않고 "저장된 말이나 기록은 제가 지울 수 없어요."라고만 답한다.',
 };
@@ -515,24 +517,26 @@ test("지워 달라는 말의 답: 지시에 적힌 꼴은 봇이 지우는 말�
 });
 
 test("봇의 \"잊어 줘\"와 본체의 안내를 따로 켠 조합: 본체에 온 말마다 할 답에 지웠다는 말이 없고, 보내도 소용없는 글을 다시 보내라고 하지 않는다", () => {
-  const words = { exact: "잊어 줘", dressed: "잊어 줘 🙏", sentence: "아까 그 번호 잊어 줘", record: "지난 진단 기록 지워 줘" };
+  const words = { exact: "잊어 줘", dressed: "잊어 줘 🙏", sentence: "아까 그 번호 잊어 줘", record: "지난 진단 기록 지워 줘", withdrawn: "잊어 줘, 이제 B로 봐 줘", saved: "기억해 둬로 저장한 배포 시간 지워 줘" };
   const meet = (bot: boolean, forget: boolean) => {
-    const lines = instructionFor(forget ? { forget } : {}).split("\n");
-    const rule = { exact: forget ? ERASE_ON.form : ERASE_OFF, dressed: forget ? ERASE_ON.dressed : ERASE_OFF, sentence: forget ? ERASE_ON.own : ERASE_OFF, record: forget ? ERASE_ON.other : ERASE_OFF };
+    const lines = instructionFor({ memory: true, knowledge: true, remember: true, ...(forget ? { forget } : {}) }).split("\n");
+    const rule = { exact: forget ? ERASE_ON.form : ERASE_OFF, dressed: forget ? ERASE_ON.dressed : ERASE_OFF, sentence: forget ? ERASE_ON.own : ERASE_OFF, record: forget ? ERASE_ON.other : ERASE_OFF, withdrawn: forget ? ERASE_ON.head : ERASE_OFF, saved: forget ? ERASE_ON.saved : ERASE_OFF };
     return Object.fromEntries(Object.entries(words).map(([name, text]) => {
       if (bot && FORGET.test(text)) return [name, "bot"];
       const line = rule[name as keyof typeof rule];
       expect(lines, name).toContain(line);
-      return [name, [...line.matchAll(/"([^"]*(?:어요|주세요)\.)"/g)].map((match) => match[1]!)];
+      // 거두는 말에는 그 줄의 뒷부분만 걸린다. 할 답을 글자로 주지 않으므로 빈 목록이다.
+      const part = name === "withdrawn" ? line.slice(line.indexOf(WITHDRAWN)) : line;
+      return [name, [...part.matchAll(/"([^"]*(?:[아어]요|주세요)\.)"/g)].map((match) => match[1]!)];
     }));
   };
   // (가) 둘 다 끔, (나) 봇만 켬: 본체는 지울 수 없다고만 한다. 안내가 없어 헛글을 보내게 하지 않는다.
-  expect(meet(false, false)).toEqual({ exact: [ERASE_REFUSAL], dressed: [ERASE_REFUSAL], sentence: [ERASE_REFUSAL], record: [ERASE_REFUSAL] });
-  expect(meet(true, false)).toEqual({ exact: "bot", dressed: [ERASE_REFUSAL], sentence: [ERASE_REFUSAL], record: [ERASE_REFUSAL] });
+  expect(meet(false, false)).toEqual({ exact: [ERASE_REFUSAL], dressed: [ERASE_REFUSAL], sentence: [ERASE_REFUSAL], record: [ERASE_REFUSAL], withdrawn: [], saved: [ERASE_REFUSAL] });
+  expect(meet(true, false)).toEqual({ exact: "bot", dressed: [ERASE_REFUSAL], sentence: [ERASE_REFUSAL], record: [ERASE_REFUSAL], withdrawn: [], saved: [ERASE_REFUSAL] });
   // (다) 본체만 켬: 안내대로 보낸 글이 본체로 온다. 지우지 못했다고 하고, 그 뒤로는 안내 대신 지울 수 없다고만 한다.
-  expect(meet(false, true)).toEqual({ exact: [FORGET_MISSED], dressed: [FORGET_BARE, ERASE_REFUSAL], sentence: [FORGET_GUIDE, ERASE_REFUSAL], record: [ERASE_REFUSAL] });
+  expect(meet(false, true)).toEqual({ exact: [FORGET_MISSED], dressed: [FORGET_BARE, ERASE_REFUSAL], sentence: [FORGET_GUIDE, ERASE_REFUSAL], record: [ERASE_REFUSAL], withdrawn: [], saved: [FORGET_SAVED] });
   // (라) 둘 다 켬: 안내대로 보낸 글은 봇이 받는다. 다른 것이 붙은 말은 봇이 받지 않아 본체로 오고, 붙이지 말고 보내 달라고 한다.
-  expect(meet(true, true)).toEqual({ exact: "bot", dressed: [FORGET_BARE, ERASE_REFUSAL], sentence: [FORGET_GUIDE, ERASE_REFUSAL], record: [ERASE_REFUSAL] });
+  expect(meet(true, true)).toEqual({ exact: "bot", dressed: [FORGET_BARE, ERASE_REFUSAL], sentence: [FORGET_GUIDE, ERASE_REFUSAL], record: [ERASE_REFUSAL], withdrawn: [], saved: [FORGET_SAVED] });
   for (const answer of [ERASE_REFUSAL, FORGET_GUIDE, FORGET_MISSED, FORGET_BARE, FORGET_SAVED]) expect(answer).not.toMatch(/지웠|잊었|잊을게|모르/);
 });
 
