@@ -1,18 +1,19 @@
 // 본체의 글을 견주는 도구(compare-face.ts)를 폴더로 본다. 앞 판은 지금 소스를 다시 내보내며 한 곳만 바꾼 작은 가짜 판이다:
 // 얕은 복제와 이미지의 시험 단계에는 옛 커밋도 git도 없다. 커밋을 푸는 부분은 손으로 돌려 본다.
 import { expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { scratch } from "../executor/support.ts";
-import { root } from "../files.ts";
-import { changedLines, compare, DIFFERENT, SAME, UNCOMPARED, type Version } from "./compare-face.ts";
+import { readText, root } from "../files.ts";
+import { bypassed, changedLines, compare, DIFFERENT, ENTRIES, SAME, UNCOMPARED, type Version } from "./compare-face.ts";
 
 const NOW: Version = { name: "now", dir: root };
 
-// 지금 판을 그대로 내보내고 config와 mcp에 적은 줄만 덮는다(이름을 적은 export가 export *를 이긴다).
+// 지금 판을 그대로 내보내고 config와 mcp에 적은 줄만 덮는다(이름을 적은 export가 export *를 이긴다). 도구가 거치지 않는 파일은 그대로 옮긴다.
 function fake(changes: { readonly config?: string; readonly mcp?: string }): Version {
   const dir = scratch("compare-face-");
   mkdirSync(join(dir, "src/body"), { recursive: true });
+  for (const file of bypassed(root)) cpSync(join(root, file), join(dir, file));
   for (const name of ["config", "mcp"] as const) {
     const real = JSON.stringify(join(root, `src/body/${name}.ts`));
     writeFileSync(join(dir, `src/body/${name}.ts`), `import * as real from ${real};\nexport * from ${real};\n${changes[name] ?? ""}\n`);
@@ -46,11 +47,39 @@ test("본체 견주기: 지시, 도구의 칸, 나머지 argv 가운데 하나�
   const tools = fake({
     mcp: `export const createMcpServer = (deps) => real.createMcpServer({ ...deps, write: (line) => {
       const message = JSON.parse(line);
-      message.result.tools.find(({ name }) => name === "cancel_worker").inputSchema.properties.extra = { type: "string" };
+      message.result.tools.find(({ name }) => name === "cancel_worker").inputSchema.properties["a.b"] = { type: "string" };
       deps.write(JSON.stringify(message));
     } });`,
   });
-  expect(await run(tools, NOW)).toMatchObject({ code: DIFFERENT, changed: ['- cancel_worker.inputSchema.properties.extra.type = "string"'] });
+  expect(await run(tools, NOW)).toMatchObject({ code: DIFFERENT, changed: ['- cancel_worker.inputSchema.properties."a.b".type = "string"'] });
+});
+
+test("본체 견주기: 글이 같아도 거치지 않는 진입점 코드가 다르면 3이고 그 파일과 줄을 낸다", async () => {
+  const line = "      ...(switches.memory ? { knowledge: true } : {}),";
+  const entry = fake({});
+  const text = await readText("src/main/body-mcp.ts");
+  writeFileSync(join(entry.dir, "src/main/body-mcp.ts"), text.replace("    ...switches,\n", (found) => `${found}${line}\n`));
+  const { code, lines, changed } = await run(NOW, entry, "search-memory", "reply-start");
+  expect([code, changed]).toEqual([DIFFERENT, [`+ ${line}`]]);
+  expect(lines.filter((said) => said.startsWith("## src/")).join()).toStartWith("## src/main/body-mcp.ts: 다름");
+
+  // 한쪽에만 있는 파일.
+  const without = fake({});
+  rmSync(join(without.dir, "src/body/sweep.ts"));
+  const sweep = (await readText("src/body/sweep.ts")).split("\n");
+  expect(await run(without, NOW)).toMatchObject({ code: DIFFERENT, changed: sweep.map((each) => `+ ${each}`) });
+});
+
+test("본체 견주기: 거치지 않는 파일은 이미지가 짓는 진입점에서 찾고, 인자를 넘기는 파일이 모두 든다", async () => {
+  const built = (await readText("images/body/Containerfile")).match(/src\/main\/\S+\.ts/g);
+  expect(built?.toSorted()).toEqual(ENTRIES.toSorted());
+  expect(bypassed(root)).toEqual(expect.arrayContaining([...ENTRIES, "src/body/init.ts", "src/body/program.ts"]));
+});
+
+test("본체 견주기: 임시 폴더를 만들지 못해도 2다", () => {
+  const env = { ...process.env, TMPDIR: join(scratch("compare-face-"), "none") };
+  const { exitCode } = Bun.spawnSync([process.execPath, join(root, "test/body/compare-face.ts"), "HEAD", "HEAD"], { cwd: root, env, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+  expect(exitCode).toBe(UNCOMPARED);
 });
 
 test("본체 견주기: 한 판이라도 인자를 받지 않으면 그 판과 낱말을 대고 2로 멈춘다", async () => {
