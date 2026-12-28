@@ -10,7 +10,7 @@ import { failureItem, isFailure } from "./failure.ts";
 import { koreanWindow } from "./korean-time.ts";
 import type { Limits, Stop } from "./limits.ts";
 import { ZERO_MEANS } from "./log-phrases.ts";
-import { finishedOf, LOG_TEXT_WITHHELD, meaningOf } from "./relay-routes.ts";
+import { finishedOf, LOG_TEXT_WITHHELD, meaningOf, PHRASE_TOOL } from "./relay-routes.ts";
 import { askedCount, type Family, type PhraseTally, type QueryRecord } from "./shared.ts";
 
 export const MEMO_LABELS = { summary: "요약", observed: "관찰", guess: "추정", unseen: "못 본 것", next: "다음" } as const;
@@ -163,8 +163,9 @@ function failedFrom(queries: readonly QueryRecord[]): string[] {
   const out: string[] = [];
   for (const family of FAMILIES) {
     // 구절을 셌으면 다른 조회가 모두 실패해도 로그를 하나도 못 본 것이 아니다.
-    const apart = family === "logs" && talliesOf(queries).length > 0 ? "오류 구절 세기와 별도로 한 로그 조회" : null;
-    const made = queries.filter((query) => query.family === family && query.outcome !== "refused" && query.phrases === undefined);
+    const apart = family === "logs" && talliesOf(queries).length > 0 ? "오류 구절 세기 외의 로그 조회" : null;
+    const own = queries.filter((query) => query.family === family && query.outcome !== "refused" && query.phrases === undefined);
+    const made = apart === null ? own : own.filter((query) => !isMiscalled(query));
     const asked = made.filter((query) => !isTextClosed(query));
     const failed = asked.filter(({ outcome }) => outcome === "failed");
     // 갈래마다 한 줄이다: 부르는 쪽이 갈래의 수만큼만 자리를 둔다.
@@ -176,9 +177,10 @@ function failedFrom(queries: readonly QueryRecord[]): string[] {
           ? `${apart ?? `${FAMILY[family]} 조회`} ${asked.length}번 가운데 ${failed.length}번은 보지 못했다(${why}).`
           : apart === null
             ? `${FAMILY[family]}: 하나도 보지 못했다. 조회 ${failed.length}번이 모두 실패했다(${why}).`
-            : `${apart}는 모두 실패했다(${why}).`,
+            : `${apart} ${failed.length}번은 실패했다(${why}).`,
       );
     }
+    if (made.length < own.length) lines.push(`오류 구절 세기 ${own.length - made.length}번은 잘못 불러 세지 못했다.`);
     if (family === "logs") lines.push(...uncountedFrom(queries));
     if (asked.length < made.length) lines.push(`${LOG_TEXT_CLOSED}.`);
     if (lines.length > 0) out.push(lines.join(" "));
@@ -186,6 +188,8 @@ function failedFrom(queries: readonly QueryRecord[]): string[] {
   return out;
 }
 
+// 앱의 이름이 틀려 아무것도 세지 않은 부름. 조회문이 target에 실리는 다른 조회와 헷갈리지 않게 까닭까지 본다.
+const isMiscalled = ({ target, code }: QueryRecord): boolean => target === PHRASE_TOOL && code === "bad_arguments";
 const talliesOf = (queries: readonly QueryRecord[]): PhraseTally[] => queries.flatMap(({ phrases }) => (phrases === undefined ? [] : [phrases]));
 
 // 정한 구절 가운데 세지 못한 것. 여러 번 셌으면 앱마다 한 문장으로 모은다. 이름은 몇 안 될 때만 적는다: 항목 하나의 자리를 다른 못 본 것과 나눠 쓴다.

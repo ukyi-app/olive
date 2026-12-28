@@ -392,7 +392,9 @@ const MOVED_MARGIN_MS = 5 * 60_000;
 export function phraseAdvice(params: PhraseArgs["window"], key: string, now: number): string {
   if (key === "window_moved") {
     const from = Math.ceil((now - RECENT_MS + MOVED_MARGIN_MS) / 1_000) * 1_000;
-    return Date.parse(params.start ?? "") < from ? `창이 물을 수 있는 48시간의 맨 앞에 닿아 물을 때마다 움직였다. start가 ${seconds(from)} 이후가 되게 창을 옮겨 다시 물어라. 그보다 앞의 줄은 세지 못한다` : "같은 창으로 다시 물어라";
+    if (Date.parse(params.start ?? "") >= from) return "같은 창으로 다시 물어라";
+    const apart = Date.parse(params.end ?? "") <= from ? ". 이 창과는 겹치지 않으니 이 창은 세지 못했다고 적어라" : ". 새 창보다 앞의 줄은 그 수에 들지 않는다";
+    return `창이 물을 수 있는 48시간의 맨 앞에 닿아 물을 때마다 움직였다. start가 ${seconds(from)} 이후가 되게 창을 옮겨 다시 물어라${apart}`;
   }
   if (key === "range_exceeded") return adviceFor("logs_hits", params, key, now);
   if (key !== "query_value") return "";

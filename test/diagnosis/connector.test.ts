@@ -159,7 +159,7 @@ test("정한 구절: 중계가 창을 옮겨 첫 조회와 다른 창을 셌으�
     const { answer, tally, memo } = await ask({ start: "2026-01-02T00:00:00Z", end: "2026-01-02T00:01:00Z" }, at);
     expect([at, tally.found, tally.zero, tally.unseen.map(({ code }) => code)]).toEqual([at, 0, 0, Array(PHRASES).fill("window_moved")]);
     expect([answer.includes("모두 1줄이다"), /^(0건|있음) /m.test(answer), answer.includes("센 창이 첫 조회의 창과 어긋남(window_moved)")]).toEqual([true, false, true]);
-    expect(answer).toContain("start가 2026-01-02T00:05:00Z 이후가 되게 창을 옮겨 다시 물어라");
+    expect(answer).toContain("start가 2026-01-02T00:05:00Z 이후가 되게 창을 옮겨 다시 물어라. 이 창과는 겹치지 않으니");
     expect(memo).toContain("못 본 것: homelab-bot-migrate의 오류 구절 4개 가운데 4개는 0건이 아니라 세지 못했다(센 창이 첫 조회의 창과 어긋남 4개).");
     expect(memo).toContain("(있음 0개, 0건 0개, 세지 못함 4개)");
     expect(memo).not.toContain("오류 구절의 0건은");
@@ -174,8 +174,8 @@ test("정한 구절: 중계가 창을 옮겨 첫 조회와 다른 창을 셌으�
 });
 
 test("정한 구절: 나란히 부른 조회와 답할 자리를 나눠 쓰고, 다 세면 쓰지 않은 자리를 돌려준다", async () => {
-  // 남은 자리 4,096바이트. 누가 먼저 답하든 둘을 합쳐 이 안이다.
-  for (const first of ["kube_get", "log_phrases"] as const) {
+  // 남은 자리 4,096바이트. 누가 먼저 묻고 누가 먼저 답하든 둘을 합쳐 이 안이다.
+  for (const [started, first] of [["kube_get", "kube_get"], ["kube_get", "log_phrases"], ["log_phrases", "log_phrases"]] as const) {
     let open = () => {};
     const gate = new Promise<void>((resolve) => (open = resolve));
     const s = setup({ used: 152_904, context: 20_000 }, async (target) => {
@@ -183,8 +183,13 @@ test("정한 구절: 나란히 부른 조회와 답할 자리를 나눠 쓰고, 
       if (kube !== (first === "kube_get")) await gate;
       return kube ? body(1, 3_300) : count(target.includes("_msg") ? 0 : 1);
     });
+    const askKube = () => s.call(2, "t2");
+    const early = started === "kube_get" ? askKube() : null;
     const phrases = s.call(1, "t1", "log_phrases", { app: "homelab-bot-migrate" });
-    const kube = s.call(2, "t2");
+    const kube = early ?? askKube();
+    // 먼저 물은 조회는 중계까지 나가 있고, 구절보다 늦은 조회는 맡은 자리에 막혀 나가지 않는다.
+    await Promise.resolve();
+    expect([started, s.asked.some((target) => target.startsWith("/api/"))]).toEqual([started, started === "kube_get"]);
     await (first === "kube_get" ? kube : phrases);
     open();
     await Promise.all([phrases, kube]);
