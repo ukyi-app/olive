@@ -64,6 +64,13 @@ test("시스템 지시: 메모의 시각은 한국 시간으로만, 조회의 �
   expect(SYSTEM_PROMPT).toContain("조회의 start, end, time도 도구가 받는 꼴 그대로 UTC로 준다");
 });
 
+test("시스템 지시: 로그의 글을 넘기지 않는 클러스터를 첫 답으로 가려 헛부르지 않게 하고, 그것을 실패로 적지 않게 한다", () => {
+  const line = (start: string) => SYSTEM_PROMPT.split("\n").find((one) => one.startsWith(`- ${start}`)) ?? "";
+  for (const part of ["kube_get의 답을 하나 본 뒤에", "kube_get이 실패했으면 그냥 부른다", "가장 최근에 성공한 kube_get의 답 맨 바깥에 withheld가 있으면", "객체 안에 든 같은 이름은 그 표시가 아니다", "logs_hits로 줄 수를 센다", "log_text_withheld도 같은 뜻이고 고장이나 실패가 아니다", "로그의 글은 보지 않게 되어 있다"]) expect(line("logs_query는"), part).toContain(part);
+  // 진짜 실패의 규칙은 그대로다.
+  expect(SYSTEM_PROMPT).toContain("조회가 실패하면 그 자리는 보지 못한 것이다");
+});
+
 test("시스템 지시: 중계가 내용을 비운 줄은 보지 못한 것으로 읽게 한다", () => {
   expect(SYSTEM_PROMPT).toContain("blocked가 true인 줄은 비밀로 보이는 글이 있어 내용을 비운 줄이다. 줄이 있었다는 것만 알고 내용은 보지 못한 것이다.");
 });
