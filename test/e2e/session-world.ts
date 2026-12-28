@@ -8,7 +8,7 @@ import * as tls from "node:tls";
 import { BODY_MEMORY, BODY_PULLS, BODY_READING, BODY_STARTS, type BodySwitches } from "../../src/body/config.ts";
 import { rawPublicKey } from "../../src/contract/v1/index.ts";
 import { assembleCandidate, type CandidateChunkReply, type Envelope, FRONTDOOR_CONTRACT } from "../../src/contract/v2/index.ts";
-import { openLedger } from "../../src/ledger/index.ts";
+import { openLedger, RestoreStepError } from "../../src/ledger/index.ts";
 import { liveFrontDoorFrom } from "../../src/main/supervisor.ts";
 import { frontDoorOriginOf } from "../../src/supervisor/frontdoor/effects.ts";
 import { bootSupervisor, type LogFields, type SupervisorDeps, type SupervisorSettings } from "../../src/supervisor/runtime/boot.ts";
@@ -153,9 +153,11 @@ export function world(pki = makePki(), switches: BodySwitches = {}) {
   const pulls: Record<string, object> = {};
   // 현관이 내줄 지식 글의 조각(knowledge_chunk의 piece). null이면 이 묻기를 모르는 앞 판의 현관처럼 답하지 않는다.
   const knowledge: { piece: ((offset: number) => object) | null } = { piece: null };
+  // 참인 동안 뜬 감독의 복원은 앞 실행을 옮기는 3단계에서 실패해 주기마다 다시 부르기만 한다.
+  const restore = { held: false };
   // 앞으로 감독에 닿을 도구 호출에 차례로 낼 값의 고장. 비면 고장이 없다.
   const valueFaults: ValueFault[] = [];
-  return { switches, stop, repositories, pulls, knowledge, valueFaults, root, pki, keys, dirs, signingKey, hcBin, model, ledger, results, marker, podUid, procNet };
+  return { switches, stop, repositories, pulls, knowledge, restore, valueFaults, root, pki, keys, dirs, signingKey, hcBin, model, ledger, results, marker, podUid, procNet };
 }
 export type World = ReturnType<typeof world>;
 
@@ -342,6 +344,9 @@ export async function supervisor(w: World, storeId: string, diagnosis?: Diagnosi
   const log = queue<{ event: string; fields: LogFields }>();
   const credentialReads: string[] = [];
   const captured: Captured = { pumps: 0, delivers: 0 };
+  const make = capturingMakers(captured, [], {
+    ...(disk === undefined ? {} : { storeProbe: (ports) => createStoreProbe({ ...ports, everyMs: disk.probeEveryMs ?? 200 }) }),
+  });
   const deps: SupervisorDeps = {
     readFile: async (file) => {
       const bytes = files.get(file);
@@ -373,9 +378,15 @@ export async function supervisor(w: World, storeId: string, diagnosis?: Diagnosi
     setTimer: time.setTimer,
     random: time.random,
     log: (event, fields = {}) => log.push({ event, fields }),
-    make: capturingMakers(captured, [], {
-      ...(disk === undefined ? {} : { storeProbe: (ports) => createStoreProbe({ ...ports, everyMs: disk.probeEveryMs ?? 200 }) }),
-    }),
+    make: {
+      ...make,
+      restorer: (...given) => {
+        const restorer = make.restorer(...given);
+        const step3 = restorer.step3.bind(restorer);
+        restorer.step3 = () => (w.restore.held ? Promise.reject(new RestoreStepError(3, "시험이 멈춘 복원")) : step3());
+        return restorer;
+      },
+    },
   };
   const booted = await bootSupervisor(settings, deps, new AbortController().signal);
   if (!booted.ok) throw new Error(`감독이 뜨지 않았다: ${booted.step} ${booted.reason}`);

@@ -532,13 +532,40 @@ test("지식 글 찾기: 병합된 글이 현관에서 도구의 답까지 가�
   for (const part of ["심은", "색인", "runbooks", "INDEX", GITHUB_TOKEN.slice(0, 9), commit.slice(0, 12)]) expect([part, log.includes(part)]).toEqual([part, false]);
 }, 60_000);
 
+test("감독만 다시 뜬 지식 글: 복원이 앞 실행을 옮기기 전에 이어진 앞 세션의 물음은 현관에 묻지 않고 모름이다. 복원이 끝나고 열린 새 세션은 새 판을 받는다", async () => {
+  const s = await scene({ worker: "unregistered", pod: true, searchMemory: true, knowledge: true, memory: true });
+  const [before, after] = [commitOf("before"), commitOf("after")];
+  const serve = (at: string) => (s.w.knowledge.piece = (offset) => pieceOf(at, bundleBytes(at, [["INDEX.md", "# 색인"]]), offset));
+  const asks = [["search_memory", { scope: "knowledge" }], ["request_reply", { text: "답한다" }]];
+  serve(before);
+  const input = await s.sup.front.submit(asks);
+  expect(await said(s.sup, input.jobId)).toBe("답한다");
+
+  serve(after);
+  s.w.restore.held = true;
+  await s.sup.stop();
+  const sup2 = await s.boot();
+  // 2단계는 세션 실행기가 다시 인사한 뒤에 끝난다.
+  await sup2.log.next((e) => e.event === "restore_retry" && e.fields.step === 3, "3단계에 멈춘 복원", 30_000);
+  writeFileSync(join(s.w.model.plans, "held.json"), JSON.stringify({ calls: asks.slice(0, 1) }));
+  await until(() => answers(s.w, "search_memory").length === 2, "멈춘 동안의 답");
+  expect([answers(s.w, "search_memory")[1], knowledgeAsks(sup2)] as unknown[]).toEqual([{ outcome: "unknown", tool: "search_memory" }, []]);
+
+  s.w.restore.held = false;
+  await running(sup2);
+  const next = await sup2.front.submit(asks);
+  expect(await said(sup2, next.jobId)).toBe("답한다");
+  expect(answers(s.w, "search_memory").map(({ revision, fresh }) => [revision, fresh])).toEqual([[before.slice(0, 12), true], [undefined, undefined], [after.slice(0, 12), true]]);
+  expect(knowledgeAsks(sup2)).toEqual([{ commit: null, offset: 0 }]);
+}, 90_000);
+
 test("섞인 판의 지식 글: 켜지 않은 감독은 현관에 묻지 않고, 이 묻기를 모르는 현관이면 모름이다. 어느 쪽이든 찾기의 다른 범위와 대화는 그대로다", async () => {
   for (const knowledge of [undefined, true] as const) {
     const s = await scene({ worker: "unregistered", searchMemory: true, ...(knowledge === undefined ? {} : { knowledge }), memory: true });
     const input = await s.sup.front.submit([["search_memory", { scope: "knowledge" }], ["search_memory", {}], ["request_reply", { text: "답한다" }]]);
     expect(await said(s.sup, input.jobId)).toBe("답한다");
     const incidents = { outcome: "ok", tool: "search_memory", scope: "incidents", found: [], more: false, unseen: 0 };
-    expect([knowledge, answers(s.w, "search_memory")]).toEqual([knowledge, [knowledge === undefined ? { outcome: "refused", tool: "search_memory", reason: "knowledge_not_linked", field: null } : { outcome: "unknown", tool: "search_memory" }, incidents]]);
+    expect([knowledge, answers(s.w, "search_memory")]).toEqual([knowledge, [knowledge === undefined ? { outcome: "refused", tool: "search_memory", reason: "malformed_argument", field: "scope" } : { outcome: "unknown", tool: "search_memory" }, incidents]]);
     const asks = knowledgeAsks(s.sup).length;
     expect([knowledge, asks > 0, s.sup.log.all().some((e) => e.event.startsWith("knowledge_"))]).toEqual([knowledge, knowledge === true, knowledge === true]);
   }

@@ -9,7 +9,8 @@
 - **세션(ID와 세대)이 처음 물을 때 한 번 읽고, 그 세션이 끝날 때까지 같은 판으로 답한다.** 물어 본 뒤에 병합된 글은 다음 세션부터 보인다. 세션은 길면 하루다.
 - **새로 읽지 못하면 메모리의 앞 판이다.** 답에 `fresh: false`와 까닭(`stale_reason`)이 붙고, 그 세션 동안 바뀌지 않는다. 앞 판도 없으면 `unknown`이고, 정해지지 않았으므로 다음 물음에 다시 읽는다.
 - **쥐는 판은 많아야 둘이다:** 마지막으로 고른 판과 읽는 중인 판.
-- **글과 경로를 장부, 디스크, 기록, 지표에 두지 않는다.** 남는 것은 기동의 `knowledge_search`(`linked`)와 읽을 때마다의 `knowledge_read`(`result`, `files`, `bytes`)다. 감독이 다시 뜨면 판이 비고, 세션도 새로 열리므로 한 세션이 두 판을 보지 않는다.
+- **글과 경로를 장부, 디스크, 기록, 지표에 두지 않는다.** 남는 것은 기동의 `knowledge_search`(`linked`)와 읽을 때마다의 `knowledge_read`(`result`, `files`, `bytes`)다. 감독이 다시 뜨면 판이 비고, 세션도 새로 열린다.
+- **다시 뜬 감독은 복원이 끝난 뒤에만 현관에 묻는다.** 그 전에는 앞 감독에게서 판을 받은 세션이 다시 이어져 물을 수 있어, 물으면 한 세션이 두 판을 본다. 그동안의 답은 `unknown`이고 `knowledge_read`의 `result`는 `disconnected`다. 복원이 끝나면 앞 세션은 부를 수 없고 새 세션이 새 판을 고른다.
 - **같은 세션이 함께 물으면 현관에는 한 번 묻는다.** 다른 세션의 읽기는 이어받지 않고 버린다: 지우는 병합보다 먼저 시작했을 수 있다.
 
 ## 읽기
@@ -19,7 +20,7 @@
 | 일 | `stale_reason`과 `knowledge_read`의 `result` |
 |---|---|
 | 현관이 적은 까닭 | `not_configured`, `read_failed`, `too_large`, `changed` |
-| 답이 없음 | `timeout`, `disconnected`, `reply_rejected` |
+| 답이 없음(복원이 끝나기 전이라 묻지 않은 것은 `disconnected`) | `timeout`, `disconnected`, `reply_rejected` |
 | 예산(`KNOWLEDGE_BUDGET_MS`)이나 도구의 남은 시간이 다함 | `budget` |
 | 조각이 한 묶음으로 이어지지 않거나 digest가 다름 | `bundle_mismatch` |
 | 묶음의 꼴, 상한, 차례, 경로가 어긋남 | `bundle_malformed` |

@@ -873,6 +873,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   // 받아들인 복원 단계(0~5). 순서기는 5, 답 줄과 D-90 박자는 2 이상일 때만 연다.
   let stage = 0;
   const observationsSettled = () => stage >= 2;
+  const restored = () => stage >= 5;
 
   // 효과의 문. 끝 차례가 정한 코드, 진행 중인 박자의 절대 기한, 받아들인 5단계의 허가를 한 판단으로 본다.
   let stopping = false;
@@ -1240,7 +1241,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       ledgerClock: shared,
       monotonic: { now: () => Math.floor(deps.monoNow()) },
       // 순서기가 박자 여섯을 부르기 직전마다 본다. 5단계를 받아들였고 효과의 문이 열렸을 때만 참이다(기한을 넘긴 박자의 남은 박자를 막는다).
-      restoreDone: () => stage >= 5 && effectsOpen(),
+      restoreDone: () => restored() && effectsOpen(),
       ledger,
       policy: settings.cycle,
       observe: (report) => {
@@ -1624,7 +1625,9 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
           log("publication_tool", { linked: true, ...(pullReview === null ? {} : { changes, pullReviews: true }) });
         }
       }
-      const knowledge = settings.knowledge === true ? createKnowledge({ link: currentLink, elapsed: () => deps.monoNow(), setTimer: deps.setTimer, observe: (note) => log("knowledge_read", { ...note }) }) : null;
+      // 복원이 앞 실행을 옮기기 전에는 앞 감독에게서 판을 받은 세션이 다시 이어져 물을 수 있다. 고른 판은 앞 감독의 메모리에 있었으므로, 그때 현관에 물으면
+      // 한 세션이 두 판을 본다.
+      const knowledge = settings.knowledge === true ? createKnowledge({ link: () => (restored() ? currentLink() : undefined), elapsed: () => deps.monoNow(), setTimer: deps.setTimer, observe: (note) => log("knowledge_read", { ...note }) }) : null;
       if (settings.searchMemory === true) searchMemory = createSearchMemory({ ...(knowledge === null ? {} : { knowledge }), ledger, files: memoFiles, memosKept: settings.memoKeep === "on", originOf: assignPolicy.originOf, clock: shared, monoNow: () => deps.monoNow(), setTimer: deps.setTimer });
       // request_reply의 내부 연산 의존은 시험 고정 답과 같은 값이다(문은 접수 문, 링크는 지금 링크, 결과 보관소는 같은 백엔드).
       // 다시 내기 루프의 쉼은 시험 고정 답의 쉼과 같은 값(박자 주기, 두 배씩, 상한 BACKOFF_MAX_BEATS 박자)이다. 관리자가 정할 값(J9)이다.

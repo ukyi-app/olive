@@ -74,8 +74,8 @@
 | 해 본 메모 파일을 하나도 읽지 못했다 | `unknown` |
 | 찾는 사이에 연결이 끊겼거나 감독이 끝난다 | `unknown` |
 | 메모를 보관하지 않는다(`OLIVE_MEMO_KEEP` 이 `on` 이 아님) | `memos_not_kept`. 끈 뒤 남은 메모도 찾지 않는다 |
-| 지식 글을 잇지 않았다(`OLIVE_KNOWLEDGE` 가 `on` 이 아님) | `knowledge_not_linked`. 현관에 묻지 않는다 |
-| 지식 글을 새로 읽지 못했고 앞 판도 없다 | `unknown` |
+| 지식 글을 잇지 않았다(`OLIVE_KNOWLEDGE` 가 `on` 이 아님) | `malformed_argument` 에 `field` 가 `scope`. 이 범위를 모르는 앞 판과 같은 답이고 다른 칸의 값을 보지 않는다. 현관에 묻지 않는다. 켜졌는지는 기동 기록 `knowledge_search` 의 `linked` 로 본다 |
+| 지식 글을 새로 읽지 못했고 앞 판도 없다. 감독이 다시 뜬 뒤 복원이 끝나지 않았다 | `unknown` |
 | 경보로 시작한 턴이다 | `origin_not_allowed` |
 | 처리 중인 말을 거뒀거나 잊었거나 원문이 만료됐다 | `input_closed` |
 | 인자가 틀렸다 | `unknown_field`, `malformed_argument`(`field` 에 칸 이름) |
@@ -99,8 +99,7 @@
 | 감독 | 본체 | 범위 `knowledge` |
 |---|---|---|
 | 켬 | 앞 판(이 범위를 모름) | 묻지 않는다. 다른 범위는 그대로다 |
-| 끔 | 이 판 | `knowledge_not_linked` |
-| 앞 판(이 범위를 모름) | 이 판 | `malformed_argument` 에 `field` 가 `scope`. 본체의 지시가 위와 같은 뜻으로 읽게 한다 |
+| 끔 또는 앞 판(이 범위를 모름) | 이 판 | `malformed_argument` 에 `field` 가 `scope`. 본체의 지시가 지식 글을 확인하지 못했다고 읽게 한다 |
 | 켬. 현관이 이 묻기를 모름 | 이 판 | 시간 초과라 `unknown` |
 
 세션 실행기만 앞 판이어도 같다: 자기 목록에 없는 이름이라 감독에 나르지 않고 `unknown_tool` 로 답한다. 그래서 감독, 세션 실행기, 본체의 이미지가 모두 이 판이 된 뒤에 인자를 더한다. 앞 판의 본체 init은 `search-memory` 인자를 몰라 81로 끝난다: 이미지를 되돌리기 전에 인자부터 뺀다.

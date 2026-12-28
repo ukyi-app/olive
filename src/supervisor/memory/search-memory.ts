@@ -50,7 +50,7 @@ export const SEARCH_LIMITS = {
 // 도구의 답은 세션 실행기의 기다림(src/session/tools.ts의 TOOL_WAIT_MS) 안에 닿아야 한다. 이미 쓴 시간이 길면 그만큼 덜 찾는다.
 export const SEARCH_ANSWER_BY_MS = 50_000;
 
-export const SEARCH_REFUSALS = ["unknown_field", "malformed_argument", "input_closed", "origin_not_allowed", "memos_not_kept", "knowledge_not_linked"] as const;
+export const SEARCH_REFUSALS = ["unknown_field", "malformed_argument", "input_closed", "origin_not_allowed", "memos_not_kept"] as const;
 export type SearchRefusal = AdmitRefusal | (typeof SEARCH_REFUSALS)[number];
 
 // 때는 모두 한국 시간이다.
@@ -106,7 +106,7 @@ export interface SearchMemoryDeps {
   readonly files: Pick<MemoFiles, "read" | "list">;
   // 감독이 메모를 보관하는가. 거짓이면 남은 메모가 있어도 찾지 않는다.
   readonly memosKept: boolean;
-  // 지식 글의 판(knowledge/knowledge.ts). 없으면 묻지 않고 knowledge_not_linked다.
+  // 지식 글의 판(knowledge/knowledge.ts). 없으면 범위 knowledge를 모르는 값으로 거절한다.
   readonly knowledge?: Knowledge;
   readonly originOf: AssignLoopPolicy["originOf"];
   // 하한을 올리지 않는 읽기만 쓴다. 올리면 다음 박자의 시계 판정이 바뀐다.
@@ -148,12 +148,12 @@ function wordsOf(value: unknown): readonly string[] | null {
   return words.length >= 1 && words.length <= SEARCH_LIMITS.wordsMax ? words : null;
 }
 
-function queryOf(args: unknown): Query | NoAnswer {
+function queryOf(args: unknown, scopes: readonly SearchScope[]): Query | NoAnswer {
   if (!isPlainObject(args)) return refuse("malformed_argument");
   const { scope = SEARCH_SCOPES[0], words, days, limit = SEARCH_LIMITS.limitDefault, ...others } = args;
   const [unknownField] = Object.keys(others);
   if (unknownField !== undefined) return refuse("unknown_field", unknownField);
-  const known = SEARCH_SCOPES.find((name) => name === scope);
+  const known = scopes.find((name) => name === scope);
   if (known === undefined) return refuse("malformed_argument", "scope");
   const folded = words === undefined ? [] : wordsOf(words);
   if (folded === null) return refuse("malformed_argument", "words");
@@ -368,10 +368,10 @@ export function createSearchMemory(deps: SearchMemoryDeps): SearchMemory {
   }
 
   async function knowledge(facts: ToolCallFacts, owner: string, query: Query, nowAt: SearchClock, waitedMs: number, connected: () => boolean): Promise<SearchAnswer> {
-    if (deps.knowledge === undefined) return refuse("knowledge_not_linked");
     // 글에는 때가 없다. 조용히 무시하면 그 기간의 글만 찾은 것으로 읽힌다.
     if (query.days !== null) return refuse("malformed_argument", "days");
-    const chosen = await deps.knowledge.choose(facts.session, SEARCH_ANSWER_BY_MS - waitedMs);
+    // 잇지 않은 감독은 scopes에 이 범위가 없어 여기에 오지 않는다.
+    const chosen = await deps.knowledge!.choose(facts.session, SEARCH_ANSWER_BY_MS - waitedMs);
     if (ending || !connected()) return UNKNOWN;
     // 기다리는 사이에 정지했거나, 말을 거뒀거나, 세션이 바뀌었을 수 있다. 여기부터 답까지는 쉬지 않는다.
     const still = allowed(facts, owner, nowAt);
@@ -379,13 +379,14 @@ export function createSearchMemory(deps: SearchMemoryDeps): SearchMemory {
     return chosen === null ? UNKNOWN : knowledgeAnswer(chosen, query);
   }
 
+  const scopes = SEARCH_SCOPES.filter((name) => name !== "knowledge" || deps.knowledge !== undefined);
   const handler: ToolHandler = async (facts, args, waitedMs, connected): Promise<SearchAnswer> => {
     const owner = facts.inputJobId;
     if (owner === null) return refuse("not_own_input");
     const nowAt = searchClock();
     const first = allowed(facts, owner, nowAt);
     if ("outcome" in first) return first;
-    const query = queryOf(args);
+    const query = queryOf(args, scopes);
     if ("outcome" in query) return query;
     if (query.scope === "incidents") return incidents(query, nowAt);
     return (query.scope === "memos" ? memos : knowledge)(facts, owner, query, nowAt, waitedMs, connected);

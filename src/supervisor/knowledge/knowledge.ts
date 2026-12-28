@@ -1,8 +1,8 @@
 // 관리자가 병합한 지식 글을 현관에 물어 한 판(커밋 하나의 글 전부)으로 짓고, 세션이 고른 판을 메모리에만 쥔다. 설명은 knowledge.md다.
 //
 // - 글과 경로를 장부, 디스크, 기록, 예외에 두지 않는다. 기록은 결과 이름, 파일 수, 바이트 수뿐이다.
-// - 전제: 감독이 다시 뜨면 본체의 세션도 새로 열린다(dispatch/session-loop.md). 세션이 감독의 재시작을 넘게 되면 고른 판을 메모리에만 두는 것으로는
-//   한 세션이 두 판을 보게 된다.
+// - 전제: 감독이 다시 뜨면 본체의 세션도 새로 열리고(dispatch/session-loop.md), 부르는 쪽은 복원이 앞 세션을 끝내기 전에 link를 주지 않는다. 어느 하나라도
+//   깨지면 고른 판을 메모리에만 두는 것으로는 한 세션이 두 판을 보게 된다.
 // - 함정: 읽기를 다른 세션과 나누면 안 된다. 앞 세션의 읽기는 지우는 병합보다 먼저 시작했을 수 있어, 새 세션이 그것을 이어받으면 지운 글을 다시 고른다.
 import { createHash } from "node:crypto";
 import { type KnowledgeUnavailableReason, limits, type NoAnswerCause } from "../../contract/v2/index.ts";
@@ -48,7 +48,7 @@ export interface KnowledgeNote {
 }
 
 export interface KnowledgeDeps {
-  // 지금 붙은 현관 연결(없으면 undefined). 연결마다 새 링크가 생기므로 부를 때마다 고른다.
+  // 지금 물어도 되는 현관 연결(붙지 않았거나 복원이 끝나지 않았으면 undefined). 연결마다 새 링크가 생기므로 부를 때마다 고른다.
   readonly link: () => KnowledgeLink | undefined;
   // 경과 시간 시계(밀리초, 뒤로 가지 않는다).
   readonly elapsed: () => number;

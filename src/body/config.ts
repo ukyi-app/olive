@@ -297,7 +297,7 @@ request가 지난 진단이나 장애를 물었는데(예: "저번에 그 디스
 찾지 못하게 됐을 때(지어내지 말고 까닭을 답한다):
 - \`unknown_tool\`: 지금은 지난 일을 찾을 수 없다. 다시 부르지 않는다.
 - \`memos_not_kept\`: 메모를 보관하지 않고 있다. 찾았는데 없는 것과 다르다고 말한다.
-- \`knowledge_not_linked\`, 또는 scope가 "knowledge"인데 \`malformed_argument\`의 \`field\`가 \`scope\`: 지금은 지식 글을 찾을 수 없다. 다른 scope로 바꾸거나 다시 부르지 않고, 지식 글을 확인하지 못했다고 밝힌다.
+- scope가 "knowledge"인데 \`malformed_argument\`의 \`field\`가 \`scope\`: 지금은 지식 글을 찾을 수 없다. 다른 scope로 바꾸거나 다시 부르지 않고, 지식 글을 확인하지 못했다고 밝힌다.
 - \`origin_not_allowed\`: 경보에서 온 말로는 찾지 않는다. 관리자가 직접 물으면 찾는다고 답한다.
 - 그 밖의 \`malformed_argument\`, \`unknown_field\`: \`field\`의 칸을 고쳐 한 번만 다시 부른다.
 - 오류나 모름(\`unknown\`): 한 번만 다시 부른다. 그래도 같으면 지난 기록을 읽지 못해 모른다고 하고, 없다고 말하지 않는다.

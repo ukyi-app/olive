@@ -570,12 +570,11 @@ test("지식 글: 비밀이 든 원문은 어느 답에도 기록에도 없고 �
   expect(JSON.stringify([answers, w.notes])).not.toContain(GITHUB_TOKEN.slice(0, 9));
 });
 
-test("지식 글: 경보로 시작한 턴, 끝난 말, 잇지 않은 감독은 현관에 묻기 전에 거절한다. 기다리는 사이 거둔 말과 바뀐 세션에는 글이 나가지 않는다", async () => {
+test("지식 글: 경보로 시작한 턴과 끝난 말은 현관에 묻기 전에 거절한다. 기다리는 사이 거둔 말과 바뀐 세션에는 글이 나가지 않는다", async () => {
   const alert = knowing({ source: "alert" });
   expect([await alert.find(), await alert.find({ words: "디스크" }), alert.main.asks]).toEqual([REFUSED("origin_not_allowed"), REFUSED("origin_not_allowed"), 0]);
   const w = knowing();
   expect([await w.find({}, { input: id() }), w.main.asks]).toEqual([REFUSED("not_own_input"), 0]);
-  expect(await w.find({}, { using: w.tool })).toEqual(REFUSED("knowledge_not_linked"));
   w.main.during = () => void must(w.ledger.cancelInput(w.asked(), NOW));
   expect([await w.find(), w.main.asks]).toEqual([REFUSED("input_closed"), 1]);
   const moved = knowing();
@@ -586,6 +585,14 @@ test("지식 글: 경보로 시작한 턴, 끝난 말, 잇지 않은 감독은 �
   const ended = knowing();
   ended.main.during = () => ended.using.stop();
   expect([await ended.find(), await ended.find(), ended.main.asks]).toEqual([UNKNOWN, UNKNOWN, 1]);
+});
+
+// 본체는 field가 scope면 그만두고 다른 칸이면 고쳐 다시 부른다. 다른 칸을 먼저 짚으면 찾을 수 없는 범위를 한 번 더 묻는다.
+test("지식 글: 잇지 않은 감독은 다른 칸이 틀렸어도 모르는 범위로 거절한다. 모르는 칸은 범위보다 먼저 짚는다", async () => {
+  const w = world();
+  w.done();
+  for (const args of [{}, { words: "디스크" }, { words: " " }, { days: 7 }, { days: 0 }, { limit: 0 }]) expect([args, await w.search({ scope: "knowledge", ...args })]).toEqual([args, REFUSED("malformed_argument", "scope")]);
+  expect(await w.search({ scope: "knowledge", words: " ", path: "x" })).toEqual(REFUSED("unknown_field", "path"));
 });
 
 test("지식 글: 상한 바로 안의 묶음에서 9,000자 글이 통째로 나가고, 답의 상한에 걸리면 자르지 않고 경로와 more로 보인다. 가장 큰 답도 값 하나의 상한에 든다", async () => {
