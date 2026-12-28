@@ -8,7 +8,7 @@ import type { Result } from "../../contract/v1/index.ts";
 import type { Ledger, MemoEntry } from "../../ledger/index.ts";
 import type { PeekableClock } from "../runtime/shared-clock.ts";
 import { releaseResult } from "../scheduler/result-release.ts";
-import { readBrief, readStored, type ReadGate, type ResultBackend, resultBody } from "../scheduler/result-store.ts";
+import { readStored, type ReadGate, type ResultBackend, resultBody } from "../scheduler/result-store.ts";
 import { memoOf } from "./content.ts";
 import type { MemoFiles } from "./files.ts";
 
@@ -32,7 +32,7 @@ export type MemoNote = {
 };
 
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
-// 담아도 되는지는 장부의 색인이 정한다(peekMemoSource, recordMemo).
+// 담아도 되는지는 장부가 정한다(peekMemoSource, peekEndedInputs, recordMemo).
 const ALWAYS_READABLE: ReadGate = { readable: () => ({ known: true, value: true }) };
 
 // ---- 읽기 ----
@@ -66,7 +66,7 @@ export function readMemo(files: Pick<MemoFiles, "read">, { runId, size, digest }
 // ---- 담기 ----
 
 export interface MemoKeepPorts {
-  readonly ledger: Pick<Ledger, "peekMemoSource" | "peekMissingMemos" | "peekMemoCount" | "recordMemo">;
+  readonly ledger: Pick<Ledger, "peekMemoSource" | "peekEndedInputs" | "peekMissingMemos" | "peekMemoCount" | "recordMemo">;
   readonly backend: ResultBackend;
   readonly files: Pick<MemoFiles, "put" | "list">;
   // 하한을 올리지 않는 읽기만 쓴다. 올리면 다음 박자의 시계 판정이 바뀐다.
@@ -115,17 +115,17 @@ export function createMemoKeeper(ports: MemoKeepPorts): MemoKeeper {
     if (source.value === null || source.value.bar === "kept") return;
     // 줄의 끝으로 돌려 대조가 끝날 때까지 기다린다. 그사이 받은 잊기는 그때의 판정에 든다.
     if (source.value.bar === "snapshot_held") return void waiting.add(runId);
-    const { owner, bar, brief, result } = source.value;
+    const { owner, bar, result } = source.value;
     if (bar !== null || result === null) return note(runId, "skipped", bar);
-    if (brief === null) return note(runId, "skipped", "no_question");
-    // 질문을 읽지 못하면 원문이 옮겨졌는지 견줄 수 없어 담지 않는다.
-    const question = readBrief(backend, { ...brief, owner, now });
-    if (question.status !== "ok") return note(runId, question.status === "unknown" ? "failed" : "skipped", `question_${question.status}`);
+    // 함정: bar의 expired는 부탁한 말 하나의 기한이다. 부탁의 글에는 같은 세션의 앞말도 옮겨질 수 있어, 그 세션에서 가장 이른 말의 기한까지 본다.
+    const ended = ledger.peekEndedInputs({ now, scope: "session", countPassedOver: true });
+    if (!ended.known) return note(runId, "failed", "ledger_unread");
+    if (ended.value.includes(owner)) return note(runId, "skipped", "expired");
     const stored = readStored({ backend, gate: ALWAYS_READABLE }, { ref: result.storedRef, owner, digest: result.resultDigest });
     if (stored.status !== "ok") return note(runId, "failed", `result_${stored.status}`);
     const released = releaseResult(stored.bytes);
     if (released.status !== "ok") return note(runId, "failed", `result_${released.status}`);
-    const made = memoOf(released.result, new TextDecoder().decode(question.bytes));
+    const made = memoOf(released.result);
     if ("skip" in made) return note(runId, "skipped", made.skip);
     const bytes = resultBody(made.memo);
     const free = room(runId);
