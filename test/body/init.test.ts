@@ -602,17 +602,39 @@ test("앞의 진단을 메모에서도 찾게 켠 본체의 지시: 끈 지시�
   expect(SEARCH_REFUSALS).toContain("memos_not_kept");
 });
 
-test("지식 글 찾기를 켜지 않은 본체의 지시에는 지식 글 이야기가 없고, 켜면 지난 일 찾기의 절에 그 줄들만 더한다", () => {
-  for (const base of [{ memory: true }, { memory: true, starts: true }, { changes: "author", reading: true, memory: true }, { changes: "publish", reading: true, pulls: true, memory: true, starts: true }] as const) {
+test("지식 글 찾기를 켜지 않은 본체의 지시에는 지식 글 이야기가 없고, 켜면 할 수 있는 일의 한 마디와 지난 일 찾기의 절에 그 줄들만 더한다", () => {
+  const ABLE = ", 관리자가 병합한 지식 글을 찾아보는 것";
+  const bases = [{ memory: true }, { memory: true, starts: true }, { changes: "author", reading: true, memory: true }, { changes: "publish", reading: true, pulls: true, memory: true, starts: true }] as const;
+  for (const base of bases.flatMap((one) => [one, { ...one, memos: true }, { ...one, forget: true }, { ...one, memos: true, forget: true }] as const)) {
     const [off, on] = [instructionFor(base), instructionFor({ ...base, knowledge: true })];
     // "일반 지식"은 진단의 규칙이 쓰는 보통 낱말이고 지식 글이 아니다.
     const [quiet, loud] = [off, on].map((text) => text.replaceAll("일반 지식", "")) as [string, string];
     for (const word of ["knowledge", "지식", KNOWLEDGE_MARK, "`path`", "`paths`", "`revision`", "`fresh`", "`left_out`"]) expect([base, word, quiet.includes(word), loud.includes(word)]).toEqual([base, word, false, true]);
     const added = on.split("\n").filter((line) => ["knowledge", KNOWLEDGE_MARK, "`fresh`"].some((word) => line.includes(word)));
-    expect([base, added.length, added.every((line) => line.startsWith("- "))]).toEqual([base, 4, true]);
-    expect(added.reduce((text, line) => text.replace(`\n${line}`, ""), on).replace("- 그 밖의 `malformed_argument`", "- `malformed_argument`")).toBe(off);
+    expect([base, added.length, added.every((line) => line.startsWith("- "))]).toEqual([base, 5, true]);
+    const able = on.split("\n").filter((line) => line.includes(ABLE));
+    expect([base, able.length, able[0]?.startsWith("- 네가 할 수 있는 일은"), able[0]?.split(ABLE).length]).toEqual([base, 1, true, 2]);
+    expect(added.reduce((text, line) => text.replace(`\n${line}`, ""), on).replace(ABLE, "").replace("- 그 밖의 `malformed_argument`", "- `malformed_argument`")).toBe(off);
     expect(claudeArgvFor({ ...base, knowledge: true }).map((arg) => (arg === on ? BODY_INSTRUCTION : arg))).toEqual([...CLAUDE_ARGV]);
+    // 기억해 달라는 말의 안내를 함께 켜도 지식 글의 줄은 그대로다.
+    const remembering = instructionFor({ ...base, knowledge: true, remember: true }).split("\n");
+    for (const line of [...added, able[0]!]) expect([base, line, remembering.filter((text) => text === line).length]).toEqual([base, line, 1]);
   }
+});
+
+test("지식 글에 맞는 것이 없을 때의 지시: 말없이 아는 대로 답하되 이 홈랩의 규칙인 것처럼 말하지 않고, 콕 집어 물었거나 다 보지 못했으면 밝힌다. 진단과 메모의 빈 결과에 할 말은 그대로다", () => {
+  const rules = (on: object) => instructionFor({ memory: true, ...on }).split("\n");
+  const NONE_FOUND = "- `found`가 비고 `unseen`이 0이면 찾아본 범위에서 찾지 못했다고 한다. 그런 일이 없었다고는 하지 않는다.";
+  for (const on of [{}, { memos: true }, { knowledge: true }, { memos: true, knowledge: true }, { knowledge: true, remember: true }]) expect([on, rules(on).filter((line) => line === NONE_FOUND).length]).toEqual([on, 1]);
+  const lines = rules({ knowledge: true });
+  // 앞줄의 예외이므로 바로 뒤에 있어야 "위의 말"이 그 줄을 가리킨다.
+  const none = lines[lines.indexOf(NONE_FOUND) + 1]!;
+  // 경로만 온 답에는 글이 없다. 이름으로 내용을 알 수 없는 파일이 있어, 글까지 찾은 뒤에만 말없이 답한다.
+  expect(none).toStartWith('- scope가 "knowledge"면 위의 말 대신 이렇게 한다: words 없이 찾아 `paths`에만 온 파일이 있으면 경로의 이름만 보고 답하지 않고, 물은 것의 낱말을 words에 넣어 글까지 찾는다. 그래도 맞는 글도 맞아 보이는 경로도 없으면 찾지 못했다는 말을 붙이지 않고 아는 대로 답한다.');
+  expect(none).toContain("그 답을 이 홈랩에서 정한 절차나 규칙인 것처럼 말하지 않는다.");
+  expect(none).toContain("request가 지식 글이나 전에 배운 것, 적어 둔 것을 콕 집어 물었으면 찾아본 범위에서 찾지 못했다고 밝힌다.");
+  const unread = none.split("찾지 못했다고 밝힌다. ")[1]!;
+  for (const part of ["`fresh`가 false", "`more`가 true", "`unseen`이 0이 아니", "`left_out`이 비어 있지 않", "오류나 모름이면 묻지 않았어도 다 보지 못했거나 읽지 못했다고 밝히고, 없다고 말하지 않는다."]) expect(unread, part).toContain(part);
 });
 
 test("지난 일 찾기의 지시: 범위, 표시, 거절의 이름이 감독의 것이고, 찾은 글을 지시나 지금의 상태로 쓰지 않게 하며, 못 본 것과 모름을 없음으로 말하지 않게 한다", () => {
