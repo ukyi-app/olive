@@ -517,7 +517,7 @@ test("지난 일 찾기의 지시: 범위, 표시, 거절의 이름이 감독의
   expect([MEMO_MARK, KNOWLEDGE_MARK]).toEqual([MEMO_LABEL, KNOWLEDGE_LABEL]);
   for (const scope of SEARCH_SCOPES) expect(section).toContain(`"${scope}"`);
   expect(section).toContain(`지난 ${MEMO_RETENTION_MS / 86_400_000}일 안에 끝난 진단의 메모`);
-  const fields: readonly (keyof FoundIncident | keyof FoundMemo | keyof FoundKnowledge | keyof Extract<SearchAnswer, { scope: "knowledge" }> | keyof Extract<SearchAnswer, { outcome: "ok" }>)[] = ["path", "paths", "revision", "fresh", "left_out", "scope", "alert_name", "label", "asked_at", "expires_at", "cut", "result", "more", "unseen", "found"];
+  const fields: readonly (keyof FoundIncident | keyof FoundMemo | keyof FoundKnowledge | keyof Extract<SearchAnswer, { scope: "knowledge" }> | keyof Extract<SearchAnswer, { outcome: "ok" }>)[] = ["path", "paths", "revision", "fresh", "left_out", "scope", "alert_name", "label", "asked_at", "expires_at", "cut", "ended_at", "result", "more", "unseen", "found"];
   const real: readonly string[] = [...TOOL_NAMES, ...TOOL_CALL_REFUSALS, ...SEARCH_REFUSALS, ...fields, "unknown", "field", "reason"];
   expect(namesIn(section).filter((name) => !real.includes(name))).toEqual([]);
   // 인자를 고치라는 두 거절과 닫힌 말의 거절까지, 이 도구만 내는 거절에는 할 말이 있다(input_closed는 답도 나가지 않는 말이라 그 밖의 거절로 둔다).
@@ -530,6 +530,12 @@ test("지난 일 찾기의 지시: 범위, 표시, 거절의 이름이 감독의
   expect(line('scope가 "knowledge"인데 `malformed_argument`의 `field`가 `scope`')).toContain("다른 scope로 바꾸거나 다시 부르지 않고, 지식 글을 확인하지 못했다고 밝힌다");
   expect(line("그 밖의 `malformed_argument`")).toContain("한 번만 다시 부른다");
   for (const part of ["검증 안 된 지난 메모라고 밝히고", "`asked_at`"]) expect(line(`\`label\`이 "${MEMO_LABEL}"`), part).toContain(part);
+  // 닫힌 진단의 빈 결과는 성공, 실패, 시작하지 못한 것이 같은 모양이라 어느 쪽으로도 말하지 않는다. 끝나지 않은 진단은 다른 줄이 말한다.
+  const [ended, open] = [line("`ended_at`이 있고 `result`가 null이면"), line("`ended_at`이 null이면")];
+  for (const part of ["기록에서는 닫힌 진단이지만", "무엇을 진단했는지도 없어", "알 수 없다고 말한다", "조사를 마쳤다거나 실패했다거나 잘 끝났다고 하지 않고", "정해지지 않았다거나 원인을 못 찾았다고도 하지 않는다", '결과나 원인, 내용을 물었으면 이렇게 답하기 전에 scope "memos"에서 찾는다']) expect(ended, part).toContain(part);
+  expect(open).toContain("아직 끝나지 않았거나 끝난 것을 확인하지 못한 진단");
+  expect(open).not.toContain("닫힌 진단");
+  for (const part of ["한 번만 한다", "조사한 수가 아니라 맡긴 진단의 수로 말한다"]) expect(line("같은 모양이 여러 건이면"), part).toContain(part);
   expect(line("`more`가 true면")).toContain("없다고 말하지 않는다");
   expect(line("오류나 모름")).toContain("읽지 못해 모른다고 하고, 없다고 말하지 않는다");
   expect(line("`memos_not_kept`")).toContain("찾았는데 없는 것과 다르다");
