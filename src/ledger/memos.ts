@@ -19,8 +19,6 @@ export interface MemoSource {
   readonly owner: string;
   readonly askedAt: number;
   readonly bar: MemoBar | null;
-  // 진단 모델이 받은 질문의 자리. 부탁 줄 없이 만든 실행이면 null이다.
-  readonly brief: { readonly ref: string; readonly digest: string } | null;
   readonly result: { readonly storedRef: string; readonly resultDigest: string } | null;
 }
 

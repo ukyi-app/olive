@@ -1076,7 +1076,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 
 **관리자가 지식 저장소의 `main`에 병합한 글(런북, 배운 것)을 본체가 근거로 찾아 읽는다.** 지난 일 찾기의 범위 `knowledge`이고 스위치는 둘, 기본은 모두 꺼짐이다: 감독의 `OLIVE_KNOWLEDGE`와 본체 init의 인자 `knowledge`. 인자가 없는 본체의 지시와 도구 목록에는 지식 글 이야기가 없다. 판을 언제 고르고 무엇을 쥐는지는 `src/supervisor/knowledge/knowledge.md`에 있다.
 
-- **켜는 순서:** ① 첫 글이 병합돼 있고 현관이 지식 글 조회를 켰는지 본다. ② 감독, 세션 실행기, 본체를 이 범위를 아는 판으로 올린다. ③ 감독에 `OLIVE_SEARCH_MEMORY=on`과 `OLIVE_KNOWLEDGE=on`. 기록 `knowledge_search`의 `linked`가 `true`인지 본다. ④ 본체 init의 인자 `search-memory`와 그 바로 뒤의 `knowledge`. 현관보다 먼저 켜면 `unknown`이 나고, 감독보다 먼저 본체를 켜면 절차나 규칙을 묻는 말마다 지식 글을 확인하지 못했다는 말이 붙는다.
+- **켜는 순서:** ① 첫 글이 병합돼 있고 현관이 지식 글 조회를 켰는지 본다. ② 감독, 세션 실행기, 본체를 이 범위를 아는 판으로 올린다. 본체는 init이 인자 `knowledge`를 받는 판인지 확인한다: 범위는 알지만 이 인자를 모르는 앞의 판은 ④에서 81로 끝나 뜨지 않는다. ③ 감독에 `OLIVE_SEARCH_MEMORY=on`과 `OLIVE_KNOWLEDGE=on`. 기록 `knowledge_search`의 `linked`가 `true`인지 본다. ④ 본체 init의 인자 `search-memory`와 그 바로 뒤의 `knowledge`. 현관보다 먼저 켜면 `unknown`이 나고, 감독보다 먼저 본체를 켜면 절차나 규칙을 묻는 말마다 지식 글을 확인하지 못했다는 말이 붙는다.
 - **끄는 순서:** 본체 init의 인자 `knowledge`(`remember`가 있으면 함께) → 감독의 `OLIVE_KNOWLEDGE` → 현관의 조회 → 이미지. 현관만 끄면 감독 메모리의 앞 판이 계속 나온다. 지난 일 찾기까지 끄려면 위의 끄는 순서를 따른다.
 - **`OLIVE_SEARCH_MEMORY`만 빼면 감독이 91로 뜨지 않는다.** 둘을 함께 빼거나 `OLIVE_KNOWLEDGE`를 먼저 뺀다.
 - **물어 본 세션은 그 뒤 병합된 글을 다음 세션까지 보지 못한다.** 세션은 매일 04:00에 바뀐다.

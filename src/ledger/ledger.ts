@@ -7141,8 +7141,7 @@ export class Ledger {
     const input = this.#db.query("SELECT received_at, source_expires_at FROM inputs WHERE request_id = ?").get(owner) as { received_at: number; source_expires_at: number } | null;
     if (input === null) throw new LedgerUnavailableError("corrupt", "runs: 부탁한 입력이 없는 줄");
     const askedAt = safe(input.received_at, "inputs.received_at");
-    if (this.#snapshotHeld()) return { owner, askedAt, bar: "snapshot_held", brief: null, result: null };
-    const brief = this.#db.query("SELECT source_ref AS ref, input_digest AS digest FROM tool_requests WHERE run_id = ?").get(runId) as { ref: string; digest: string } | null;
+    if (this.#snapshotHeld()) return { owner, askedAt, bar: "snapshot_held", result: null };
     const result = run.state === "ready_result" || run.state === "cleanup_pending" || run.state === "finalized" ? this.#settledResult(runId) : null;
     const bar = (): memos.MemoBar | null => {
       if (memos.isKept(this.#db, runId)) return "kept";
@@ -7150,7 +7149,7 @@ export class Ledger {
       if (this.#memoWithdrawn()(owner)) return "withdrawn";
       return safe(input.source_expires_at, "inputs.source_expires_at") <= now || askedAt + memos.MEMO_RETENTION_MS <= now ? "expired" : null;
     };
-    return { owner, askedAt, bar: bar(), brief, result: result === null ? null : { storedRef: result.storedRef, resultDigest: result.resultDigest } };
+    return { owner, askedAt, bar: bar(), result: result === null ? null : { storedRef: result.storedRef, resultDigest: result.resultDigest } };
   }
 
   // 메모를 만들 때 보는 그 진단의 사실. 진단이 아니거나 부탁한 입력이 없는 실행이면 null이다. 사본의 대조가 끝나지 않았으면 글의 자리를 내지 않는다.

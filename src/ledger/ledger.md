@@ -401,7 +401,7 @@
 
 | 함수 | 하는 일 |
 |---|---|
-| `peekMemoSource` | 실행 하나를 담을 때 볼 사실: 부탁한 입력, 받은 때, 질문과 확정된 결과의 자리, 담지 않을 까닭(`kept`·`not_settled`·`withdrawn`·`expired`·`snapshot_held`). 대조가 끝나지 않은 사본은 `snapshot_held` 이고 질문과 결과의 자리를 내지 않는다. 진단이 아니면 `null` |
+| `peekMemoSource` | 실행 하나를 담을 때 볼 사실: 부탁한 입력, 받은 때, 확정된 결과의 자리, 담지 않을 까닭(`kept`·`not_settled`·`withdrawn`·`expired`·`snapshot_held`). 대조가 끝나지 않은 사본은 `snapshot_held` 이고 결과의 자리를 내지 않는다. 진단이 아니면 `null` |
 | `peekMissingMemos` | 결과가 확정됐는데 메모가 없는 진단. 부탁한 말의 원문 기한이 남은 것만이다 |
 | `peekMemos`, `peekMemoCount` | 줄 전부와 저마다 지금 열렸는지(`open`), 사본의 대조가 끝나지 않았는지(`held`). 줄의 수 |
 | `recordMemo` | 줄을 적는다. 담아도 되는지와 수의 상한을 같은 트랜잭션에서 다시 본다. 대조가 끝나지 않은 사본은 `snapshot_hold` 로 거절한다 |
