@@ -812,7 +812,7 @@ export const REPLY_PRODUCER_KINDS = ["test_reply", "tool"] as const;
 export type ReplyProducerKind = (typeof REPLY_PRODUCER_KINDS)[number];
 
 // 감독이 세션 없이 관리자의 말 하나에 낸 고정 안내의 등록인가(src/supervisor/frontdoor/blocked-notice.ts). 키가 그 입력의 job_id라 입력마다 하나이고, 이 등록이
-// 곧 그 말의 닫힘이다. 본체의 답은 제어가 호출마다 새로 뽑은 ID를 키로 써서 겹치지 않는다. NOTICE_REPLY는 같은 조건의 SQL이다.
+// 곧 그 말의 닫힘이다(이미 읽힌 말이면 그 말의 마지막 글이다). 본체의 답은 제어가 호출마다 새로 뽑은 ID를 키로 써서 겹치지 않는다. NOTICE_REPLY는 같은 조건의 SQL이다.
 export const isNoticeKey = (producerKind: string, dedupeKey: string, inputJobId: string): boolean => producerKind === "tool" && dedupeKey === inputJobId;
 const NOTICE_REPLY = "c.producer_kind = 'tool' AND c.dedupe_key = c.input_job_id";
 
@@ -3313,6 +3313,60 @@ export class Ledger {
     const at = time(v.at, "at");
     // 등록 기한은 아래 조회의 만료 조건에 이미 들지만 따로 준다: 빠지면 지난 안내마다 다른 표를 이어 본 뒤에야 거른다.
     return this.#peek(() => (this.#replyCandidates ? this.#selectOpenSelfCandidates(at, `c.recipient = ? AND ${NOTICE_REPLY} AND c.expires_at > ?`, [sender, at]).map((row) => row.inputJobId).reverse() : []));
+  }
+
+  // 바로 앞까지의 세션이 마지막으로 읽었지만 끝맺지 못한 관리자의 말. 없으면 null이다. 가장 최근 세션은 보지 않는다: 새 세션 줄이 있으면 앞 세션은 새 답을
+  // 등록하지 못한다. 답을 등록했어도 맡긴 일이 그 뒤에 끝났거나 아직 끝나지 않았으면 끝맺지 못한 말이다. 고정 글(고정 안내, 시험 고정 답, 부르는 쪽이 준
+  // digest의 글)을 이미 등록한 말은 낸다고 하지 않는다. published는 그 말이 맡긴 작업으로 게시 후보를 냈는가다.
+  // 함정: 턴이 정상으로 끝났는지는 장부에 없다. 그 말에서 알 수 있는 마지막 일부터 앞 세션의 정지까지 withinMs를 넘으면 답 없이 마친 말로 본다. 비상 정지가
+  // 있었으면 그것을 받은 때를 세션의 정지로 친다: 정지 중에는 session_stop을 적지 않아, 오래 정지했다 풀면 늦은 때로 재게 된다.
+  // 함정: 출처는 말을 고른 뒤에 본다. 고르는 조건에 넣으면 마지막 말이 경보일 때 더 앞 세션의 말로 넘어간다.
+  // 실패해도 장부를 고장으로 표시하지 않고, 만료는 받은 at으로만 거른다(peekOpenNotices와 같은 까닭).
+  peekInterruptedInput(query: { sender: string; at: number; withinMs: number; fixedDigests: readonly string[] }): Read<{ inputJobId: string; published: boolean } | null> {
+    const v = exact(query, ["sender", "at", "withinMs", "fixedDigests"], "peekInterruptedInput");
+    const sender = oneOf(v.sender, FRONTDOOR_PARTIES, "sender");
+    const at = time(v.at, "at");
+    const withinMs = count(v.withinMs, "withinMs");
+    if (!Array.isArray(v.fixedDigests)) throw new LedgerInputError("fixedDigests: 배열이 아니다");
+    const fixed = v.fixedDigests.map((each) => str(each, SHA256, "fixedDigests"));
+    return this.#peek(() => {
+      if (!this.#replyCandidates) return null;
+      const word = this.#db
+        .query(
+          `SELECT i.request_id AS id, i.seq, i.source, i.received_at, s.run_id FROM sessions s JOIN inputs i ON i.seq = s.processed_seq
+            WHERE s.start_seq < (SELECT MAX(start_seq) FROM sessions) ORDER BY i.seq DESC, s.start_seq DESC LIMIT 1`,
+        )
+        .get() as { id: string; seq: number; source: string; received_at: number; run_id: string } | null;
+      if (word === null || word.source !== "admin" || this.#frontDoorSource(sender, word.id, at) === null) return null;
+      const said = this.#db
+        .query(
+          `SELECT MAX(c.recorded_at) AS at, COALESCE(MAX((${NOTICE_REPLY}) OR c.producer_kind = 'test_reply' OR c.candidate_digest IN (SELECT value FROM json_each(?))), 0) AS fixed
+             FROM frontdoor_reply_candidates c WHERE c.input_job_id = ?`,
+        )
+        .get(JSON.stringify(fixed), word.id) as { at: number | null; fixed: number };
+      if (said.fixed !== 0) return null;
+      // 맡긴 일마다 그 끝을 처음 안 때. 영수증 없이 닫힌 실행은 닫은 때이고, 끝을 모르면 가장 큰 수다.
+      const work = this.#db
+        .query(
+          `SELECT MAX(COALESCE((SELECT MIN(e.at) FROM (
+               SELECT d.received_at AS at FROM deliveries d WHERE d.run_id = t.run_id AND d.action IN ('report_result', 'receipt_stopped')
+               UNION ALL SELECT n.issued_at FROM instructions n WHERE n.run_id = t.run_id AND n.action = 'task_cancel'
+               UNION ALL SELECT r.updated_at FROM runs r WHERE r.run_id = t.run_id AND r.state = 'not_started') e), ${Number.MAX_SAFE_INTEGER})) AS ended,
+             MAX(EXISTS (SELECT 1 FROM frontdoor_sent_outputs o WHERE o.recipient = ? AND o.action = 'publication_candidate' AND o.run_id = t.run_id)) AS published
+           FROM tool_requests t WHERE t.owner = ? AND t.cancelled_at IS NULL`,
+        )
+        .get(sender, word.id) as { ended: number | null; published: number | null };
+      if (said.at !== null && (work.ended ?? 0) <= said.at) return null;
+      // 그 말이 앞의 말 뒤에서 기다린 시간은 세지 않는다: 앞의 답이 나간 때부터 센다.
+      const idle = this.#db
+        .query(
+          `SELECT 1 AS x FROM instructions n JOIN instructions b ON b.run_id = n.run_id AND b.action = 'session_start' WHERE n.run_id = ? AND n.action = 'session_stop'
+             AND MIN(n.issued_at, COALESCE((SELECT MIN(j.received_at) FROM frontdoor_received_jobs j WHERE j.sender = ? AND j.action = 'stop_commit' AND j.received_at >= MAX(?, b.issued_at)), n.issued_at)) - ?
+               > MAX(?, ?, b.issued_at, COALESCE((SELECT MAX(c.recorded_at) FROM frontdoor_reply_candidates c JOIN inputs p ON p.request_id = c.input_job_id WHERE p.seq < ?), 0)) LIMIT 1`,
+        )
+        .get(word.run_id, sender, word.received_at, withinMs, word.received_at, work.ended ?? 0, word.seq);
+      return idle === null ? { inputJobId: word.id, published: work.published === 1 } : null;
+    });
   }
 
   // ---- 작업 부탁(start_worker) ----

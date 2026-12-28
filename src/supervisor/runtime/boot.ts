@@ -1256,8 +1256,8 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   let frontRestartReady = false;
   // 시험 고정 답의 처리 루프(시험 허용일 때만). 수신 처리는 기다리지 않고, 입력을 받은 뒤 한 바퀴를 깨우기만 한다.
   let testReply: TestReply | null = null;
-  // 쓸 계정이 없는 동안의 고정 안내(세션 정책이 있고 실제 현관일 때만). 새 안내는 세션 박자의 blocked 포트가 여는데, 그 포트는 계정을 고르는 감독의
-  // 박자만 부른다. 이어 묻기는 고르지 않는 감독에서도 돈다.
+  // 고정 안내(세션 정책이 있고 실제 현관일 때만). 쓸 계정이 없다는 안내는 세션 박자의 blocked 포트가 여는데, 그 포트는 계정을 고르는 감독의 박자만
+  // 부른다. 앞 세션이 끝맺지 못한 말의 안내와 이어 묻기는 고르지 않는 감독에서도 돈다.
   let blockedNotice: BlockedNotice | null = null;
   const noteRestart = (inbound: Inbound | null) => {
     const signal = frontEffects?.restart() ?? null;
