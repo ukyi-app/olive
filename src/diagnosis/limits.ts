@@ -44,6 +44,11 @@ export const CONTINUITY_GAP_MS = 10 * 60_000;
 // 모델과 effort. 위의 상한은 이 둘로 쟀다. 적지 않으면 Claude Code의 판이나 계정에 따라 바뀌고, 그때 같은 토큰과 시간으로 메모까지 닿는지 알 수 없다.
 export const MODEL = { name: "claude-sonnet-5-6", effort: "medium" } as const;
 
+// 정한 구절을 세는 부름 하나(log-phrases.ts)의 몫. 중계의 자리가 하나라 구절마다 차례로 묻는다.
+// ms: 이만큼 지나면 남은 구절은 묻지 않는다. 저장소가 느린 때에 부름 하나가 진단의 시간을 다 쓰지 않게 한다.
+// answerBytes: 이만큼 줄 자리가 없으면 시작하지 않고, 끝날 때까지 나란히 부른 조회에 내주지 않는다. 다 센 뒤에 자리가 모자라면 센 것을 버리게 된다.
+export const PHRASE_CALL = { ms: 20_000, answerBytes: 4_096 } as const;
+
 // 답의 바이트로 어림하는 토큰. JSON은 토큰 하나에 두세 바이트라 넘치게 잡는다. 다음 응답의 입력에서 실제 값으로 바뀐다.
 export const tokensOfBytes = (bytes: number): number => Math.ceil(bytes / 2);
 

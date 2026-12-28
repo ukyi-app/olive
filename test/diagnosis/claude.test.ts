@@ -21,7 +21,7 @@ test("Claude Code의 인자 전체: 모델과 effort를 고정하고 조회 도�
     "--tools", "",
     "--strict-mcp-config",
     "--mcp-config", '{"mcpServers":{"observation":{"type":"stdio","command":"/opt/connector","args":["/work/run","http://203.0.113.7:8080"],"env":{}}}}',
-    "--allowedTools", "mcp__observation__kube_get,mcp__observation__logs_query,mcp__observation__logs_hits,mcp__observation__metrics_query,mcp__observation__metrics_query_range",
+    "--allowedTools", "mcp__observation__kube_get,mcp__observation__logs_query,mcp__observation__logs_hits,mcp__observation__metrics_query,mcp__observation__metrics_query_range,mcp__observation__log_phrases",
     "--permission-mode", "dontAsk",
     "--setting-sources", "",
     "--disable-slash-commands",

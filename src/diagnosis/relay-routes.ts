@@ -1,5 +1,6 @@
 // 관측 중계의 길, 매개변수, 실패 코드를 아는 단 한 자리. 중계(src/observation/)의 꼴이 바뀌면 여기만 고친다.
 // 매개변수의 꼴과 상한은 중계가 지킨다. 여기서는 모르는 이름을 거절하고, 모델에게 꼴을 알리고, 답을 읽는다.
+import { isLogApp, LOG_APPS, LOG_SOURCES, type LogApp } from "./log-phrases.ts";
 import type { Family, QueryRecord } from "./shared.ts";
 
 export const SERVER_NAME = "observation";
@@ -134,9 +135,16 @@ export const ROUTE_NAMES = Object.keys(ROUTES) as RouteName[];
 export const familyOf = (name: RouteName): Family => ROUTES[name].family;
 // Claude Code가 MCP 도구에 붙이는 이름.
 export const modelToolName = (name: string): string => `mcp__${SERVER_NAME}__${name}`;
-export const MODEL_TOOLS: readonly string[] = ROUTE_NAMES.map(modelToolName);
 
-export const TOOLS = ROUTE_NAMES.map((name) => {
+// 정한 오류 구절을 세는 도구. 중계의 길 하나가 아니라 logs_hits의 길을 구절마다 부른다. 구절과 뜻은 답에만 싣는다: 설명은 응답마다 다시 읽힌다.
+export const PHRASE_TOOL = "log_phrases";
+const PHRASE_ARGS = {
+  app: { type: "string", enum: LOG_APPS, description: "셀 앱" },
+  start: { type: "string", description: "시작 시각(UTC). logs_hits와 같은 꼴과 한도" },
+  end: { type: "string", description: "끝 시각. 비우면 지금" },
+} as const;
+
+const ROUTE_TOOLS = ROUTE_NAMES.map((name) => {
   const route: Route = ROUTES[name];
   return {
     name,
@@ -149,6 +157,16 @@ export const TOOLS = ROUTE_NAMES.map((name) => {
     },
   };
 });
+
+export const TOOLS = [
+  ...ROUTE_TOOLS,
+  {
+    name: PHRASE_TOOL,
+    description: `까닭을 가르는 정한 오류 구절이 앱의 로그에 몇 줄 있었는지 한 번에 센다. 로그의 글을 넘기지 않는 클러스터에서도 된다. ${LOG_APPS.map((app) => `${app}: ${LOG_SOURCES[app].about}`).join(". ")}. 구절과 뜻은 답에 있다. 창은 최대 1시간이고 비우면 최근 1시간이다. 조회를 많아야 구절 수에 하나를 더한 만큼 쓴다.`,
+    inputSchema: { type: "object", properties: PHRASE_ARGS, required: ["app"], additionalProperties: false },
+  },
+];
+export const MODEL_TOOLS: readonly string[] = TOOLS.map(({ name }) => modelToolName(name));
 
 export interface RelayQuery {
   readonly family: Family;
@@ -199,8 +217,26 @@ export function buildQuery(name: RouteName, input: unknown): { readonly ok: true
   };
 }
 
-// 이 프로그램이 붙이는 실패 이름. 중계가 답을 주지 않았거나 답을 읽지 못한 경우다.
-export type LocalFailure = "unreachable" | "no_answer" | "answer_unreadable" | "answer_too_large" | "counts_disagree" | "bad_arguments";
+export interface PhraseArgs {
+  readonly app: LogApp;
+  readonly window: { readonly start?: string; readonly end?: string };
+}
+
+// 앱의 이름은 표의 것과 글자까지 같을 때만 받는다. 모델이 준 값은 까닭에도 싣지 않는다.
+export function readPhraseArgs(input: unknown): { readonly ok: true; readonly args: PhraseArgs } | { readonly ok: false; readonly problem: string } {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) return { ok: false, problem: "인자가 객체가 아니다" };
+  const { app, start, end, ...rest } = input as Record<string, unknown>;
+  if (Object.keys(rest).length > 0) return { ok: false, problem: "모르는 인자가 있다" };
+  if (!isLogApp(app)) return { ok: false, problem: `app은 ${LOG_APPS.join(", ")} 가운데 하나다` };
+  if ([start, end].some((time) => time !== undefined && typeof time !== "string")) return { ok: false, problem: "start와 end는 글이어야 한다" };
+  return { ok: true, args: { app, window: { ...(start ? { start: start as string } : {}), ...(end ? { end: end as string } : {}) } } };
+}
+
+// 칸은 가장 좁은 1분이다: 처음과 마지막 때를 재시작의 때와 견줄 수 있다.
+export const countUrl = (query: string, window: PhraseArgs["window"]): string => `${ROUTES.logs_hits.path}?${new URLSearchParams({ query, ...window, step: `${MIN_STEP_SECONDS}s` })}`;
+
+// 이 프로그램이 붙이는 실패 이름. 중계가 답을 주지 않았거나 답을 읽지 못한 경우다. 뒤의 넷은 정한 구절을 세지 못한 까닭이다.
+export type LocalFailure = "unreachable" | "no_answer" | "answer_unreadable" | "answer_too_large" | "counts_disagree" | "bad_arguments" | "count_partial" | "no_lines" | "window_moved" | "not_asked";
 export interface Failure {
   readonly code: string;
   readonly reason: string | null;
@@ -217,6 +253,10 @@ const MEANING: Readonly<Record<string, string>> = {
   answer_too_large: "답이 커서 보지 못함",
   counts_disagree: "건수의 합계와 구간의 수가 어긋나 세지 못함",
   bad_arguments: "조회를 잘못 부름",
+  count_partial: "답이 잘려 일부만 셈",
+  no_lines: "그 창에 그 앱의 로그 줄이 하나도 없음",
+  window_moved: "센 창이 첫 조회의 창과 어긋남",
+  not_asked: "시간이나 조회의 상한에 닿아 묻지 않음",
   forbidden: "중계가 허용하지 않는 조회",
   resource_not_allowed: "중계가 읽어 주지 않는 리소스",
   target_form: "경로의 꼴이 틀린 조회",
@@ -345,6 +385,23 @@ export function adviceFor(name: RouteName, params: Args, key: string, now: numbe
   }
 }
 
+// 48시간 하한은 계속 앞으로 간다. 부름 하나가 구절을 다 세고 모델이 다시 부르는 동안에도 닿지 않을 만큼 띄운다.
+const MOVED_MARGIN_MS = 5 * 60_000;
+
+// 정한 구절을 세는 도구에는 질의와 step을 받는 칸이 없으므로 창을 고치는 법만 알린다. window_moved에는 첫 조회의 창을 받는다.
+export function phraseAdvice(params: PhraseArgs["window"], key: string, now: number): string {
+  if (key === "window_moved") {
+    const from = Math.ceil((now - RECENT_MS + MOVED_MARGIN_MS) / 1_000) * 1_000;
+    if (Date.parse(params.start ?? "") >= from) return "같은 창으로 다시 물어라";
+    const apart = Date.parse(params.end ?? "") <= from ? ". 이 창과는 겹치지 않으니 이 창은 세지 못했다고 적어라" : ". 새 창보다 앞의 줄은 그 수에 들지 않는다";
+    return `창이 물을 수 있는 48시간의 맨 앞에 닿아 물을 때마다 움직였다. start가 ${seconds(from)} 이후가 되게 창을 옮겨 다시 물어라${apart}`;
+  }
+  if (key === "range_exceeded") return adviceFor("logs_hits", params, key, now);
+  if (key !== "query_value") return "";
+  const problems = valueProblems(params, now);
+  return problems.length > 0 ? problems.join(". ") : "start와 end는 2026-01-02T03:04:05Z 꼴이다";
+}
+
 type Json = Record<string, unknown>;
 const isObject = (value: unknown): value is Json => typeof value === "object" && value !== null && !Array.isArray(value);
 const NAME = /^[a-z_]{1,40}$/;
@@ -422,6 +479,33 @@ function countsNothing(query: string, rows: readonly unknown[]): boolean {
 // 건수의 항목은 합계(total)와 구간마다의 수(values)를 함께 준다. 둘이 어긋나면 어느 쪽이 맞는지 알 수 없다.
 const disagrees = (row: unknown): boolean =>
   isObject(row) && row.total !== undefined && !(Array.isArray(row.values) && row.values.every((count) => Number.isSafeInteger(count) && count >= 0) && row.values.reduce((sum: number, count: number) => sum + count, 0) === row.total);
+
+export type LineCount =
+  | { readonly ok: true; readonly lines: number; readonly first: string | null; readonly last: string | null; readonly window: { readonly start: string; readonly end: string }; readonly withheld: boolean }
+  | { readonly ok: false; readonly key: string };
+
+// 건수의 답에서 줄 수만 읽는다. 건수의 답이 아니거나 끝까지 센 답이 아니면 수를 주지 않는다: 다른 길의 빈 답이나 일부만 센 0은 0건이 아니다.
+export function readCount(status: number, text: string): LineCount {
+  const read = readAnswer(status, text);
+  if (!read.ok) return { ok: false, key: failureKey(read.failure) };
+  const { source, untrusted, window, complete, truncated, withheld } = read.body;
+  const no = (key: LocalFailure): LineCount => ({ ok: false, key });
+  if (!isObject(source) || source.kind !== "logs" || source.view !== "hits") return no("answer_unreadable");
+  if (complete !== true || (truncated ?? null) !== null) return no("count_partial");
+  const items: readonly unknown[] | null = isObject(untrusted) && Array.isArray(untrusted.items) ? untrusted.items : null;
+  if (items === null || !isObject(window) || !instant(window.start) || !instant(window.end)) return no("answer_unreadable");
+  let lines = 0;
+  const times: string[] = [];
+  for (const item of items) {
+    if (!isObject(item) || !Number.isSafeInteger(item.total) || (item.total as number) < 0) return no("answer_unreadable");
+    if (disagrees(item)) return no("counts_disagree");
+    lines += item.total as number;
+    const { timestamps } = item;
+    if (Array.isArray(timestamps)) times.push(...timestamps.filter((time, at) => instant(time) && (item.values as number[])[at]! > 0));
+  }
+  times.sort();
+  return { ok: true, lines, first: times[0] ?? null, last: times.at(-1) ?? null, window: { start: window.start, end: window.end }, withheld: isObject(withheld) };
+}
 
 // VictoriaLogs v1.53.0은 파이프가 없거나 fields가 _time을 남기면 시각의 내림차순으로 자른다(app/vlselect/logsql/logsql.go의 CanReturnLastNResults).
 // 다른 파이프가 있으면 줄을 고른 차례를 알 수 없다. 따옴표 속의 |도 파이프로 보아 모르는 쪽으로 둔다.

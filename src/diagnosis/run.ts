@@ -8,7 +8,7 @@ import { type Usage, withUsage } from "./failure.ts";
 import type { Limits, Stop } from "./limits.ts";
 import { buildResult } from "./memo.ts";
 import { ModelStream } from "./model-stream.ts";
-import { readQueries, type QueryRecord, writeState } from "./shared.ts";
+import { askedCount, readQueries, type QueryRecord, writeState } from "./shared.ts";
 
 export interface DiagnosisOptions {
   readonly question: string;
@@ -128,7 +128,8 @@ export async function diagnose(options: DiagnosisOptions): Promise<Result> {
     responses: counted ? stream.message : null,
     output: counted && stream.message > 0 ? stream.output : null,
     // 상한에 걸려 중계에 묻지 않은 부름은 세지 않는다.
-    queries: queriesRead ? queries.filter(({ outcome }) => outcome !== "refused").length : null,
+    // 도중에 끊긴 부름은 기록을 남기지 못해, 중계에 몇 번 물었는지 알 수 없다.
+    queries: queriesRead && queries.length === stream.calls.length ? askedCount(queries) : null,
     stop,
   };
   return withUsage(result, usage);

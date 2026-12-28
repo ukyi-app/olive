@@ -7,7 +7,8 @@
       "mcp__observation__logs_query",
       "mcp__observation__logs_hits",
       "mcp__observation__metrics_query",
-      "mcp__observation__metrics_query_range"
+      "mcp__observation__metrics_query_range",
+      "mcp__observation__log_phrases"
     ],
     "deny": [
       "Bash",

@@ -69,6 +69,23 @@ test("못 본 것: 로그의 글을 넘기지 않는다는 답은 실패로 세�
   for (const [label, queries, written] of cases) expect([label, unseenFrom(queries)]).toEqual([label, [...written]]);
 });
 
+test("못 본 것: 오류 구절을 셌으면 다른 로그 조회의 실패를 로그 전체를 못 본 것으로 적지 않는다", () => {
+  const counted = query({ family: "logs", target: "정한 오류 구절 homelab-bot", phrases: { app: "homelab-bot", found: 0, zero: 9, unseen: [] } });
+  const failed = query({ family: "logs", outcome: "failed", code: "no_answer" });
+  const miscalled = query({ family: "logs", target: "log_phrases", outcome: "failed", code: "bad_arguments" });
+  const why = "관측 중계가 제때 답하지 않음 1번";
+  const cases: readonly (readonly [string, readonly QueryRecord[], readonly string[]])[] = [
+    ["센 것뿐", [counted], []],
+    ["셌고 다른 조회는 실패", [counted, failed], [`오류 구절 세기 외의 로그 조회 1번은 실패했다(${why}).`]],
+    ["셌고 앱의 이름을 틀림", [counted, miscalled], ["오류 구절 세기 1번은 잘못 불러 세지 못했다."]],
+    ["셌고 글의 거절과 실패", [counted, failed, query({ family: "logs", outcome: "failed", code: "log_text_withheld" })], [`오류 구절 세기 외의 로그 조회 1번은 실패했다(${why}). 로그의 글은 보지 않게 되어 있다.`]],
+    ["이름을 틀린 것뿐", [miscalled], ["로그: 하나도 보지 못했다. 조회 1번이 모두 실패했다(조회를 잘못 부름 1번)."]],
+    ["셌고 다른 조회는 일부 실패", [counted, failed, query({ family: "logs" })], [`오류 구절 세기 외의 로그 조회 2번 가운데 1번은 보지 못했다(${why}).`]],
+    ["다른 갈래의 실패는 그대로", [counted, query({ family: "metrics", outcome: "failed", code: "no_answer" })], [`지표: 하나도 보지 못했다. 조회 1번이 모두 실패했다(${why}).`]],
+  ];
+  for (const [label, queries, written] of cases) expect([label, unseenFrom(queries)]).toEqual([label, [...written]]);
+});
+
 test("못 본 것: 이어 읽기가 온전한 답으로 끝나야 앞쪽을 다 본 것으로 센다", () => {
   const first = query({ outcome: "partial", next: "c1" });
   const middle = query({ outcome: "partial", cursor: "c1", next: "c2" });
