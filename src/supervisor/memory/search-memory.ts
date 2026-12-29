@@ -8,7 +8,7 @@
 // - 읽지 못한 것은 unknown이고, 다 보지 못한 것은 unseen의 수다. 둘 다 "찾지 못했다"가 아니다.
 // - 함정: 파일 읽기는 동기다. 조각마다 이벤트 루프에 돌려주지 않으면 메모가 많을 때 감독의 박자가 멈춘다. 쉬는 사이에 정지, 잊기, 만료가 올 수 있어
 //   답을 내기 바로 앞에서 다시 본다.
-import type { Ledger, MemoEntry } from "../../ledger/index.ts";
+import { type Ledger, MEMO_RETENTION_MS, type MemoEntry } from "../../ledger/index.ts";
 import { scanText } from "../../secret-scan/scan.ts";
 import type { ToolCallFacts, ToolHandler } from "../dispatch/tool-calls.ts";
 import { type Chosen, KNOWLEDGE_INDEX, type Knowledge, type KnowledgeFailure, type LeftOut } from "../knowledge/knowledge.ts";
@@ -50,7 +50,9 @@ export const SEARCH_LIMITS = {
 // 도구의 답은 세션 실행기의 기다림(src/session/tools.ts의 TOOL_WAIT_MS) 안에 닿아야 한다. 이미 쓴 시간이 길면 그만큼 덜 찾는다.
 export const SEARCH_ANSWER_BY_MS = 50_000;
 
-export const SEARCH_REFUSALS = ["unknown_field", "malformed_argument", "input_closed", "origin_not_allowed", "memos_not_kept"] as const;
+// 날짜의 거절은 까닭마다 이름이 다르다. 하나로 묶으면 본체가 앞날, 기록 전, 지운 메모를 "없었다"나 0번으로 옮긴다.
+export const DATE_REFUSALS = ["days_with_dates", "no_such_date", "dates_reversed", "future_date", "before_records", "memos_expired"] as const;
+export const SEARCH_REFUSALS = ["unknown_field", "malformed_argument", "input_closed", "origin_not_allowed", "memos_not_kept", ...DATE_REFUSALS] as const;
 export type SearchRefusal = AdmitRefusal | (typeof SEARCH_REFUSALS)[number];
 
 // 때는 모두 한국 시간이다.
@@ -62,6 +64,22 @@ export interface FoundIncident {
   readonly pr_number: number | null;
   // 끝난 줄의 null은 적힌 결과가 없다는 뜻이다. 성공, 실패, 취소, 실행기가 받지 못하고 닫힌 것이 모두 이 모양이라 어느 쪽으로도 읽지 않는다.
   readonly result: string | null;
+}
+// 기간 안에 시작한 진단의 수. 찾는 낱말과 상관없고, 싣거나 읽는 줄의 상한과도 상관없다. total은 나머지 셋의 합이다.
+export interface IncidentCounts {
+  readonly total: number;
+  readonly with_result: number;
+  readonly without_result: number;
+  // 끝나지 않았거나 끝난 것을 확인하지 못한 것.
+  readonly open: number;
+}
+// 기간을 셈할 때 보는 것. 감독의 시계로 본 오늘(한국 날짜)과, 남은 것이 시작되는 때다.
+interface Span {
+  readonly today: string;
+  // incidents는 장애 색인을 만든 때, memos는 보관 기한이 아직 지나지 않은 가장 이른 때.
+  readonly records_from: string;
+  // 물은 기간이 records_from보다 먼저 시작한다. 기간을 묻지 않았으면 거짓이다.
+  readonly partly_before_records: boolean;
 }
 export interface FoundMemo {
   readonly label: typeof MEMO_LABEL;
@@ -81,8 +99,9 @@ export interface FoundKnowledge {
 }
 type Found =
   // memos_kept: 이 감독이 메모를 보관하는가. 거짓이면 범위 memos는 memos_not_kept로 거절된다. 본체가 부르기 전에 알게 여기 싣는다.
-  | { readonly scope: "incidents"; readonly memos_kept: boolean; readonly found: readonly FoundIncident[] }
-  | { readonly scope: "memos"; readonly found: readonly FoundMemo[] }
+  // counts가 null이면 내줄 수 있는 진단 기록이 기간과 상관없이 하나도 없다. not_shown: 맞는데 found에 싣지 않은 수.
+  | ({ readonly scope: "incidents"; readonly memos_kept: boolean; readonly counts: IncidentCounts | null; readonly not_shown: number; readonly found: readonly FoundIncident[] } & Span)
+  | ({ readonly scope: "memos"; readonly found: readonly FoundMemo[] } & Span)
   | {
       readonly scope: "knowledge";
       readonly revision: string;
@@ -98,7 +117,7 @@ type Found =
 export type SearchAnswer =
   // more: 맞는 것이 더 있다. unseen: 범위 안에 있지만 보지 못했거나 견주지 못한 수. 0이 아니면 "없다"고 말할 수 없다.
   | ({ readonly outcome: "ok"; readonly tool: typeof SEARCH_MEMORY; readonly more: boolean; readonly unseen: number } & Found)
-  | { readonly outcome: "refused"; readonly tool: typeof SEARCH_MEMORY; readonly reason: SearchRefusal; readonly field: string | null }
+  | { readonly outcome: "refused"; readonly tool: typeof SEARCH_MEMORY; readonly reason: SearchRefusal; readonly field: string | null; readonly today?: string; readonly records_from?: string }
   | { readonly outcome: "unknown"; readonly tool: typeof SEARCH_MEMORY };
 type NoAnswer = Exclude<SearchAnswer, { outcome: "ok" }>;
 
@@ -126,7 +145,7 @@ export interface SearchMemory {
 const DAY_MS = 86_400_000;
 const FRONT_DOOR = "front-door";
 const UNKNOWN: NoAnswer = Object.freeze({ outcome: "unknown", tool: SEARCH_MEMORY });
-const refuse = (reason: SearchRefusal, field: string | null = null): NoAnswer => ({ outcome: "refused", tool: SEARCH_MEMORY, reason, field });
+const refuse = (reason: SearchRefusal, field: string | null = null, seen: { readonly today?: string; readonly records_from?: string } = {}): NoAnswer => ({ outcome: "refused", tool: SEARCH_MEMORY, reason, field, ...seen });
 
 // 읽지 못하면 null이다.
 type SearchClock = () => number | null;
@@ -136,6 +155,9 @@ interface Query {
   // 다듬은 낱말. 비었으면 가리지 않고 새것부터다.
   readonly words: readonly string[];
   readonly days: number | null;
+  // 날짜는 오늘을 알아야 가를 수 있어 periodOf가 본다. 없으면 undefined다.
+  readonly from: unknown;
+  readonly to: unknown;
   readonly limit: number;
 }
 
@@ -146,12 +168,13 @@ const inRange = (value: unknown, max: number): value is number => Number.isSafeI
 function wordsOf(value: unknown): readonly string[] | null {
   if (typeof value !== "string" || !value.isWellFormed() || [...value].length > SEARCH_LIMITS.wordsMaxChars) return null;
   const words = value.split(/\s+/u).map(fold).filter((word) => word !== "");
-  return words.length >= 1 && words.length <= SEARCH_LIMITS.wordsMax ? words : null;
+  // 같은 낱말을 두 번 세면 요약에 그 낱말만 든 메모가 앞선다.
+  return words.length >= 1 && words.length <= SEARCH_LIMITS.wordsMax ? [...new Set(words)] : null;
 }
 
 function queryOf(args: unknown, scopes: readonly SearchScope[]): Query | NoAnswer {
   if (!isPlainObject(args)) return refuse("malformed_argument");
-  const { scope = SEARCH_SCOPES[0], words, days, limit = SEARCH_LIMITS.limitDefault, ...others } = args;
+  const { scope = SEARCH_SCOPES[0], words, days, from, to, limit = SEARCH_LIMITS.limitDefault, ...others } = args;
   const [unknownField] = Object.keys(others);
   if (unknownField !== undefined) return refuse("unknown_field", unknownField);
   const known = scopes.find((name) => name === scope);
@@ -160,7 +183,7 @@ function queryOf(args: unknown, scopes: readonly SearchScope[]): Query | NoAnswe
   if (folded === null) return refuse("malformed_argument", "words");
   if (days !== undefined && !inRange(days, SEARCH_LIMITS.daysMax)) return refuse("malformed_argument", "days");
   if (!inRange(limit, SEARCH_LIMITS.limitMax)) return refuse("malformed_argument", "limit");
-  return { scope: known, words: folded, days: days ?? null, limit };
+  return { scope: known, words: folded, days: days ?? null, from, to, limit };
 }
 
 // 낱말마다 어느 줄에든 들어야 맞는 것이다. 줄을 이어 붙여 보지 않는다: 두 줄의 끝과 처음이 한 낱말로 읽힌다.
@@ -170,7 +193,51 @@ const matches = (words: readonly string[], lines: readonly string[]): boolean =>
 };
 
 const kst = (at: number): string => `${new Date(at + 9 * 3_600_000).toISOString().slice(0, 19)}+09:00`;
+const dayOf = (at: number): string => kst(at).slice(0, 10);
 const sizeOf = (text: string): number => [...text].length;
+
+// 찾는 기간: since부터 until 앞까지. until이 null이면 끝이 없다.
+interface Period {
+  readonly today: string;
+  readonly asked: boolean;
+  readonly since: number;
+  readonly until: number | null;
+}
+
+// 한국 날짜의 자정. 함정: Date.parse가 달력에 없는 날을 다음 달로 넘길 수 있어, 읽은 때를 다시 날짜로 적어 견준다.
+function midnightOf(date: unknown): number | "malformed_argument" | "no_such_date" {
+  if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return "malformed_argument";
+  const at = Date.parse(`${date}T00:00:00+09:00`);
+  return Number.isNaN(at) || dayOf(at) !== date ? "no_such_date" : at;
+}
+
+function periodOf({ days, from, to }: Query, now: number): Period | NoAnswer {
+  const today = dayOf(now);
+  const no = (reason: SearchRefusal, field: string): NoAnswer => refuse(reason, field, { today });
+  if (days !== null) {
+    if (from !== undefined || to !== undefined) return no("days_with_dates", "days");
+    return { today, asked: true, since: Math.max(0, now - days * DAY_MS), until: null };
+  }
+  const [first, last] = [from, to].map((date) => (date === undefined ? null : midnightOf(date))) as [ReturnType<typeof midnightOf> | null, ReturnType<typeof midnightOf> | null];
+  if (typeof first === "string") return no(first, "from");
+  if (typeof last === "string") return no(last, "to");
+  if (first !== null && last !== null && first > last) return no("dates_reversed", "from");
+  if (first !== null && first > now) return no("future_date", "from");
+  if (last !== null && last > now) return no("future_date", "to");
+  return { today, asked: first !== null || last !== null, since: Math.max(0, first ?? 0), until: last === null ? null : Math.max(0, last + DAY_MS) };
+}
+
+// 그 시각에 본 메모의 기간: 기간 안인가(within)와 답에 싣는 칸(shown). 기간이 모두 보관 기한 밖이면 거절이다.
+function memoSpanOf(query: Query, now: number): { readonly within: (entry: MemoEntry) => boolean; readonly shown: Span } | NoAnswer {
+  const period = periodOf(query, now);
+  if ("outcome" in period) return period;
+  const { today, asked, since, until } = period;
+  const keptFrom = Math.max(0, now - MEMO_RETENTION_MS);
+  const records_from = kst(keptFrom);
+  // 부탁한 때가 keptFrom인 메모는 지금 만료된다.
+  if (until !== null && until - 1 <= keptFrom) return refuse("memos_expired", null, { today, records_from });
+  return { within: ({ askedAt }) => askedAt >= since && (until === null || askedAt < until), shown: { today, records_from, partly_before_records: asked && since <= keptFrom } };
+}
 
 // 이름은 바깥에서 온 글이라 비밀 검사를 지난 것만 싣는다. 가릴 자리를 짚지 못했으면 이름이 없는 줄로 다룬다.
 function safeName(name: string | null): string | null {
@@ -183,6 +250,8 @@ interface Hit {
   readonly entry: MemoEntry;
   readonly summary: string;
   readonly lines: readonly string[];
+  // 요약에 든 낱말의 수. 많은 것이 앞이고 같으면 새것이 앞이다. 흔한 낱말은 거의 모든 메모의 줄에 있어, 새것부터만 주면 그 낱말을 다룬 메모가 밀려난다.
+  readonly inSummary: number;
 }
 
 // 몫 안에서 요약을 먼저, 그다음 찾는 낱말이 든 줄, 남으면 나머지 줄을 싣는다. 줄은 자르지 않고 통째로만 싣고 원래 차례를 지킨다.
@@ -283,13 +352,17 @@ export function createSearchMemory(deps: SearchMemoryDeps): SearchMemory {
     return origin === "admin" ? { until: input.expiresAt } : refuse("origin_not_allowed");
   }
 
-  const sinceOf = ({ days }: Query, now: number): number => (days === null ? 0 : Math.max(0, now - days * DAY_MS));
-
   function incidents(query: Query, nowAt: SearchClock): SearchAnswer {
     const now = nowAt();
     if (now === null) return UNKNOWN;
-    const read = ledger.peekIncidents({ since: sinceOf(query, now), max: SEARCH_LIMITS.incidentRows });
-    if (!read.known || read.value.held) return UNKNOWN;
+    const period = periodOf(query, now);
+    if ("outcome" in period) return period;
+    const { today, since, until } = period;
+    const read = ledger.peekIncidents({ since, until, max: SEARCH_LIMITS.incidentRows });
+    if (!read.known || read.value.held || read.value.recordsFrom === null) return UNKNOWN;
+    const { total, withResult, withoutResult, open, any, recordsFrom } = read.value;
+    const records_from = kst(recordsFrom);
+    if (until !== null && until <= recordsFrom) return refuse("before_records", null, { today, records_from });
     const rows = read.value.rows.map((row) => ({ ...row, alertName: safeName(row.alertName) }));
     const [searching, nameless] = [query.words.length > 0, rows.filter(({ alertName }) => alertName === null).length];
     const hits = searching ? rows.filter(({ alertName }) => alertName !== null && matches(query.words, [alertName])) : rows;
@@ -303,7 +376,22 @@ export function createSearchMemory(deps: SearchMemoryDeps): SearchMemory {
         result: outcome,
       }),
     );
-    return { outcome: "ok", tool: SEARCH_MEMORY, scope: "incidents", memos_kept: deps.memosKept, found, more: hits.length > found.length, unseen: read.value.total - rows.length + (searching ? nameless : 0) };
+    // 낱말로 찾으면 읽은 줄에서만 맞는지 안다. 읽지 못한 줄은 unseen이다.
+    const notShown = (searching ? hits.length : total) - found.length;
+    return {
+      outcome: "ok",
+      tool: SEARCH_MEMORY,
+      scope: "incidents",
+      memos_kept: deps.memosKept,
+      today,
+      records_from,
+      partly_before_records: period.asked && since < recordsFrom,
+      counts: any ? { total, with_result: withResult, without_result: withoutResult, open } : null,
+      found,
+      not_shown: notShown,
+      more: notShown > 0,
+      unseen: total - rows.length + (searching ? nameless : 0),
+    };
   }
 
   async function memos(facts: ToolCallFacts, owner: string, query: Query, nowAt: SearchClock, waitedMs: number, connected: () => boolean): Promise<SearchAnswer> {
@@ -311,7 +399,8 @@ export function createSearchMemory(deps: SearchMemoryDeps): SearchMemory {
     const from = deps.monoNow();
     const now = nowAt();
     if (now === null) return UNKNOWN;
-    const since = sinceOf(query, now);
+    const asked = memoSpanOf(query, now);
+    if ("outcome" in asked) return asked;
     const listed = listMemos(ledger, now);
     // 폴더를 보지 못하면 색인이 비었어도 없다고 하지 않는다.
     if (listed.status !== "ok" || files.list() === null) return UNKNOWN;
@@ -320,14 +409,16 @@ export function createSearchMemory(deps: SearchMemoryDeps): SearchMemory {
     const [hits, compared, failed]: [Hit[], Set<string>, Set<string>] = [[], new Set(), new Set()];
     let slice = from;
     for (const entry of listed.memos) {
-      if (entry.askedAt < since) continue;
+      if (!asked.within(entry)) continue;
       const at = deps.monoNow();
       // 시계를 읽지 못해도(NaN) 멈추는 쪽이다.
-      if (!(at - from < room) || hits.length > query.limit) break;
+      if (!(at - from < room)) break;
       if (!(at - slice < SEARCH_LIMITS.sliceMs)) {
         await new Promise<void>((resolve) => void deps.setTimer(0, resolve));
         if (ending || !connected()) return UNKNOWN;
         slice = deps.monoNow();
+        // 쉬는 동안 시간이 다 갔을 수 있다.
+        if (!(slice - from < room)) break;
       }
       const read = readMemo(files, entry);
       if (read.status !== "ok") {
@@ -338,7 +429,7 @@ export function createSearchMemory(deps: SearchMemoryDeps): SearchMemory {
       if (read.summary === WITHHELD_SUMMARY) continue;
       compared.add(entry.runId);
       const lines = read.items.map(({ text }) => text);
-      if (matches(query.words, [read.summary, ...lines])) hits.push({ entry, summary: read.summary, lines });
+      if (matches(query.words, [read.summary, ...lines])) hits.push({ entry, summary: read.summary, lines, inSummary: query.words.filter((word) => matches([word], [read.summary])).length });
     }
 
     // 찾는 사이에 정지했거나, 잊었거나, 만료됐을 수 있다. 여기부터 답까지는 쉬지 않는다.
@@ -352,16 +443,21 @@ export function createSearchMemory(deps: SearchMemoryDeps): SearchMemory {
     const end = nowAt();
     if (end === null) return UNKNOWN;
     if (still.until <= end) return refuse("input_closed");
-    const open = new Set(again.memos.filter(({ askedAt, expiresAt }) => askedAt >= since && expiresAt > end).map(({ runId }) => runId));
+    // 찾는 사이에 자정이나 보관 기한을 넘었을 수 있다. 처음의 경계로 답하면 이미 보관 밖인 기간이 "찾지 못했다"로 읽힌다.
+    const span = memoSpanOf(query, end);
+    if ("outcome" in span) return span;
+    const open = new Set(again.memos.filter((entry) => span.within(entry) && entry.expiresAt > end).map(({ runId }) => runId));
     // 해 본 파일을 하나도 읽지 못했으면 폴더를 읽지 못한 것과 같다.
     if (compared.size === 0 && [...failed].some((runId) => open.has(runId))) return UNKNOWN;
-    const alive = hits.filter(({ entry }) => open.has(entry.runId));
+    // 목록이 새것부터이고 정렬이 차례를 지키므로, 수가 같으면 새것이 앞이다.
+    const alive = hits.filter(({ entry }) => open.has(entry.runId)).sort((a, b) => b.inSummary - a.inSummary);
     const picked = alive.slice(0, query.limit);
     const share = Math.min(SEARCH_LIMITS.memoChars, Math.floor(SEARCH_LIMITS.answerChars / Math.max(1, picked.length)));
     return {
       outcome: "ok",
       tool: SEARCH_MEMORY,
       scope: "memos",
+      ...span.shown,
       found: picked.map((hit) => shown(hit, query.words, share)),
       more: alive.length > picked.length,
       unseen: [...open].filter((runId) => !compared.has(runId)).length,
@@ -371,6 +467,7 @@ export function createSearchMemory(deps: SearchMemoryDeps): SearchMemory {
   async function knowledge(facts: ToolCallFacts, owner: string, query: Query, nowAt: SearchClock, waitedMs: number, connected: () => boolean): Promise<SearchAnswer> {
     // 글에는 때가 없다. 조용히 무시하면 그 기간의 글만 찾은 것으로 읽힌다.
     if (query.days !== null) return refuse("malformed_argument", "days");
+    for (const field of ["from", "to"] as const) if (query[field] !== undefined) return refuse("malformed_argument", field);
     // 잇지 않은 감독은 scopes에 이 범위가 없어 여기에 오지 않는다.
     const chosen = await deps.knowledge!.choose(facts.session, SEARCH_ANSWER_BY_MS - waitedMs);
     if (ending || !connected()) return UNKNOWN;

@@ -948,7 +948,15 @@ export const INCIDENT_READ_MAX = 100;
 export interface IncidentPage {
   // source는 그 진단을 부탁한 입력의 접수 출처다. 입력 없이 만든 실행이면 null이다.
   rows: (IncidentDiagnosis & { source: string | null })[];
+  // total은 아래 셋의 합이다. withResult는 결과 검사를 지난 결과가 있는 실행, withoutResult는 그런 결과 없이 닫힌 실행, open은 닫히지 않은 실행이다.
   total: number;
+  withResult: number;
+  withoutResult: number;
+  open: number;
+  // 기간과 상관없이 내줄 수 있는 줄이 하나라도 있는가. 뺀 줄은 여기에도 세지 않는다: 세면 빈 장부와 견줘 뺀 줄이 있다는 것이 드러난다.
+  any: boolean;
+  // 이때부터 시작한 진단은 모두 줄이 있다. 이보다 앞에 시작한 줄은 색인을 만들 때 아직 끝나지 않았던 것뿐이라 rows에도 어느 수에도 없다: 세면 이때부터의 수가 아니게 된다. 색인이 없으면 null이다.
+  recordsFrom: number | null;
   held: boolean;
 }
 
@@ -2386,6 +2394,8 @@ const START_UNREACHABLE_MS = Math.max(limits.RUN_LEASE_MAX_MS, limits.MESSAGE_TT
 // 송신 표식과 닫기 근거를 더한 판. 이 판을 적용하기 전에 시작한 실행은 표식 없이 실렸을 수 있어 닫지 않는다.
 const UNRECEIVED_CLOSURE_VERSION = 6;
 const UNRECEIVED_CLOSURE_FILE = "0006-unreceived-closure.sql";
+// 장애 색인을 만든 판의 이름. 적용 시각이 색인의 시작이다.
+const INCIDENT_FILE = "0019-incident-diagnoses.sql";
 // 관리자 닫기(D-91)가 받는 앞 상태(작업자, 종료 확인 없음). 전이표의 두 줄(unknown_running·stopping → not_started)과 같다.
 // preparing·running은 믿는 임대가 있을 수 있어 받지 않는다: 끊김·답으로 unknown_running이 된 뒤 닫는다.
 const OPERATOR_CLOSABLE: readonly LedgerRunState[] = ["unknown_running", "stopping"];
@@ -6968,19 +6978,31 @@ export class Ledger {
     return (this.#db.query(`SELECT run_id, alert_name, started_at, ended_at, pr_number, outcome FROM incident_diagnoses ${where}`).all(...params) as IncidentRow[]).map(incidentOf);
   }
 
-  // since부터 시작한 줄을 늦게 시작한 것부터 max개까지. 부탁을 취소했거나 그 말을 잊은 진단의 줄은 rows에도 total에도 없다. 같은 세션의 다른 말을
+  // since부터 until 앞까지(null이면 끝까지) 시작한 줄을 늦게 시작한 것부터 max개까지와, 같은 조건의 수. 부탁을 취소했거나 그 말을 잊은 진단의 줄은 rows에도 어느 수에도 없다. 같은 세션의 다른 말을
   // 잊은 것은 보지 않는다: 이 표에는 말에서 온 글이 없다. 실패해도 장부를 고장으로 표시하지 않는다.
-  peekIncidents(query: { since: number; max: number }): Read<IncidentPage> {
-    const v = exact(query, ["since", "max"], "peekIncidents");
+  peekIncidents(query: { since: number; until: number | null; max: number }): Read<IncidentPage> {
+    const v = exact(query, ["since", "until", "max"], "peekIncidents");
     const [since, max] = [count(v.since, "since"), count(v.max, "max")];
+    const until = v.until === null ? Number.MAX_SAFE_INTEGER : count(v.until, "until");
     return this.#peek(() => {
       const held = this.#snapshotHeld();
-      if (!this.#incidents) return { rows: [], total: 0, held };
-      const from = `FROM incident_diagnoses d JOIN runs r ON r.run_id = d.run_id LEFT JOIN inputs i ON i.request_id = r.input_request_id
-        WHERE d.started_at >= ? AND (i.request_id IS NULL OR (i.cancelled_at IS NULL AND i.source_forgotten = 0))`;
-      const rows = this.#db.query(`SELECT d.*, i.source AS source ${from} ORDER BY d.started_at DESC, d.run_id DESC LIMIT ?`).all(since, max) as (IncidentRow & { source: string | null })[];
-      const { n } = this.#db.query(`SELECT COUNT(*) AS n ${from}`).get(since) as { n: number };
-      return { rows: rows.map((row) => ({ ...incidentOf(row), source: row.source })), total: n, held };
+      if (!this.#incidents) return { rows: [], total: 0, withResult: 0, withoutResult: 0, open: 0, any: false, recordsFrom: null, held };
+      const migration = this.#db.query("SELECT applied_at FROM ledger_migrations WHERE name = ?").get(INCIDENT_FILE) as { applied_at: number } | null;
+      const recordsFrom = migration === null ? null : safe(migration.applied_at, "ledger_migrations.applied_at");
+      const visible = `FROM incident_diagnoses d JOIN runs r ON r.run_id = d.run_id LEFT JOIN inputs i ON i.request_id = r.input_request_id
+        WHERE (i.request_id IS NULL OR (i.cancelled_at IS NULL AND i.source_forgotten = 0)) AND d.started_at >= ?`;
+      const from = `${visible} AND d.started_at < ?`;
+      const first = Math.max(since, recordsFrom ?? 0);
+      const rows = this.#db.query(`SELECT d.*, i.source AS source ${from} ORDER BY d.started_at DESC, d.run_id DESC LIMIT ?`).all(first, until, max) as (IncidentRow & { source: string | null })[];
+      const counts = this.#db
+        .query(
+          `SELECT COUNT(*) AS total, COUNT(CASE WHEN d.ended_at IS NULL THEN 1 END) AS open,
+             COUNT(CASE WHEN d.ended_at IS NOT NULL AND r.result_digest IS NOT NULL THEN 1 END) AS withResult,
+             COUNT(CASE WHEN d.ended_at IS NOT NULL AND r.result_digest IS NULL THEN 1 END) AS withoutResult ${from}`,
+        )
+        .get(first, until) as Pick<IncidentPage, "total" | "open" | "withResult" | "withoutResult">;
+      const { any } = this.#db.query(`SELECT EXISTS (SELECT 1 ${visible}) AS any`).get(recordsFrom ?? 0) as { any: number };
+      return { rows: rows.map((row) => ({ ...incidentOf(row), source: row.source })), ...counts, any: any === 1, recordsFrom, held };
     });
   }
 

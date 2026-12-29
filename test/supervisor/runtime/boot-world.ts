@@ -330,11 +330,11 @@ export function executorKey() {
   return { privateKey, raw: rawPublicKey(publicKey) };
 }
 
-// 첫 설치로 만든 뒤 닫은 장부. 조립은 이 경로를 reopen으로 연다.
-export function installedLedger(): { dir: string; path: string } {
+// 첫 설치로 만든 뒤 닫은 장부. 조립은 이 경로를 reopen으로 연다. at은 만든 때다: 감독의 시계보다 뒤면 장애 색인이 그때부터라 그 전의 진단은 찾기의 수와 목록에 들지 않는다.
+export function installedLedger(at = WALL): { dir: string; path: string } {
   const dir = tempDir();
   const path = join(dir, "supervisor.db");
-  const made = openLedger(path, { clock: () => WALL, mode: "create" });
+  const made = openLedger(path, { clock: () => at, mode: "create" });
   if (!made.ok) throw new Error(`장부를 만들지 못했다: ${made.reason}`);
   made.ledger.close();
   return { dir, path };

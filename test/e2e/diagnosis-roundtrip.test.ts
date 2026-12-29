@@ -496,14 +496,19 @@ test("지난 일 찾기: 끝난 진단의 메모를 다음 말의 턴에서 찾�
   const first = await s.sup.front.submit([ask("정상 어제 파드가 왜 다시 떴나"), RESULT, SAY]);
   await said(s.sup, first.jobId);
   await until(() => s.sup.log.all().some((e) => e.event === "memo_keep" && e.fields.outcome === "kept"), "담긴 메모");
-  const asked = await s.sup.front.submit([["search_memory", {}], ["search_memory", { scope: "memos", words: "파드 메모리" }], ["search_memory", { scope: "memos", words: "디스크" }], ["request_reply", { text: "찾아봤다" }]]);
+  const asked = await s.sup.front.submit([["search_memory", {}], ["search_memory", { scope: "memos", words: "파드 메모리" }], ["search_memory", { scope: "memos", words: "디스크" }], ["search_memory", { from: "2020-01-01", to: "2020-01-02" }], ["search_memory", { from: "2020-01-01" }], ["request_reply", { text: "찾아봤다" }]]);
   expect(await said(s.sup, asked.jobId)).toBe("찾아봤다");
   const at = expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+09:00$/);
-  const answer = { outcome: "ok", tool: "search_memory", more: false, unseen: 0 };
+  const span = { today: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/), records_from: at, partly_before_records: false };
+  const answer = { outcome: "ok", tool: "search_memory", more: false, unseen: 0, ...span };
+  const incidents = { ...answer, scope: "incidents", memos_kept: true, counts: { total: 1, with_result: 1, without_result: 0, open: 0 }, not_shown: 0, found: [{ started_at: at, ended_at: at, started_by: "admin", alert_name: null, pr_number: null, result: null }] };
   expect(answers(s.w, "search_memory")).toEqual([
-    { ...answer, scope: "incidents", memos_kept: true, found: [{ started_at: at, ended_at: at, started_by: "admin", alert_name: null, pr_number: null, result: null }] },
+    incidents,
     { ...answer, scope: "memos", found: [{ label: "검증 안 된 메모", asked_at: at, expires_at: at, untrusted_summary: "관찰: 파드 하나가 다시 떴다", untrusted_lines: ["추정: 메모리 상한", "못 본 것: 지난주 로그"], cut: false }] },
     { ...answer, scope: "memos", found: [] },
+    // 날짜는 본체에서 감독까지 그대로 간다. 장부를 열기 전의 날은 0번이 아니라 기록 전이다.
+    { outcome: "refused", tool: "search_memory", reason: "before_records", field: null, today: span.today, records_from: at },
+    { ...incidents, partly_before_records: true },
   ]);
   expect(s.sup.log.all().filter((e) => e.event === "search_memory_tool").map((e) => e.fields)).toEqual([{ linked: true, memos: true }]);
   const log = JSON.stringify(s.sup.log.all());
@@ -518,7 +523,7 @@ test("섞인 판의 지난 일 찾기: 켜지 않은 감독에 켠 본체가 물
     const text = await said(s.sup, input.jobId);
     expect([searchMemory, text.startsWith("password=[masked:")]).toEqual([searchMemory, searchMemory]);
     const refused = (reason: string) => ({ outcome: "refused", tool: "search_memory", reason, field: null });
-    expect(answers(s.w, "search_memory")).toEqual(searchMemory ? [{ outcome: "ok", tool: "search_memory", scope: "incidents", memos_kept: false, found: [], more: false, unseen: 0 }, refused("memos_not_kept")] : [refused("unknown_tool"), refused("unknown_tool")]);
+    expect(answers(s.w, "search_memory")).toEqual(searchMemory ? [{ outcome: "ok", tool: "search_memory", scope: "incidents", memos_kept: false, today: expect.any(String), records_from: expect.any(String), partly_before_records: false, counts: null, not_shown: 0, found: [], more: false, unseen: 0 }, refused("memos_not_kept")] : [refused("unknown_tool"), refused("unknown_tool")]);
     const next = await s.sup.front.submit([["request_reply", { text: "이어서 답한다" }]]);
     expect(await said(s.sup, next.jobId)).toBe("이어서 답한다");
   }
@@ -589,7 +594,7 @@ test("섞인 판의 지식 글: 켜지 않은 감독은 현관에 묻지 않고,
     const s = await scene({ worker: "unregistered", searchMemory: true, ...(knowledge === undefined ? {} : { knowledge }), memory: true, bodyKnowledge: true });
     const input = await s.sup.front.submit([["search_memory", { scope: "knowledge" }], ["search_memory", {}], ["request_reply", { text: "답한다" }]]);
     expect(await said(s.sup, input.jobId)).toBe("답한다");
-    const incidents = { outcome: "ok", tool: "search_memory", scope: "incidents", memos_kept: false, found: [], more: false, unseen: 0 };
+    const incidents = { outcome: "ok", tool: "search_memory", scope: "incidents", memos_kept: false, today: expect.any(String), records_from: expect.any(String), partly_before_records: false, counts: null, not_shown: 0, found: [], more: false, unseen: 0 };
     expect([knowledge, answers(s.w, "search_memory")]).toEqual([knowledge, [knowledge === undefined ? { outcome: "refused", tool: "search_memory", reason: "malformed_argument", field: "scope" } : { outcome: "unknown", tool: "search_memory" }, incidents]]);
     const asks = knowledgeAsks(s.sup).length;
     expect([knowledge, asks > 0, s.sup.log.all().some((e) => e.event.startsWith("knowledge_"))]).toEqual([knowledge, knowledge === true, knowledge === true]);
