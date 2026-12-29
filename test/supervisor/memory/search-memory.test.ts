@@ -6,7 +6,7 @@ import { rmSync, writeFileSync } from "node:fs";
 import { bodySettingsFromArgv, instructionFor } from "../../../src/body/config.ts";
 import type { Result } from "../../../src/contract/v1/index.ts";
 import { VALUE_MAX_BYTES } from "../../../src/contract/session-io/index.ts";
-import type { Ledger } from "../../../src/ledger/index.ts";
+import { type Ledger, loadMigrations } from "../../../src/ledger/index.ts";
 import { TOOL_WAIT_MS } from "../../../src/session/tools.ts";
 import { KNOWLEDGE_SEARCH_TOOL, SEARCH_TOOL } from "../../../src/session/tool-wire.ts";
 import { RECEIPT_WAIT_MS } from "../../../src/supervisor/dispatch/tool-calls.ts";
@@ -18,7 +18,7 @@ import { createMemoKeeper } from "../../../src/supervisor/memos/memos.ts";
 import { WITHHELD_SUMMARY } from "../../../src/supervisor/scheduler/result-release.ts";
 import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
 import { createSharedClock } from "../../../src/supervisor/runtime/shared-clock.ts";
-import { beginSession, digest, id, must, NOW, open, ready, tempDir, tempPath } from "../../ledger/helpers.ts";
+import { beginSession, digest, id, must, NOW, open, ready, startedWorker, tempDir, tempPath } from "../../ledger/helpers.ts";
 import { GITHUB_TOKEN } from "../../secret-scan/plants.ts";
 import { bundleBytes, commitOf, fullPages, type Page, pieceOf } from "../knowledge/bundle.ts";
 import { ask, DAY, diagnosis, forget, HOUR, memoPath, result } from "../memos/memo-world.ts";
@@ -27,9 +27,9 @@ type Ok = Extract<SearchAnswer, { outcome: "ok" }>;
 type Memos = Extract<Ok, { scope: "memos" }>;
 type Incidents = Extract<Ok, { scope: "incidents" }>;
 
-function world({ kept = true, source = "admin" as "admin" | "alert" } = {}) {
-  const [path, dir] = [tempPath(), tempDir()];
-  const time = { now: NOW, mono: 0, perRead: 0 };
+function world({ kept = true, source = "admin" as "admin" | "alert", path = tempPath(), start = NOW } = {}) {
+  const dir = tempDir();
+  const time = { now: start, mono: 0, perRead: 0 };
   // nth가 0이 아니면 그 수만큼 뒤의 장부 읽기 하나만 실패한다.
   const fault = { nth: 0 };
   const seen = { reads: 0, rests: 0, ledgerReads: 0, ledgerClock: 0, commits: 0 };
@@ -329,7 +329,7 @@ test("찾는 동안 벽시계가 만료 정각을 보였다가 돌아가도 만�
   for (const nth of [0, 1, 2, 3]) {
     const w = backward(end - 1);
     w.hook.read = (n) => void (n === 2 && w.steps.push(...Array<number>(nth).fill(end - 1), end, end - 1, end - 1, end - 1));
-    expect([nth, await w.search({ scope: "memos" }, { using: w.using })]).toEqual([nth, { outcome: "ok", tool: SEARCH_MEMORY, scope: "memos", ...memoSpan(end - 1), found: [], more: false, unseen: 0 }]);
+    expect([nth, await w.search({ scope: "memos" }, { using: w.using })]).toEqual([nth, { outcome: "ok", tool: SEARCH_MEMORY, scope: "memos", ...memoSpan(end), found: [], more: false, unseen: 0 }]);
     expect([nth, w.seen.reads, w.steps.length, w.clock.floor()]).toEqual([nth, 2, nth, end - 1]);
   }
   // 묻는 말의 원문도 같다: 찾기 전에 본 만료를 찾은 뒤에 잊지 않는다.
@@ -902,6 +902,55 @@ test("기록이 시작되기 전은 0번이 아니다: 모두 앞이면 거절, 
   };
   expect([await partly(oneDay("2027-01-15")), await partly({ from: "2027-01-10" }), await partly({ to: "2027-01-16" }), await partly({ days: 7 })]).toEqual([[0, true], [1, true], [0, true], [1, true]]);
   expect([await partly(oneDay("2027-01-16")), await partly({ days: 1 }), await partly({})]).toEqual([[0, false], [1, false], [1, false]]);
+});
+
+test("색인을 만들 때 돌고 있던 진단은 기록이 시작된 때보다 먼저 시작했으므로 수에도 목록에도 없다", async () => {
+  const [path, indexed] = [tempPath(), NOW + MINUTE];
+  const migrations = loadMigrations();
+  const old = open(path, { migrations: migrations.slice(0, migrations.findIndex(({ name }) => name === "0019-incident-diagnoses.sql")) });
+  const running = startedWorker(old);
+  old.close();
+  const w = world({ path, start: indexed });
+  const today = oneDay("2027-01-15");
+  const seen = async (args: object) => {
+    const { counts, found, not_shown, unseen, records_from, partly_before_records } = await w.incidents(args);
+    return { counts, started: found.map(({ started_at }) => started_at), not_shown, unseen, records_from, partly_before_records };
+  };
+  const span = { not_shown: 0, unseen: 0, records_from: kst(indexed) };
+  // 줄은 있다. 그 줄만 있으면 내줄 기록이 하나도 없는 장부와 같다.
+  expect(w.ledger.diagnosisIncident({ runId: running.runId })).toMatchObject({ known: true, value: { startedAt: NOW, endedAt: null } });
+  expect([await seen({}), await seen(today)]).toEqual([{ ...span, counts: null, started: [], partly_before_records: false }, { ...span, counts: null, started: [], partly_before_records: true }]);
+  // 닫힌 뒤에도 같다. 기록이 시작된 바로 그때 시작한 진단부터 센다.
+  must(w.ledger.applyReceipt({ action: "receipt_stopped", receiptId: id(), runId: running.runId, exit: "failed", bodyDigest: digest("stopped"), now: indexed }, running.from));
+  const finalize = id();
+  must(w.ledger.recordFinalizeInstruction({ runId: running.runId, requestId: finalize, stopGeneration: 0, now: indexed }));
+  must(w.ledger.applyReceipt({ action: "receipt_cleaned", receiptId: id(), runId: running.runId, instructionRequestId: finalize, bodyDigest: digest("cleaned"), now: indexed }, running.from));
+  w.started({ at: indexed });
+  w.nextSession();
+  for (const [args, partly] of [[{}, false], [today, true], [{ words: "디스크" }, false]] as const)
+    expect([args, await seen(args)]).toEqual([args, { ...span, counts: COUNTS(1, 0), started: "words" in args ? [] : [kst(indexed)], unseen: "words" in args ? 1 : 0, partly_before_records: partly }]);
+});
+
+test("메모를 찾는 사이에 자정을 넘으면 기간의 경계와 오늘을 마지막 시각으로 다시 본다", async () => {
+  const midnight = Date.parse("2027-02-16T00:00:00+09:00");
+  const across = async (args: object) => {
+    const w = world();
+    w.started({ at: on(16, NOON) });
+    w.started({ at: on(17, NOON) });
+    w.time.now = midnight - 100;
+    await w.search();
+    const index = w.ledger.peekMemos.bind(w.ledger);
+    let calls = 0;
+    w.ledger.peekMemos = (query) => {
+      const read = index(query);
+      if ((calls += 1) === 2) w.time.now = midnight;
+      return read;
+    };
+    return w.search({ scope: "memos", ...args });
+  };
+  const span = { today: "2027-02-16", records_from: "2027-01-17T00:00:00+09:00" };
+  expect(await across(oneDay("2027-01-16"))).toEqual({ ...REFUSED("memos_expired"), ...span } as SearchAnswer);
+  expect(await across({ from: "2027-01-16", to: "2027-01-17" })).toMatchObject({ outcome: "ok", ...span, partly_before_records: true, found: [{ asked_at: "2027-01-17T12:00:00+09:00" }], unseen: 0 });
 });
 
 test("메모를 보관하는 기간 밖은 찾지 못한 것이 아니라 기간 밖이다. 일부만 밖이면 표시한다", async () => {

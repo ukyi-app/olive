@@ -955,7 +955,7 @@ export interface IncidentPage {
   open: number;
   // 기간과 상관없이 내줄 수 있는 줄이 하나라도 있는가. 뺀 줄은 여기에도 세지 않는다: 세면 빈 장부와 견줘 뺀 줄이 있다는 것이 드러난다.
   any: boolean;
-  // 이때부터 시작한 진단은 모두 줄이 있다. 이보다 앞의 줄은 색인을 만들 때 아직 끝나지 않았던 것뿐이라 그 기간의 수를 말할 수 없다. 색인이 없으면 null이다.
+  // 이때부터 시작한 진단은 모두 줄이 있다. 이보다 앞에 시작한 줄은 색인을 만들 때 아직 끝나지 않았던 것뿐이라 rows에도 어느 수에도 없다: 세면 이때부터의 수가 아니게 된다. 색인이 없으면 null이다.
   recordsFrom: number | null;
   held: boolean;
 }
@@ -6987,20 +6987,21 @@ export class Ledger {
     return this.#peek(() => {
       const held = this.#snapshotHeld();
       if (!this.#incidents) return { rows: [], total: 0, withResult: 0, withoutResult: 0, open: 0, any: false, recordsFrom: null, held };
+      const migration = this.#db.query("SELECT applied_at FROM ledger_migrations WHERE name = ?").get(INCIDENT_FILE) as { applied_at: number } | null;
+      const recordsFrom = migration === null ? null : safe(migration.applied_at, "ledger_migrations.applied_at");
       const visible = `FROM incident_diagnoses d JOIN runs r ON r.run_id = d.run_id LEFT JOIN inputs i ON i.request_id = r.input_request_id
-        WHERE (i.request_id IS NULL OR (i.cancelled_at IS NULL AND i.source_forgotten = 0))`;
-      const from = `${visible} AND d.started_at >= ? AND d.started_at < ?`;
-      const rows = this.#db.query(`SELECT d.*, i.source AS source ${from} ORDER BY d.started_at DESC, d.run_id DESC LIMIT ?`).all(since, until, max) as (IncidentRow & { source: string | null })[];
+        WHERE (i.request_id IS NULL OR (i.cancelled_at IS NULL AND i.source_forgotten = 0)) AND d.started_at >= ?`;
+      const from = `${visible} AND d.started_at < ?`;
+      const first = Math.max(since, recordsFrom ?? 0);
+      const rows = this.#db.query(`SELECT d.*, i.source AS source ${from} ORDER BY d.started_at DESC, d.run_id DESC LIMIT ?`).all(first, until, max) as (IncidentRow & { source: string | null })[];
       const counts = this.#db
         .query(
           `SELECT COUNT(*) AS total, COUNT(CASE WHEN d.ended_at IS NULL THEN 1 END) AS open,
              COUNT(CASE WHEN d.ended_at IS NOT NULL AND r.result_digest IS NOT NULL THEN 1 END) AS withResult,
              COUNT(CASE WHEN d.ended_at IS NOT NULL AND r.result_digest IS NULL THEN 1 END) AS withoutResult ${from}`,
         )
-        .get(since, until) as Pick<IncidentPage, "total" | "open" | "withResult" | "withoutResult">;
-      const { any } = this.#db.query(`SELECT EXISTS (SELECT 1 ${visible}) AS any`).get() as { any: number };
-      const migration = this.#db.query("SELECT applied_at FROM ledger_migrations WHERE name = ?").get(INCIDENT_FILE) as { applied_at: number } | null;
-      const recordsFrom = migration === null ? null : safe(migration.applied_at, "ledger_migrations.applied_at");
+        .get(first, until) as Pick<IncidentPage, "total" | "open" | "withResult" | "withoutResult">;
+      const { any } = this.#db.query(`SELECT EXISTS (SELECT 1 ${visible}) AS any`).get(recordsFrom ?? 0) as { any: number };
       return { rows: rows.map((row) => ({ ...incidentOf(row), source: row.source })), ...counts, any: any === 1, recordsFrom, held };
     });
   }

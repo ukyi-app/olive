@@ -226,6 +226,18 @@ function periodOf({ days, from, to }: Query, now: number): Period | NoAnswer {
   return { today, asked: first !== null || last !== null, since: Math.max(0, first ?? 0), until: last === null ? null : Math.max(0, last + DAY_MS) };
 }
 
+// 그 시각에 본 메모의 기간: 기간 안인가(within)와 답에 싣는 칸(shown). 기간이 모두 보관 기한 밖이면 거절이다.
+function memoSpanOf(query: Query, now: number): { readonly within: (entry: MemoEntry) => boolean; readonly shown: Span } | NoAnswer {
+  const period = periodOf(query, now);
+  if ("outcome" in period) return period;
+  const { today, asked, since, until } = period;
+  const keptFrom = Math.max(0, now - MEMO_RETENTION_MS);
+  const records_from = kst(keptFrom);
+  // 부탁한 때가 keptFrom인 메모는 지금 만료된다.
+  if (until !== null && until - 1 <= keptFrom) return refuse("memos_expired", null, { today, records_from });
+  return { within: ({ askedAt }) => askedAt >= since && (until === null || askedAt < until), shown: { today, records_from, partly_before_records: asked && since <= keptFrom } };
+}
+
 // 이름은 바깥에서 온 글이라 비밀 검사를 지난 것만 싣는다. 가릴 자리를 짚지 못했으면 이름이 없는 줄로 다룬다.
 function safeName(name: string | null): string | null {
   if (name === null) return null;
@@ -384,14 +396,8 @@ export function createSearchMemory(deps: SearchMemoryDeps): SearchMemory {
     const from = deps.monoNow();
     const now = nowAt();
     if (now === null) return UNKNOWN;
-    const period = periodOf(query, now);
-    if ("outcome" in period) return period;
-    const { today, since, until } = period;
-    const keptFrom = Math.max(0, now - MEMO_RETENTION_MS);
-    const records_from = kst(keptFrom);
-    // 부탁한 때가 keptFrom인 메모는 지금 만료된다.
-    if (until !== null && until - 1 <= keptFrom) return refuse("memos_expired", null, { today, records_from });
-    const within = ({ askedAt }: MemoEntry): boolean => askedAt >= since && (until === null || askedAt < until);
+    const asked = memoSpanOf(query, now);
+    if ("outcome" in asked) return asked;
     const listed = listMemos(ledger, now);
     // 폴더를 보지 못하면 색인이 비었어도 없다고 하지 않는다.
     if (listed.status !== "ok" || files.list() === null) return UNKNOWN;
@@ -400,7 +406,7 @@ export function createSearchMemory(deps: SearchMemoryDeps): SearchMemory {
     const [hits, compared, failed]: [Hit[], Set<string>, Set<string>] = [[], new Set(), new Set()];
     let slice = from;
     for (const entry of listed.memos) {
-      if (!within(entry)) continue;
+      if (!asked.within(entry)) continue;
       const at = deps.monoNow();
       // 시계를 읽지 못해도(NaN) 멈추는 쪽이다.
       if (!(at - from < room) || hits.length > query.limit) break;
@@ -432,7 +438,10 @@ export function createSearchMemory(deps: SearchMemoryDeps): SearchMemory {
     const end = nowAt();
     if (end === null) return UNKNOWN;
     if (still.until <= end) return refuse("input_closed");
-    const open = new Set(again.memos.filter((entry) => within(entry) && entry.expiresAt > end).map(({ runId }) => runId));
+    // 찾는 사이에 자정이나 보관 기한을 넘었을 수 있다. 처음의 경계로 답하면 이미 보관 밖인 기간이 "찾지 못했다"로 읽힌다.
+    const span = memoSpanOf(query, end);
+    if ("outcome" in span) return span;
+    const open = new Set(again.memos.filter((entry) => span.within(entry) && entry.expiresAt > end).map(({ runId }) => runId));
     // 해 본 파일을 하나도 읽지 못했으면 폴더를 읽지 못한 것과 같다.
     if (compared.size === 0 && [...failed].some((runId) => open.has(runId))) return UNKNOWN;
     const alive = hits.filter(({ entry }) => open.has(entry.runId));
@@ -442,9 +451,7 @@ export function createSearchMemory(deps: SearchMemoryDeps): SearchMemory {
       outcome: "ok",
       tool: SEARCH_MEMORY,
       scope: "memos",
-      today,
-      records_from,
-      partly_before_records: period.asked && since <= keptFrom,
+      ...span.shown,
       found: picked.map((hit) => shown(hit, query.words, share)),
       more: alive.length > picked.length,
       unseen: [...open].filter((runId) => !compared.has(runId)).length,

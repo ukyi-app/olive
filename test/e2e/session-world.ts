@@ -139,7 +139,7 @@ export function world(pki = makePki(), switches: BodySwitches = {}) {
   writeFileSync(signingKey, pemOf.priv(keys.session));
   const { hcBin } = installFakes(root, "deliver");
   const model = installFakeModel(root, dirs.relay, switches);
-  const ledger = installedLedger();
+  const ledger = installedLedger(Date.now());
   const results = resultDir();
   const marker = join(root, "marker");
   const podUid = randomUUID();
