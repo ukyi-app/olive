@@ -6,7 +6,7 @@
 //   전체 신호를 쓰는 실제 정리는 bwrap 안의 test/executor/containment.test.ts가 본다.
 import { afterEach, expect, test } from "bun:test";
 import { createHash, createPublicKey } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { instructionFor, UNASSIGNED_PHASE } from "../../src/body/config.ts";
 import { createBriefInbox } from "../../src/executor/brief-inbox.ts";
@@ -16,6 +16,7 @@ import { createExecutorSocket } from "../../src/executor/socket.ts";
 import { ExecutorStore } from "../../src/executor/store.ts";
 import { WorkerExecutor } from "../../src/executor/worker.ts";
 import { limits } from "../../src/contract/v1/index.ts";
+import { SWEEP_EVERY_MS } from "../../src/supervisor/runtime/store-sweeps.ts";
 import { WITHHELD_SUMMARY } from "../../src/supervisor/scheduler/result-release.ts";
 import { createTlsClient } from "../../src/transport/tls-client.ts";
 import { interruptedText } from "../../src/supervisor/frontdoor/blocked-notice.ts";
@@ -115,7 +116,7 @@ function workerExecutor(w: World, port: number, { store, key }: Identity, policy
 }
 
 // 진단을 켠 감독과 세션, 진단 실행기가 모두 붙어 말을 받을 수 있는 상태.
-async function scene(over: { settings?: Partial<typeof SETTINGS>; worker?: "attached" | "absent" | "other_policy" | "other_profile" | "unregistered"; pod?: boolean; disk?: ResultDisk; accountRecord?: boolean; memoKeep?: "on"; searchMemory?: boolean; knowledge?: true; memory?: true; memos?: true; forget?: true; bodyKnowledge?: true; switchingIn?: object; starts?: true } = {}) {
+async function scene(over: { settings?: Partial<typeof SETTINGS>; worker?: "attached" | "absent" | "other_policy" | "other_profile" | "unregistered"; pod?: boolean; disk?: ResultDisk; accountRecord?: boolean; memoKeep?: "on"; searchMemory?: boolean; knowledge?: true; memory?: true; memos?: true; forget?: true; bodyKnowledge?: true; switchingIn?: object; starts?: true; time?: ReturnType<typeof loopbackTime> } = {}) {
   const w = world(undefined, { ...(over.memory === undefined ? {} : { memory: over.memory }), ...(over.memos === undefined ? {} : { memos: over.memos }), ...(over.forget === undefined ? {} : { forget: over.forget }), ...(over.bodyKnowledge === undefined ? {} : { knowledge: over.bodyKnowledge }), ...(over.starts === undefined ? {} : { starts: over.starts }) });
   const storeId = await firstBoot(w);
   const id = await workerIdentity();
@@ -124,7 +125,7 @@ async function scene(over: { settings?: Partial<typeof SETTINGS>; worker?: "atta
   const relay = proxy();
   const port = await relay.listening;
   const boot = async () => {
-    const sup = await supervisor(w, storeId, options, over.disk, undefined, { ...(over.accountRecord === undefined ? {} : { accountRecord: over.accountRecord }), ...(over.memoKeep === undefined ? {} : { memoKeep: over.memoKeep }), ...(over.searchMemory === undefined ? {} : { searchMemory: over.searchMemory }), ...(over.knowledge === undefined ? {} : { knowledge: over.knowledge }), ...(over.starts === undefined ? {} : { replyStart: true }), ...(over.switchingIn === undefined ? {} : { accountRecord: true, accountSwitching: true }) }, over.switchingIn);
+    const sup = await supervisor(w, storeId, options, over.disk, over.time, { ...(over.accountRecord === undefined ? {} : { accountRecord: over.accountRecord }), ...(over.memoKeep === undefined ? {} : { memoKeep: over.memoKeep }), ...(over.searchMemory === undefined ? {} : { searchMemory: over.searchMemory }), ...(over.knowledge === undefined ? {} : { knowledge: over.knowledge }), ...(over.starts === undefined ? {} : { replyStart: true }), ...(over.switchingIn === undefined ? {} : { accountRecord: true, accountSwitching: true }) }, over.switchingIn);
     relay.target.port = sup.port;
     return sup;
   };
@@ -515,6 +516,56 @@ test("지난 일 찾기: 끝난 진단의 메모를 다음 말의 턴에서 찾�
   expect([log.includes("다시 떴"), log.includes("파드 메모리")]).toEqual([false, false]);
   await nextQuestionEnds(s.sup);
 }, 60_000);
+
+test("메모를 보관하는 감독에 잊어 달라고 함: 진단을 부탁하지 않은 같은 세션의 말을 잊어도 새 세션의 찾기에 그 메모가 나오지 않고 파일까지 지워진다. 그 뒤 새 세션의 메모는 남고, 부탁한 말을 잊으면 그것도 지워진다", async () => {
+  const real = loopbackTime();
+  let ahead = 0;
+  const s = await scene({ pod: true, memoKeep: "on", searchMemory: true, memory: true, memos: true, forget: true, time: { ...real, mono: () => real.mono() + ahead } });
+  const logged = (event: string) => s.sup.log.all().filter((e) => e.event === event).map((e) => e.fields);
+  const files = () => readdirSync(join(s.w.results, "memos"));
+  const kept = async (nth: number) => {
+    await until(() => logged("memo_keep").length >= nth, `${nth}번째 메모`);
+    expect(logged("memo_keep")[nth - 1]).toEqual({ runId: expect.any(String), outcome: "kept", reason: null });
+    return logged("memo_keep")[nth - 1]!.runId as string;
+  };
+  const forget = async (jobId: string) => expect(await s.sup.front.statusOf({ job_id: crypto.randomUUID(), source_ref: `originals/${jobId}` }, "source_forgotten")).toMatchObject({ state: "confirmed" });
+  const sweeps = () => logged("store_sweep").filter(({ sweep }) => sweep === "memos");
+  // 정리의 간격은 감독의 단조 시계로 재므로 그것만 민다. 박자의 기한도 이 시계로 재므로 박자가 끝나고 쉬는 사이에 민다.
+  const swept = async (nth: number) => {
+    const from = real.mono() + ahead;
+    await s.sup.log.next((e) => e.event === "beat_time" && (e.fields.startedMs as number) > from, "다음 박자");
+    ahead += SWEEP_EVERY_MS;
+    await until(() => sweeps().length >= nth, `${nth}번째 메모 정리`);
+  };
+  const FIND = ["search_memory", { scope: "memos" }];
+  const found = () => answers(s.w, "search_memory").map(({ outcome, unseen, found }) => [outcome, unseen, (found as { untrusted_summary: string }[]).map((memo) => memo.untrusted_summary)]);
+  const [one, none] = [["ok", 0, ["관찰: 파드 하나가 다시 떴다"]], ["ok", 0, []]];
+
+  const first = await s.sup.front.submit([ask("정상 질문"), RESULT, SAY]);
+  await said(s.sup, first.jobId);
+  const old = await kept(1);
+  const beside = await s.sup.front.submit([FIND, ["request_reply", { text: "찾아봤다" }]]);
+  expect(await said(s.sup, beside.jobId)).toBe("찾아봤다");
+  expect([files(), found()]).toEqual([[old], [one]]);
+
+  await forget(beside.jobId);
+  await until(() => beats(s.sup, "sent").length === 2, "잊은 뒤 새 세션의 session_start", 25_000);
+  expect(beats(s.sup, "stopped").map((e) => e.fields.stops)).toEqual(["input_forgotten:stop_sent"]);
+  const next = await s.sup.front.submit([FIND, ask("정상 다음 질문"), RESULT, SAY]);
+  expect(await said(s.sup, next.jobId)).toContain("관찰: 파드 하나가 다시 떴다");
+  expect(found()).toEqual([one, none]);
+  const fresh = await kept(2);
+  await swept(1);
+  const gone = { sweep: "memos", outcome: "ok", reason: null, deleted: 1, failed: 0, held: 0, refs: null };
+  expect([files(), sweeps()]).toEqual([[fresh], [gone]]);
+  const last = await s.sup.front.submit([FIND, ["request_reply", { text: "다시 찾아봤다" }]]);
+  expect(await said(s.sup, last.jobId)).toBe("다시 찾아봤다");
+  expect(found()).toEqual([one, none, one]);
+
+  await forget(next.jobId);
+  await swept(2);
+  expect([files(), sweeps()]).toEqual([[], [gone, gone]]);
+}, 90_000);
 
 test("섞인 판의 지난 일 찾기: 켜지 않은 감독에 켠 본체가 물으면 unknown_tool이고 대화는 이어진다. 진단 없이 켠 감독은 장애 색인만 찾고 답 글에 비밀 검사를 건다", async () => {
   for (const searchMemory of [false, true]) {
