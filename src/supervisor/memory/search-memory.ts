@@ -168,7 +168,8 @@ const inRange = (value: unknown, max: number): value is number => Number.isSafeI
 function wordsOf(value: unknown): readonly string[] | null {
   if (typeof value !== "string" || !value.isWellFormed() || [...value].length > SEARCH_LIMITS.wordsMaxChars) return null;
   const words = value.split(/\s+/u).map(fold).filter((word) => word !== "");
-  return words.length >= 1 && words.length <= SEARCH_LIMITS.wordsMax ? words : null;
+  // 같은 낱말을 두 번 세면 요약에 그 낱말만 든 메모가 앞선다.
+  return words.length >= 1 && words.length <= SEARCH_LIMITS.wordsMax ? [...new Set(words)] : null;
 }
 
 function queryOf(args: unknown, scopes: readonly SearchScope[]): Query | NoAnswer {
@@ -416,6 +417,8 @@ export function createSearchMemory(deps: SearchMemoryDeps): SearchMemory {
         await new Promise<void>((resolve) => void deps.setTimer(0, resolve));
         if (ending || !connected()) return UNKNOWN;
         slice = deps.monoNow();
+        // 쉬는 동안 시간이 다 갔을 수 있다.
+        if (!(slice - from < room)) break;
       }
       const read = readMemo(files, entry);
       if (read.status !== "ok") {

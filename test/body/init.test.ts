@@ -706,7 +706,7 @@ test("날짜와 횟수의 지시: 찾기를 켠 어느 조합에서도 같은 �
 });
 
 test("다시 찾는 지시: 찾기를 켠 어느 조합에서도 한 줄뿐이고, 찾지 못했다고 하기 전에 한 번만 더 찾으며, 횟수를 물은 말은 다시 찾지 않는다", () => {
-  const AGAIN = "- 찾던 것이 `found`에 없고 `found`가 비었거나 `more`가 true거나 `unseen`이 0이 아니면, 찾지 못했다고 하기 전에 한 번만 더 찾는다. words를 가장 뚜렷한 낱말 하나로 줄이거나 다른 낱말로 바꾸거나, 날짜(from, to)를 넣거나 바꾼다. `today`를 보려고 부른 것은 세지 않는다. 횟수를 물은 것이면 다시 찾지 않는다.";
+  const AGAIN = "- 찾던 것이 `found`에 없으면, 찾지 못했다고 하기 전에 한 번만 더 찾는다. words를 가장 뚜렷한 낱말 하나로 줄이거나 다른 낱말로 바꾸거나, 날짜(from, to)를 넣거나 바꾼다. `today`를 보려고 부른 것은 세지 않는다. 횟수를 물은 것이면 다시 찾지 않는다.";
   for (const on of [{ memory: true }, { memory: true, memos: true }, { memory: true, knowledge: true }, { memory: true, memos: true, knowledge: true, starts: true, remember: true }] as const) {
     const lines = instructionFor(on).split("\n## 지난 일 찾기\n")[1]!.split("\n## ")[0]!.split("\n");
     expect([on, lines.filter((line) => line === AGAIN).length, lines.filter((line) => line.includes("더 찾는다")).length]).toEqual([on, 1, 1]);

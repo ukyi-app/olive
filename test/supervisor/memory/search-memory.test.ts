@@ -441,6 +441,25 @@ test("시간이 모자라면 읽은 것에서만 줄 세우고 나머지는 못 
   expect(w.seen.rests - before).toBe(16);
 });
 
+test("쉬고 돌아왔을 때 시간이 다 갔으면 다음 메모를 읽지 않고, 읽지 않은 것은 못 본 수다", async () => {
+  const w = crowd();
+  await w.search();
+  w.time.perRead = SEARCH_LIMITS.sliceMs;
+  w.hook.rest = () => void (w.time.mono += SEARCH_LIMITS.budgetMs);
+  const before = w.seen.reads;
+  expect(await w.memos({ words: "메모리" })).toMatchObject({ found: [{ untrusted_summary: newest(16)[0] }], more: false, unseen: 16 });
+  expect(w.seen.reads - before).toBe(1);
+});
+
+test("같은 낱말을 되풀이해 넣어도 한 번만 센다: 요약에 든 낱말의 수가 같으면 새것이 앞이다", async () => {
+  const w = world();
+  for (const summary of ["CPU 부하가 높다.", "파드가 다시 떴다."]) {
+    w.done({ summary, items: [{ kind: "finding", text: "관찰: CPU를 많이 쓴 파드다." }] });
+    w.time.now += HOUR;
+  }
+  expect((await w.memos({ words: "CPU cpu 파드" })).found.map(({ untrusted_summary }) => untrusted_summary)).toEqual(["파드가 다시 떴다.", "CPU 부하가 높다."]);
+});
+
 test("긴 메모는 낱말이 든 줄을 먼저 통째로 싣고 잘렸다고 알리며, 답은 값 하나의 상한에 든다", async () => {
   const w = world();
   const items = Array.from({ length: 8 }, (_, i) => ({ kind: "finding", text: `관찰: ${i === 7 ? "찾는것" : "다른것"} ${"가".repeat(480)}` }));
