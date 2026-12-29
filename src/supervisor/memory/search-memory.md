@@ -8,13 +8,13 @@
 
 | 범위(`scope`) | 나오는 것 | 원천 |
 |---|---|---|
-| `incidents`(넣지 않으면 이것) | 진단마다의 시작한 때, 끝난 때, 누가 시작했나, 경보 이름, PR 번호, 결과 | 장부의 `peekIncidents` |
+| `incidents`(넣지 않으면 이것) | 기간 안에 시작한 진단의 수, 진단마다의 시작한 때, 끝난 때, 누가 시작했나, 경보 이름, PR 번호, 결과 | 장부의 `peekIncidents` |
 | `memos` | 30일 안의 진단 메모. **글자로 골라야만 나온다** | `src/supervisor/memos/memos.ts` 의 `listMemos` 와 `readMemo` |
 | `knowledge` | 관리자가 병합한 지식 글. 낱말이 없으면 색인(`INDEX.md`)의 글과 나머지 파일의 경로, 있으면 낱말이 모두 든 파일의 글. **글자로 골라야만 나온다** | `src/supervisor/knowledge/knowledge.ts` 의 `choose`(감독 환경 `OLIVE_KNOWLEDGE`) |
 
 범위를 더하려면 `SEARCH_SCOPES` 와 답의 형 `Found` 에 하나를 더하고, 도구 스키마(`src/session/tool-wire.ts` 의 `SEARCH_TOOL`, 지식 글까지 켠 본체의 것은 `KNOWLEDGE_SEARCH_TOOL`)와 본체 지시(`src/body/config.ts`)를 함께 고친다. 기본 범위는 목록의 첫째다. 검증하지 않은 글을 첫째로 두지 않는다.
 
-나머지 인자는 `words`(찾는 낱말), `days`(지난 며칠), `limit`(개수)이고 모두 없어도 된다. 모르는 칸은 거절한다. `knowledge` 에는 때가 없어 `days` 를 넣으면 거절하고, 낱말이 없으면 `limit` 를 쓰지 않는다. 정규식, SQL, 경로, 실행 ID를 받는 칸을 더하지 않는다: 본체의 모델이 임의의 파일을 고르는 길이 된다.
+나머지 인자는 `words`(찾는 낱말), `days`(지난 며칠), `from` 과 `to`(한국 날짜), `limit`(개수)이고 모두 없어도 된다. 모르는 칸은 거절한다. `knowledge` 에는 때가 없어 `days`, `from`, `to` 를 넣으면 거절하고, 낱말이 없으면 `limit` 를 쓰지 않는다. 정규식, SQL, 경로, 실행 ID를 받는 칸을 더하지 않는다: 본체의 모델이 임의의 파일을 고르는 길이 된다.
 
 **찾는 방식은 부분 일치다.** 전각과 반각, 대소문자, 띄어쓰기를 지운 뒤 견주고, 낱말이 모두 어느 줄엔가 들어 있어야 맞는다. 메모는 요약과 항목, 색인은 경보 이름, 지식 글은 경로와 글의 줄과 견준다. 차례는 새것부터다. 지식 글은 경로가 맞는 파일이 먼저이고 `INDEX.md` 가 맨 뒤다: 색인은 다른 글의 제목을 담아 거의 늘 맞으므로, 앞에 두면 찾는 글의 자리를 차지한다. 이것으로 충분한 까닭은 셋이다.
 
@@ -22,16 +22,42 @@
 - 한국어의 조사는 낱말 뒤에 붙으므로 조사를 뺀 낱말의 부분 일치가 활용을 대부분 덮는다. 지시가 조사를 빼라고 한다.
 - 고르는 쪽이 모델이다. 못 찾으면 낱말을 바꿔 다시 부른다. 뜻이 같은 다른 낱말(예: "디스크"와 "volume")은 잇지 못한다.
 
+## 기간과 횟수
+
+`from` 과 `to` 는 `YYYY-MM-DD` 꼴의 한국 날짜이고 둘 다 그날을 포함한다. 하나만 넣어도 된다. `days`(지금부터 거꾸로 센 24시간의 배수)와 함께 넣으면 거절한다.
+
+**두 범위의 기준이 다르다.** `incidents` 는 진단이 시작한 때(`started_at`), `memos` 는 부탁한 때(`asked_at`)로 가른다. 23:59에 부탁해 00:01에 시작한 진단은 횟수에서는 뒷날, 메모에서는 앞날의 것이다. 그날의 메모를 찾지 못하면 하루 앞도 볼 만하다.
+
+**세는 법:** 시작한 진단마다 하나다(`incident_diagnoses` 의 줄). 결과 없이 끝난 것도 세고, 같은 부탁에서 두 번 시작했으면 둘이다. 시작하기 전에 거둔 것은 줄이 없어 세지 않는다. 시작한 뒤에 작업만 거둔 것(`cancel_worker`)은 부탁한 말이 남아 있으므로 결과 없이 끝난 것으로 센다. 취소했거나 잊은 말의 진단은 세지 않는다.
+
+| `counts` 의 칸 | 세는 것 | 가르는 칸 |
+|---|---|---|
+| `total` | 기간 안에 시작한 진단 전부. 아래 셋의 합 | `incident_diagnoses.started_at` |
+| `with_result` | 결과 검사를 지난 결과가 있는 것 | `ended_at` 이 있고 `runs.result_digest` 가 있다. 이 지문은 `markResult` 가 결과를 받아들일 때만 생기고 그 뒤에도 남는다 |
+| `without_result` | 결과 없이 닫힌 것 | `ended_at` 이 있고 `runs.result_digest` 가 없다 |
+| `open` | 끝나지 않았거나 끝난 것을 확인하지 못한 것 | `ended_at` 이 없다 |
+
+- **결과를 냈다는 것은 원인을 찾았다는 뜻이 아니다.** 진단은 모델이 답하지 못해도 메모를 낸다(`src/diagnosis/diagnosis.md`). `found` 의 `result` 는 다른 칸(PR의 결과)이다.
+- **낱말과 상관없다.** `counts` 는 `words` 를 넣어도 기간 전체의 수다. 견주기는 비밀 검사를 지난 이름을 접어서 하므로 장부가 셀 수 없다. `not_shown` 은 맞는데 싣지 않은 수라 낱말로 찾으면 맞은 것만 센다.
+- **상한과 상관없다.** 장부의 COUNT라 싣는 수(`limit`)와 읽는 줄(`incidentRows`)이 늘거나 줄어도 같다. 줄과 수는 같은 읽기 안에서 나온다.
+- **뺀 것이 있다는 것을 드러내지 않는다.** 취소했거나 잊은 말의 진단은 `counts`, `not_shown`, `unseen`, `found`, 기록이 있는지의 판정(`counts` 가 null) 어디에도 들지 않는다. 답은 그 진단이 처음부터 없던 장부의 것과 바이트까지 같다. 칸을 더할 때 지킨다.
+
+**기록이 시작된 때(`records_from`)는 이관 기록에서 읽는다.** `ledger_migrations` 에 적힌 `0019-incident-diagnoses.sql` 의 적용 시각이다. 새 장부면 장부를 연 때다. 그때부터 시작한 진단은 트리거가 빠짐없이 줄을 만들고, 그때 이미 끝나 있던 진단은 채우지 않았다. 가장 이른 줄의 때를 쓰지 않는다: 진단이 없던 날과 기록이 없던 날이 갈리지 않는다. `memos` 의 `records_from` 은 지금에서 보관 기한(`MEMO_RETENTION_MS`)을 뺀 때다.
+
+**오늘(`today`)은 감독의 시계로 본 한국 날짜다.** 본체에는 믿을 날짜가 없다: 입력에 때가 없고, 본체 init은 Claude에 시간대를 넘기지 않아 Claude Code가 스스로 넣는 날짜가 한국 날짜와 하루 어긋날 수 있다. 그래서 두 범위의 답과 날짜 거절에 싣고, 지시는 "어제" 같은 말이면 날짜 없이 한 번 불러 이 칸을 보게 한다. 기간에 오늘이 들면 그 하루는 아직 끝나지 않았다.
+
 ## 답
 
 ```text
-{ outcome: "ok", tool, scope: "incidents", memos_kept, found: [{ started_at, ended_at, started_by, alert_name, pr_number, result }], more, unseen }
-{ outcome: "ok", tool, scope: "memos", found: [{ label, asked_at, expires_at, untrusted_summary, untrusted_lines, cut }], more, unseen }
+{ outcome: "ok", tool, scope: "incidents", memos_kept, today, records_from, partly_before_records, counts: { total, with_result, without_result, open } | null, found: [{ started_at, ended_at, started_by, alert_name, pr_number, result }], not_shown, more, unseen }
+{ outcome: "ok", tool, scope: "memos", today, records_from, partly_before_records, found: [{ label, asked_at, expires_at, untrusted_summary, untrusted_lines, cut }], more, unseen }
 { outcome: "ok", tool, scope: "knowledge", revision, fresh, stale_reason, found: [{ label, revision, path, text }], paths, left_out: [{ path, reason }], more, unseen }
-{ outcome: "refused", tool, reason, field }
+{ outcome: "refused", tool, reason, field, today?, records_from? }
 { outcome: "unknown", tool }
 ```
 
+- **`counts` 가 null:** 내줄 수 있는 진단 기록이 기간과 상관없이 하나도 없다. 0번이 아니다.
+- **`partly_before_records`:** 물은 기간이 `records_from` 보다 먼저 시작한다. 그 앞은 모른다. 기간을 넣지 않았으면 거짓이다.
 - **색인의 빈 `result`:** `ended_at` 이 있으면 장부에서 닫힌 진단이고 적힌 결과가 없다는 뜻이다. 실제로 조사했거나 작업자가 멈췄다는 뜻은 아니다. 결과는 고친 PR의 병합이 관측될 때만 차고 끝난 까닭은 싣지 않으므로, 성공, 실패, 취소, 실행기가 받지 못하고 닫힌 것이 모두 이 모양이다. `ended_at` 이 null이면 아직 끝나지 않았거나 끝난 것을 확인하지 못한 진단이다. 본체의 지시가 둘을 갈라 말하게 한다.
 - **`memos_kept`:** 이 감독이 메모를 보관하는가다. 범위 `memos` 를 `memos_not_kept` 로 거절하는 판정과 같은 값이고 `incidents` 의 `ok` 답에만 있다. 본체의 지시는 닫힌 진단의 결과를 물었을 때 이 칸이 참일 때만 `memos` 를 찾게 한다. 거짓이어도 보관하지 않는다는 말은 붙이지 않는다.
 - **메모의 표시:** 항목마다 `label`("검증 안 된 메모"), 부탁한 때, 만료되는 때가 늘 있다. 글은 `untrusted_` 로 시작하는 두 칸에만 있다. 모델이 옮겨 적은 남의 글일 수 있다.
@@ -51,7 +77,7 @@
 | 무엇 | 상한 | 넘으면 |
 |---|---|---|
 | 낱말 | `wordsMaxChars` 글자, `wordsMax` 개 | `malformed_argument` |
-| 기간, 개수 | `daysMax`, `limitMax`(넣지 않으면 `limitDefault`) | `malformed_argument` |
+| `days`, 개수 | `daysMax`, `limitMax`(넣지 않으면 `limitDefault`) | `malformed_argument` |
 | 한 번에 읽는 색인의 줄 | `incidentRows` | 나머지는 `unseen` |
 | 한 번에 읽는 메모 | 보관 상한(`MEMO_MAX_COUNT`)과 `budgetMs` | 나머지는 `unseen` |
 | 쉬지 않고 읽는 시간 | `sliceMs` | 이벤트 루프에 넘겼다가 잇는다 |
@@ -80,6 +106,12 @@
 | 지식 글을 새로 읽지 못했고 앞 판도 없다. 감독이 다시 뜬 뒤 복원이 끝나지 않았다 | `unknown` |
 | 경보로 시작한 턴이다 | `origin_not_allowed` |
 | 처리 중인 말을 거뒀거나 잊었거나 원문이 만료됐다 | `input_closed` |
+| 물은 기간이 모두 색인이 시작되기 전이다 | `before_records`. `today` 와 `records_from` 을 싣는다 |
+| 물은 기간이 모두 메모의 보관 기한 밖이다 | `memos_expired`. `today` 와 `records_from` 을 싣는다 |
+| 물은 기간의 일부가 그렇다 | `ok`, `partly_before_records` 가 참 |
+| 진단 기록이 하나도 없다 | `ok`, `counts` 가 null |
+| `days` 와 날짜를 함께 넣었다, `from` 이 `to` 보다 뒤다, 달력에 없는 날짜, 앞날 | `days_with_dates`, `dates_reversed`, `no_such_date`, `future_date`. `field` 와 `today` 를 싣는다 |
+| 날짜의 꼴이 다르다 | `malformed_argument` 에 `field` 가 `from` 이나 `to`. `today` 를 싣는다 |
 | 인자가 틀렸다 | `unknown_field`, `malformed_argument`(`field` 에 칸 이름) |
 | 정지, 세션 교체, 처리 중이 아닌 말 | 다른 도구와 같은 이름(`src/supervisor/scheduler/tools.ts`) |
 
@@ -113,6 +145,13 @@
 | 끔 또는 앞 판(이 범위를 모름) | 켬 | `malformed_argument` 에 `field` 가 `scope`. 본체의 지시가 지식 글을 확인하지 못했다고 읽게 한다 |
 | 켬. 현관이 이 묻기를 모름 | 켬 | 시간 초과라 `unknown` |
 
+날짜(`from`, `to`)와 `counts` 는 감독을 먼저 올리고 본체를 뒤에 올린다. 되돌릴 때는 본체가 먼저다. 어느 차례로 섞여도 대화는 이어진다.
+
+| 감독 | 본체 | 날짜로 횟수를 물으면 |
+|---|---|---|
+| 앎 | 앞 판 | 본체가 날짜 칸을 모른다. 늘어난 답의 칸은 그대로 모델에 간다: 답의 모양을 검사하는 자리가 없다 |
+| 앞 판 | 앎 | `unknown_field` 에 `field` 가 `from` 이나 `to`. 본체의 지시는 날짜를 빼고 다시 부르지 않고 그 기간은 찾지 못했다고 하게 한다. 날짜 없이 부른 답에는 `counts` 와 `today` 가 없고, 지시는 칸이 없으면 몇 번인지 모른다고 하게 한다 |
+
 칸 `memos_kept` 는 앞 판의 감독이 싣지 않는다. 본체의 지시는 닫힌 진단의 결과가 비었을 때 이 칸이 참일 때만 메모를 더 찾게 하므로, 칸이 없으면 장애 색인의 결과에서 메모로 이어 찾지 않는다. 처음부터 범위 `memos` 로 묻는 것은 이 칸과 상관없다. 앞 판의 본체는 이 칸을 보지 않는다.
 
 세션 실행기는 도구의 이름만 보고 범위는 보지 않는다. 앞 판이 `search_memory` 자체를 모르면 감독에 나르지 않고 `unknown_tool` 로 답한다. 이름을 아는 판이면 범위 `knowledge` 를 몰라도 감독까지 나르고, 찾기를 켰지만 이 범위는 켜지 않았거나 모르는 감독이 `malformed_argument`(`field: "scope"`)로 거절한다. 그래서 감독, 세션 실행기, 본체의 이미지가 모두 이 판이 된 뒤에 인자를 더한다. 앞 판의 본체 init은 모르는 인자(`search-memory`, `memos`, `knowledge`)를 받으면 81로 끝난다: 이미지를 되돌리기 전에 인자부터 뺀다.
@@ -120,6 +159,8 @@
 ## 남는 한계
 
 - 한 세션이 찾기를 여럿 함께 부르면 저마다 `sliceMs` 씩 읽는다. 사이에 다른 일이 끼지만 박자가 그만큼 늦어진다.
+- 사본에서 되살린 장부에는 사본을 뜬 뒤 되살리기까지의 진단이 없다. 그 기간의 횟수는 실제보다 적고, 답에는 그 표시가 없다.
+- 색인을 만들 때 아직 끝나지 않았던 진단은 `records_from` 보다 먼저 시작한 줄로 남는다. 날짜 없이 찾으면 나오고 그 수에도 들지만, 그 앞의 기간만 물으면 `before_records` 다.
 - 되살린 장부가 모르는 잊기는 다시 받기 전까지 반영되지 않는다(`src/ledger/ledger.md` "진단 메모의 색인").
 - 이미 답에 실려 나간 글은 거두지 못한다. 대화에 남은 글의 삭제는 현관의 일이다.
 - 도구의 답은 기록에 남기지 않는다. 남는 것은 `tool_call` 의 이름과 끝난 꼴, 기동의 `search_memory_tool`(이었는가, 메모를 찾는가)이다. 지식 글의 기록은 `src/supervisor/knowledge/knowledge.md` 에 있다.

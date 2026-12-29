@@ -21,7 +21,7 @@ import { DAILY_ROTATION } from "../../src/supervisor/dispatch/session-loop.ts";
 import { TOOL_CALL_REFUSALS } from "../../src/supervisor/dispatch/tool-calls.ts";
 import { replyContent } from "../../src/supervisor/frontdoor/reply-candidates.ts";
 import { REPLY_TOOL_REFUSALS, REQUEST_REPLY } from "../../src/supervisor/frontdoor/reply-tool.ts";
-import { createSearchMemory, type FoundKnowledge, KNOWLEDGE_LABEL, MEMO_LABEL, SEARCH_LIMITS, SEARCH_REFUSALS, SEARCH_SCOPES, type FoundIncident, type FoundMemo, type SearchAnswer, type SearchMemoryDeps } from "../../src/supervisor/memory/search-memory.ts";
+import { createSearchMemory, type FoundKnowledge, KNOWLEDGE_LABEL, MEMO_LABEL, SEARCH_LIMITS, SEARCH_REFUSALS, SEARCH_SCOPES, type FoundIncident, type FoundMemo, type IncidentCounts, type SearchAnswer, type SearchMemoryDeps } from "../../src/supervisor/memory/search-memory.ts";
 import { MEMO_RETENTION_MS } from "../../src/ledger/memos.ts";
 import { createReplyWiring, type ReplyWiringDeps } from "../../src/supervisor/runtime/reply-tool-wiring.ts";
 import { diagnosisToolPolicy } from "../../src/supervisor/runtime/diagnosis-assign.ts";
@@ -647,7 +647,7 @@ test("지난 일 찾기의 지시: 범위, 표시, 거절의 이름이 감독의
   expect([MEMO_MARK, KNOWLEDGE_MARK]).toEqual([MEMO_LABEL, KNOWLEDGE_LABEL]);
   for (const scope of SEARCH_SCOPES) expect(section).toContain(`"${scope}"`);
   expect(section).toContain(`지난 ${MEMO_RETENTION_MS / 86_400_000}일 안에 끝난 진단의 메모`);
-  const fields: readonly (keyof FoundIncident | keyof FoundMemo | keyof FoundKnowledge | keyof Extract<SearchAnswer, { scope: "incidents" }> | keyof Extract<SearchAnswer, { scope: "knowledge" }> | keyof Extract<SearchAnswer, { outcome: "ok" }>)[] = ["path", "paths", "revision", "fresh", "left_out", "scope", "memos_kept", "alert_name", "label", "asked_at", "expires_at", "cut", "ended_at", "result", "more", "unseen", "found"];
+  const fields: readonly (keyof FoundIncident | keyof FoundMemo | keyof FoundKnowledge | keyof Extract<SearchAnswer, { scope: "incidents" }> | keyof Extract<SearchAnswer, { scope: "knowledge" }> | keyof Extract<SearchAnswer, { outcome: "ok" }> | keyof IncidentCounts)[] = ["today", "records_from", "partly_before_records", "counts", "total", "with_result", "without_result", "open", "path", "paths", "revision", "fresh", "left_out", "scope", "memos_kept", "alert_name", "label", "asked_at", "expires_at", "cut", "ended_at", "result", "more", "unseen", "found"];
   const real: readonly string[] = [...TOOL_NAMES, ...TOOL_CALL_REFUSALS, ...SEARCH_REFUSALS, ...fields, "unknown", "field", "reason"];
   expect(namesIn(section).filter((name) => !real.includes(name))).toEqual([]);
   // 인자를 고치라는 두 거절과 닫힌 말의 거절까지, 이 도구만 내는 거절에는 할 말이 있다(input_closed는 답도 나가지 않는 말이라 그 밖의 거절로 둔다).
@@ -667,11 +667,42 @@ test("지난 일 찾기의 지시: 범위, 표시, 거절의 이름이 감독의
   expect(ended).not.toContain("보관하지 않");
   expect(open).toContain("아직 끝나지 않았거나 끝난 것을 확인하지 못한 진단");
   expect(open).not.toContain("닫힌 진단");
-  for (const part of ["한 번만 한다", "조사한 수가 아니라 맡긴 진단의 수로 말한다"]) expect(line("같은 모양이 여러 건이면"), part).toContain(part);
+  expect(line("같은 모양이 여러 건이면")).toEndWith("한 번만 한다.");
   expect(line("`more`가 true면")).toContain("없다고 말하지 않는다");
   expect(line("오류나 모름")).toContain("읽지 못해 모른다고 하고, 없다고 말하지 않는다");
   expect(line("`memos_not_kept`")).toContain("찾았는데 없는 것과 다르다");
   expect(line("`origin_not_allowed`")).toContain("경보에서 온 말로는 찾지 않는다");
+});
+
+test("날짜와 횟수의 지시: 찾기를 켠 어느 조합에서도 같은 줄이고, 횟수는 counts로만 말하며, 오늘은 감독의 답에서 보고, 0번과 모름을 가른다", () => {
+  const combos = [{ memory: true }, { memory: true, memos: true }, { memory: true, knowledge: true }, { memory: true, memos: true, knowledge: true, starts: true, remember: true }] as const;
+  const wanted: readonly (readonly [start: string, parts: readonly string[]])[] = [
+    ["넣지 않으면 scope는", ["몇 번 진단했는지 물으면 이 대화에 보이는 진단을 세지 않고 여기서 찾는다"]],
+    ["원인이나 내용을 물으면", ['scope에 "memos"를', "메모의 수를 진단한 횟수로 말하지 않는다"]],
+    ["기간을 물으면", ["from과 to에 한국 날짜(YYYY-MM-DD)", "둘 다 그날을 포함", "days와 함께 넣지 않는다", '"incidents"는 진단이 시작한 날, "memos"는 부탁한 날']],
+    ['"어제"', ["먼저 같은 scope를 날짜 없이 한 번 불러 답의 `today`", "다른 데서 본 오늘 날짜는 쓰지 않는다"]],
+    ["몇 번인지 물으면", ["`found`를 세지 않고 `counts`로 답한다", "words에 맞는 것의 수가 아니다", "차례로 `total`, `with_result`, `without_result`다", "`open`이 0이 아니면", "`unseen`은 이 수와 상관없다"]],
+    ["`total`이 0이면", ["0번이라고 한다", "`counts`가 null이면", "칸이 없어도 모른다고 한다", "이 둘은 0번이 아니다"]],
+    ["기간에 `today`가 들면", ["오늘은 지금까지의 것", "`records_from`부터의 것만 남아 있고 그 전은 모른다"]],
+    ["`before_records`", ["0번이라거나 없었다고 하지 않는다"]],
+    ["`memos_expired`", ["보관하는 기간(`records_from`부터) 밖", "찾았는데 없는 것과 다르다"]],
+    ["`future_date`", ["아직 오지 않은 날"]],
+    ["`no_such_date`", ["달력에 없는 날짜"]],
+    // 날짜를 모르는 앞 판의 감독이다. 칸을 고쳐 다시 부르라는 줄을 따르면 날짜 없는 목록을 그날의 것으로 센다.
+    ["`unknown_field`에 `field`가 from이나 to", ["날짜를 빼거나 days로 바꿔 다시 부르지 않고", "찾지 못했다고 한다"]],
+  ];
+  for (const on of combos) {
+    const lines = instructionFor(on).split("\n## 지난 일 찾기\n")[1]!.split("\n## ")[0]!.split("\n");
+    for (const [start, parts] of wanted) {
+      const found = lines.filter((line) => line.startsWith(`- ${start}`));
+      expect([on, start, found.length]).toEqual([on, start, 1]);
+      for (const part of parts) expect(found[0], part).toContain(part);
+    }
+    const [first, answer] = [lines.findIndex((line) => line.startsWith("- `unknown_field`에")), lines.findIndex((line) => line.includes("그 밖의 `unknown_field`"))];
+    expect([on, first >= 0 && first < answer]).toEqual([on, true]);
+    // 봇은 짧은 답에 이 말끝이 있으면 답인지 모르는 글로 센다.
+    for (const ending of ["할게요", "하겠습니다"]) expect([on, lines.some((line) => line.includes(ending))]).toEqual([on, false]);
+  }
 });
 
 test("공개 PR 리뷰의 지시: 상태와 현관의 거절마다 할 말이 있고 이름은 모두 감독에 있으며, 판정이 나온 리뷰만 PR에 달아 달라고 부탁하고, 달렸는지 모르는 것을 달았다거나 승인이라고 말하지 않게 하고, 다시 맡기는 것은 둘뿐이다", async () => {

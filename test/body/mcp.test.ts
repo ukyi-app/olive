@@ -135,9 +135,9 @@ test("지식 글 찾기를 켜지 않은 본체의 목록에는 지식 글 이�
     expect(others(on)).toEqual(others(off));
     const [narrow, wide] = [off, on].map(({ tools }) => tools.find(({ name }) => name === "search_memory")!) as [Listed, Listed];
     expect([narrow, wide].map((tool) => tool.inputSchema.properties.scope!.enum)).toEqual([["incidents", "memos"], ["incidents", "memos", "knowledge"]]);
-    const described = ({ inputSchema: { properties } }: Listed) => [properties.scope!.description, properties.days!.description];
-    const [scope, days] = described(narrow);
-    expect(described(wide)).toEqual([`${scope} knowledge는 관리자가 병합한 절차와 배운 것의 글이고, words를 빼면 색인과 파일 목록이 나온다.`, `${days} knowledge에는 넣지 않는다.`]);
+    const described = ({ inputSchema: { properties } }: Listed) => [properties.scope!.description, ...["days", "from", "to"].map((name) => properties[name]!.description)];
+    const [scope, ...periods] = described(narrow);
+    expect(described(wide)).toEqual([`${scope} knowledge는 관리자가 병합한 절차와 배운 것의 글이고, words를 빼면 색인과 파일 목록이 나온다.`, ...periods.map((period) => `${period} knowledge에는 넣지 않는다.`)]);
     // 설명과 범위를 빼면 두 도구의 꼴은 같다.
     const shape = ({ inputSchema }: Listed) => ({ ...inputSchema, properties: Object.entries(inputSchema.properties).map(([key, { enum: _, description: __, ...rest }]) => [key, rest]) });
     expect(shape(wide)).toEqual(shape(narrow));

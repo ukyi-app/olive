@@ -362,7 +362,7 @@
 |---|---|
 | `diagnosisIncident({ runId })` | 그 진단 실행의 줄 하나. 시작하지 않은 실행, 진단이 아닌 실행, 모르는 실행은 `null` |
 | `recentDiagnosisIncidents({ alertName, limit })` | 그 이름의 줄을 늦게 시작한 것부터 `limit`개까지(1~`INCIDENT_READ_MAX`). 이름이 빈 줄은 나오지 않는다 |
-| `peekIncidents({ since, max })` | `since` 부터 시작한 줄을 늦게 시작한 것부터 `max` 개까지(`rows`, 부탁한 입력의 `source` 를 더한다), 같은 조건의 줄 수(`total`), 사본의 대조가 끝나지 않았는가(`held`). 거뒀거나 잊은 말의 진단은 `rows` 에도 `total` 에도 없다. 실패해도 장부를 고장으로 표시하지 않는다 |
+| `peekIncidents({ since, until, max })` | `since` 부터 `until` 앞까지(null이면 끝까지) 시작한 줄을 늦게 시작한 것부터 `max` 개까지(`rows`, 부탁한 입력의 `source` 를 더한다), 같은 조건의 줄 수(`total`)와 그것을 나눈 셋(`withResult`, `withoutResult`, `open`: `ended_at` 과 `runs.result_digest` 로 가른다), 기간과 상관없이 내줄 줄이 있는가(`any`), 색인이 시작된 때(`recordsFrom`: 판 19의 적용 시각), 사본의 대조가 끝나지 않았는가(`held`). 거뒀거나 잊은 말의 진단은 `rows` 에도 어느 수에도, `any` 에도 없다. 실패해도 장부를 고장으로 표시하지 않는다 |
 
 ## 계정 상태(판 20)
 
