@@ -249,6 +249,8 @@ interface Hit {
   readonly entry: MemoEntry;
   readonly summary: string;
   readonly lines: readonly string[];
+  // 요약에 든 낱말의 수. 많은 것이 앞이고 같으면 새것이 앞이다. 흔한 낱말은 거의 모든 메모의 줄에 있어, 새것부터만 주면 그 낱말을 다룬 메모가 밀려난다.
+  readonly inSummary: number;
 }
 
 // 몫 안에서 요약을 먼저, 그다음 찾는 낱말이 든 줄, 남으면 나머지 줄을 싣는다. 줄은 자르지 않고 통째로만 싣고 원래 차례를 지킨다.
@@ -409,7 +411,7 @@ export function createSearchMemory(deps: SearchMemoryDeps): SearchMemory {
       if (!asked.within(entry)) continue;
       const at = deps.monoNow();
       // 시계를 읽지 못해도(NaN) 멈추는 쪽이다.
-      if (!(at - from < room) || hits.length > query.limit) break;
+      if (!(at - from < room)) break;
       if (!(at - slice < SEARCH_LIMITS.sliceMs)) {
         await new Promise<void>((resolve) => void deps.setTimer(0, resolve));
         if (ending || !connected()) return UNKNOWN;
@@ -424,7 +426,7 @@ export function createSearchMemory(deps: SearchMemoryDeps): SearchMemory {
       if (read.summary === WITHHELD_SUMMARY) continue;
       compared.add(entry.runId);
       const lines = read.items.map(({ text }) => text);
-      if (matches(query.words, [read.summary, ...lines])) hits.push({ entry, summary: read.summary, lines });
+      if (matches(query.words, [read.summary, ...lines])) hits.push({ entry, summary: read.summary, lines, inSummary: query.words.filter((word) => matches([word], [read.summary])).length });
     }
 
     // 찾는 사이에 정지했거나, 잊었거나, 만료됐을 수 있다. 여기부터 답까지는 쉬지 않는다.
@@ -444,7 +446,8 @@ export function createSearchMemory(deps: SearchMemoryDeps): SearchMemory {
     const open = new Set(again.memos.filter((entry) => span.within(entry) && entry.expiresAt > end).map(({ runId }) => runId));
     // 해 본 파일을 하나도 읽지 못했으면 폴더를 읽지 못한 것과 같다.
     if (compared.size === 0 && [...failed].some((runId) => open.has(runId))) return UNKNOWN;
-    const alive = hits.filter(({ entry }) => open.has(entry.runId));
+    // 목록이 새것부터이고 정렬이 차례를 지키므로, 수가 같으면 새것이 앞이다.
+    const alive = hits.filter(({ entry }) => open.has(entry.runId)).sort((a, b) => b.inSummary - a.inSummary);
     const picked = alive.slice(0, query.limit);
     const share = Math.min(SEARCH_LIMITS.memoChars, Math.floor(SEARCH_LIMITS.answerChars / Math.max(1, picked.length)));
     return {

@@ -389,6 +389,58 @@ test("상한만큼만 새것부터 주고 더 있으면 more다. 기간 밖은 �
   expect(page).toMatchObject({ known: true, value: { total: 7, rows: [{}, {}, {}] } });
 });
 
+// 메모 17개. 모두 줄에 "메모리"와 "파드", "많이"가 있고, 새것부터 11번째 하나만 요약이 그 낱말들의 것이다.
+const WANTED = "메모리를 가장 많이 쓰는 파드는 web-0이다.";
+const crowd = () => {
+  const w = world();
+  const runs = Array.from({ length: 17 }, (_, i) => {
+    w.time.now = NOW + i * HOUR;
+    return w.done({ summary: i === 6 ? WANTED : `진단 ${i}: 디스크가 찼다.`, items: [{ kind: "finding", text: "관찰: 파드의 메모리는 그대로이고 로그가 많이 늘었다." }] });
+  });
+  const summaries = async (args: object, options = {}) => (await w.memos(args, options)).found.map(({ untrusted_summary }) => untrusted_summary);
+  return { ...w, wanted: runs[6]!, summaries };
+};
+const newest = (...numbers: number[]) => numbers.map((i) => `진단 ${i}: 디스크가 찼다.`);
+
+test("흔한 낱말로 찾아도 요약이 그 낱말의 것인 메모가 첫째이고 나머지는 새것부터다. 기간 안의 메모를 모두 견준다", async () => {
+  const w = crowd();
+  for (const words of ["메모리", "메모리 파드", "메모리 파드 많이"]) {
+    expect([words, await w.summaries({ words })]).toEqual([words, [WANTED, ...newest(16, 15, 14, 13)]]);
+    expect([words, await w.summaries({ words, limit: 1 })]).toEqual([words, [WANTED]]);
+    expect([words, await w.memos({ words })]).toMatchObject([words, { more: true, unseen: 0 }]);
+  }
+  // 요약에 든 낱말이 더 많은 것이 앞이다: 새것의 요약에 하나만 있어도 둘 다 있는 것을 앞서지 않는다.
+  w.time.now = NOW + 17 * HOUR;
+  w.done({ summary: "메모리 압박은 없다.", items: [{ kind: "finding", text: "관찰: 파드가 다시 떴다." }] });
+  w.nextSession();
+  expect((await w.summaries({ words: "메모리 파드" })).slice(0, 3)).toEqual([WANTED, "메모리 압박은 없다.", ...newest(16)]);
+  // 없는 것을 물으면 비슷한 것으로 채우지 않는다.
+  for (const words of ["인증서", "메모리 인증서"]) expect([words, await w.memos({ words })]).toMatchObject([words, { found: [], more: false, unseen: 0 }]);
+});
+
+test("낱말이 없으면 요약과 상관없이 새것부터이고, 싣지 않은 것은 못 본 것이 아니라 more다", async () => {
+  const w = crowd();
+  expect(await w.summaries({})).toEqual(newest(16, 15, 14, 13, 12));
+  expect(await w.memos({ limit: 1 })).toMatchObject({ more: true, unseen: 0 });
+});
+
+test("시간이 모자라면 읽은 것에서만 줄 세우고 나머지는 못 본 수다. 쉬는 사이에 잊은 메모는 첫째였어도 빠진다", async () => {
+  const w = crowd();
+  await w.search();
+  w.time.perRead = 500;
+  const within = (reads: number) => ({ waited: SEARCH_ANSWER_BY_MS - reads * w.time.perRead });
+  // 새것부터 열을 읽으면 찾던 메모에 닿지 못하고, 열하나를 읽으면 그것이 첫째다.
+  expect([await w.summaries({ words: "메모리", limit: 2 }, within(10)), await w.memos({ words: "메모리", limit: 2 }, within(10))]).toMatchObject([newest(16, 15), { more: true, unseen: 7 }]);
+  expect([await w.summaries({ words: "메모리", limit: 2 }, within(11)), await w.memos({ words: "메모리", limit: 2 }, within(11))]).toMatchObject([[WANTED, ...newest(16)], { more: true, unseen: 6 }]);
+  w.time.perRead = SEARCH_LIMITS.sliceMs;
+  const before = w.seen.rests;
+  let rests = 0;
+  // 찾던 메모를 읽은 뒤의 쉼이다.
+  w.hook.rest = () => void ((rests += 1) === 14 && forget(w.ledger, w.wanted.sourceRef, w.time.now));
+  expect(await w.memos({ words: "메모리", limit: 2 })).toMatchObject({ found: [{ untrusted_summary: newest(16)[0] }, { untrusted_summary: newest(15)[0] }], more: true, unseen: 0 });
+  expect(w.seen.rests - before).toBe(16);
+});
+
 test("긴 메모는 낱말이 든 줄을 먼저 통째로 싣고 잘렸다고 알리며, 답은 값 하나의 상한에 든다", async () => {
   const w = world();
   const items = Array.from({ length: 8 }, (_, i) => ({ kind: "finding", text: `관찰: ${i === 7 ? "찾는것" : "다른것"} ${"가".repeat(480)}` }));
@@ -472,7 +524,7 @@ const linesOf = (...words: string[]) => {
     expect(found, part).toHaveLength(1);
     return found[0]!;
   };
-  return { detail: only("앞의 진단을 자세히 알려 달라고 하면"), label: only(`\`label\`이 "${MEMO_LABEL}"`), refused: only("- `memos_not_kept`: "), closed: only("`memos_kept`가 true일 때만"), empty: only("`found`가 비고 `unseen`이 0이면") };
+  return { detail: only("앞의 진단을 자세히 알려 달라고 하면"), label: only(`\`label\`이 "${MEMO_LABEL}"`), refused: only("- `memos_not_kept`: "), closed: only("`memos_kept`가 true일 때만"), empty: only("찾던 것이 끝내 없으면") };
 };
 const LINES = (...words: string[]) => {
   const lines = linesOf(...words);
@@ -486,7 +538,7 @@ const PAIRED = async (kept: boolean, ...words: string[]) => {
 };
 const NOT_LEFT = "그 결과가 이 세션에 없으면 다른 데서 찾지 않고, 남아 있지 않다고 하고 다시 조사할지 묻는다.";
 // 빈 결과와 거절마다 할 말. 둘 다 메모가 남아 있는지는 말해 주지 않는다.
-const NOT_FOUND = "`found`에 그 진단이 없으면 이 대화에는 남아 있지 않고 지난 메모를 찾아본 범위에서도 찾지 못했다고 하고 다시 조사할지 묻는다.";
+const NOT_FOUND = "아래의 \"지난 일 찾기\"대로 한 번 더 찾아도 `found`에 그 진단이 없으면 이 대화에는 남아 있지 않고 지난 메모를 찾아본 범위에서도 찾지 못했다고 하고 다시 조사할지 묻는다.";
 const NOT_KEPT = "`memos_not_kept`이면 이 대화에는 남아 있지 않고 지금은 메모를 보관하지 않아 찾아볼 수 없다고 하고 다시 조사할지 묻는다.";
 
 test("조합 (가) 찾기만 켬: 보관하지 않는 감독에서 앞의 진단을 메모에서 찾지 않고 남아 있지 않다고 한다", async () => {
@@ -530,7 +582,7 @@ test("메모가 남아 있어도 본 곳에만 있던 낱말이나 짧은 기간
   const { detail, empty } = LINES("search-memory", "memos", "reply-start");
   expect(detail).toEndWith(` 거기서도 찾지 못하면 다른 데서 찾지 않는다. ${NOT_FOUND} ${NOT_KEPT}`);
   // 지난 일 찾기의 절도 빈 결과를 같은 말로 읽는다.
-  expect(empty).toContain("찾아본 범위에서 찾지 못했다고 한다. 그런 일이 없었다고는 하지 않는다.");
+  expect(empty).toContain("찾아본 범위에서 찾지 못했다고 하고 지어내지 않는다. 그런 일이 없었다고는 하지 않는다.");
 });
 
 test("조합 (마) 감독만 보관하고 메모의 낱말은 끔: 앞의 진단을 자세히 묻는 말의 글은 찾기만 켠 본체와 같고, 결과나 원인을 물을 때만 메모를 찾는다", async () => {

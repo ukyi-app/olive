@@ -582,7 +582,7 @@ test("앞의 진단을 메모에서도 찾게 켠 본체의 지시: 끈 지시�
     '그 결과가 이 세션에 없으면 `search_memory`의 scope "memos"에서 찾아 답한다.',
     "메모에는 본 곳이 없으니 지어내지 않는다.",
     "거기서도 찾지 못하면 다른 데서 찾지 않는다.",
-    "`found`에 그 진단이 없으면 이 대화에는 남아 있지 않고 지난 메모를 찾아본 범위에서도 찾지 못했다고 하고 다시 조사할지 묻는다.",
+    "아래의 \"지난 일 찾기\"대로 한 번 더 찾아도 `found`에 그 진단이 없으면 이 대화에는 남아 있지 않고 지난 메모를 찾아본 범위에서도 찾지 못했다고 하고 다시 조사할지 묻는다.",
     "`memos_not_kept`이면 이 대화에는 남아 있지 않고 지금은 메모를 보관하지 않아 찾아볼 수 없다고 하고 다시 조사할지 묻는다.",
   ].join(" ");
   for (const base of [{ memory: true }, { memory: true, starts: true }, { memory: true, knowledge: true, starts: true, remember: true }, { changes: "author", reading: true, memory: true }, { changes: "publish", reading: true, pulls: true, memory: true, knowledge: true, starts: true, remember: true }] as const) {
@@ -624,7 +624,7 @@ test("지식 글 찾기를 켜지 않은 본체의 지시에는 지식 글 이�
 
 test("지식 글에 맞는 것이 없을 때의 지시: 말없이 아는 대로 답하되 이 홈랩의 규칙인 것처럼 말하지 않고, 콕 집어 물었거나 다 보지 못했으면 밝힌다. 진단과 메모의 빈 결과에 할 말은 그대로다", () => {
   const rules = (on: object) => instructionFor({ memory: true, ...on }).split("\n");
-  const NONE_FOUND = "- `found`가 비고 `unseen`이 0이면 찾아본 범위에서 찾지 못했다고 한다. 그런 일이 없었다고는 하지 않는다.";
+  const NONE_FOUND = "- 찾던 것이 끝내 없으면 찾아본 범위에서 찾지 못했다고 하고 지어내지 않는다. 그런 일이 없었다고는 하지 않는다. 가까워 보이는 다른 것을 말할 때는 물은 것이 아니라고 밝힌다.";
   for (const on of [{}, { memos: true }, { knowledge: true }, { memos: true, knowledge: true }, { knowledge: true, remember: true }]) expect([on, rules(on).filter((line) => line === NONE_FOUND).length]).toEqual([on, 1]);
   const lines = rules({ knowledge: true });
   // 앞줄의 예외이므로 바로 뒤에 있어야 "위의 말"이 그 줄을 가리킨다.
@@ -702,6 +702,16 @@ test("날짜와 횟수의 지시: 찾기를 켠 어느 조합에서도 같은 �
     expect([on, first >= 0 && first < answer]).toEqual([on, true]);
     // 봇은 짧은 답에 이 말끝이 있으면 답인지 모르는 글로 센다.
     for (const ending of ["할게요", "하겠습니다"]) expect([on, lines.some((line) => line.includes(ending))]).toEqual([on, false]);
+  }
+});
+
+test("다시 찾는 지시: 찾기를 켠 어느 조합에서도 한 줄뿐이고, 찾지 못했다고 하기 전에 한 번만 더 찾으며, 횟수를 물은 말은 다시 찾지 않는다", () => {
+  const AGAIN = "- 찾던 것이 `found`에 없고 `found`가 비었거나 `more`가 true거나 `unseen`이 0이 아니면, 찾지 못했다고 하기 전에 한 번만 더 찾는다. words를 가장 뚜렷한 낱말 하나로 줄이거나 다른 낱말로 바꾸거나, 날짜(from, to)를 넣거나 바꾼다. `today`를 보려고 부른 것은 세지 않는다. 횟수를 물은 것이면 다시 찾지 않는다.";
+  for (const on of [{ memory: true }, { memory: true, memos: true }, { memory: true, knowledge: true }, { memory: true, memos: true, knowledge: true, starts: true, remember: true }] as const) {
+    const lines = instructionFor(on).split("\n## 지난 일 찾기\n")[1]!.split("\n## ")[0]!.split("\n");
+    expect([on, lines.filter((line) => line === AGAIN).length, lines.filter((line) => line.includes("더 찾는다")).length]).toEqual([on, 1, 1]);
+    // 차례를 모르면 첫째를 가장 새것으로 말한다.
+    expect(lines[lines.indexOf(AGAIN) - 1]).toEndWith("메모는 요약에 낱말이 많이 든 것부터, 같으면 새것부터 온다.");
   }
 });
 
