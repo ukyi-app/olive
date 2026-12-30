@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { CLAUDE_PATH, CREDENTIAL_ENV } from "../body/config.ts";
 import { echoesCredential } from "../claude/credential-echo.ts";
+import type { OnUsage } from "../claude/role-usage.ts";
 import { questionInput } from "../diagnosis/claude.ts";
 import { relayUrlFrom } from "../diagnosis/settings.ts";
 import { authorSettings, LOOSE_DIRS, rulePathOk, writeRule } from "./claude-settings.ts";
@@ -42,6 +43,7 @@ export interface AuthorOptions {
   readonly limits: AuthorLimits;
   // 서면 모델을 끝낸다.
   readonly signal: AbortSignal;
+  readonly onUsage?: OnUsage;
   // 이미지의 뿌리. 샌드박스 도구와 관리 설정을 여기서 찾고, 폴더의 자리도 여기서부터 본다. 시험만 다른 값을 준다.
   readonly root?: string;
 }
@@ -250,6 +252,7 @@ export async function runAuthor(options: AuthorOptions): Promise<AuthorEnd> {
   // 남은 후손이 표준 출력을 쥐고 있으면 끝이 오지 않는다. 이미 나온 줄을 읽을 만큼만 기다린다.
   const output = await Promise.race([read, Bun.sleep(500)]);
   void reader.cancel().catch(() => {});
+  options.onUsage?.(stream.usage());
 
   if (cause !== null) return cause;
   const end = stream.finish(code === 0);

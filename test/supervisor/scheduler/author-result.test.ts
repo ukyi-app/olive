@@ -6,6 +6,7 @@ import { COMMANDS } from "../../../src/author/commands.ts";
 import { gitBlobSha, gitTreeSha } from "../../../src/author/git-object.ts";
 import { HOMELAB_SMOKE, readRequest, requestText } from "../../../src/author/request.ts";
 import { type Ending, resultOf } from "../../../src/author/result.ts";
+import { withRoleUsage } from "../../../src/claude/role-usage.ts";
 import { canonicalJson, type Result } from "../../../src/contract/v1/index.ts";
 import { authorChange } from "../../../src/supervisor/scheduler/author-result.ts";
 import { releaseResult } from "../../../src/supervisor/scheduler/result-release.ts";
@@ -57,6 +58,14 @@ test("통과: 결과의 참조로 읽은 묶음이 영수증, 부탁의 기준�
   const { answer, asked } = change();
   expect(answer).toEqual({ state: "changed", bundle_digest: sha256Hex(BUNDLE), changed_files: 1, verification: "passed" });
   expect(asked).toEqual([[RUN, sha256Hex(BUNDLE)]]);
+});
+
+test("사용량을 거르기 전의 결과로도 작성의 판정과 되묻기와 실패의 글이 같다", () => {
+  const edit = (result: Result) => withRoleUsage(result, { used: 1129, responses: 3, output: 222 });
+  for (const ending of [passed(), { outcome: "needs_input", stage: "author", reason: "needs_input", words: ["어느 쪽?", "첫째", "둘째"] }, { outcome: "failed", stage: "author", reason: "cannot_complete", words: ["멈췄다"] }] as const) {
+    const claimed = ending.outcome === "completed" ? BUNDLE : null;
+    expect(change({ ending, claimed, edit })).toEqual(change({ ending, claimed }));
+  }
 });
 
 test("확인 카드로 물을 파일: 스위치와 부탁의 표시가 모두 켜졌을 때만 changed이고, 늘 막는 이름은 그때도 거절한다", () => {

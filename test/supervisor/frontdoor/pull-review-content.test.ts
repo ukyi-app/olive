@@ -1,6 +1,7 @@
 // 끝난 공개 PR 리뷰를 현관에 낼 내용으로 짓기(src/supervisor/frontdoor/pull-review-content.ts). 결과는 역할의 코드(pullResultOf)로 만들어 비밀 검사(releaseResult)를 지난 것이고,
 // 받는 쪽은 봇의 검사를 옮긴 대역이다. ID, 커밋, 글은 이 시험이 지어낸 값이다.
 import { expect, test } from "bun:test";
+import { withRoleUsage } from "../../../src/claude/role-usage.ts";
 import type { Result } from "../../../src/contract/v1/index.ts";
 import { changeDigest, type PullRequest } from "../../../src/reviewer/pull-request.ts";
 import { pullResultOf } from "../../../src/reviewer/pull-result.ts";
@@ -36,6 +37,7 @@ test("저장한 부탁의 PR과 머리 커밋, 결과의 판정과 수와 지적
     counts: { P0: 0, P1: 1, P2: 1, P3: 0 }, left_out: 0, omitted: { binary: 1, rules: 2 }, findings: [shown(P1), shown(P2)],
   });
   expect(pullReviewContent(structuredClone(result), { ...REQUEST })).toEqual(pullReviewContent(result, REQUEST));
+  expect(pullReviewContent(withRoleUsage(result, { used: 2023, responses: 1, output: 416 }), REQUEST)).toEqual(pullReviewContent(result, REQUEST));
   expect(written(reviewed("pass", [P2]))).toMatchObject({ verdict: "pass", counts: { P1: 0, P2: 1 } });
   expect(written(reviewed("cannot_review", []))).toMatchObject({ verdict: "cannot_review", findings: [] });
 });

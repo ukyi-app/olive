@@ -79,7 +79,11 @@ test("끝난 리뷰는 그 PR을 말한 입력의 후보 하나로 나가고, �
   const [candidate, ...more] = s.published();
   expect([candidate!.body, more]).toEqual([expect.objectContaining({ kind: "pull_request_review", run_id: s.runs()[0]!.runId, input_job_id: jobId }), []]);
 
-  const review = botReads(await s.sup.front.bytesIn(candidate!));
+  expect(s.sup.log.all().filter((e) => e.event === "role_usage").map((e) => e.fields)).toEqual([{ runId: s.runs()[0]!.runId, role: "pr_review", used: 22561, responses: 1, output: 931 }]);
+  const bytes = await s.sup.front.bytesIn(candidate!);
+  expect(Buffer.from(bytes).toString("utf8")).not.toContain("역할 사용량:");
+  expect(JSON.stringify([candidate, modelResults(s.w)])).not.toContain("역할 사용량:");
+  const review = botReads(bytes);
   expect(review).toEqual({
     v: 1, repository: REPOSITORY, repository_id: 77, number: NUMBER, head_commit: SIDES.head.commit, verdict: "changes_requested",
     counts: { P0: 0, P1: 1, P2: 0, P3: 0 }, left_out: 0, omitted: { binary: 0, rules: 0 }, findings: [expect.objectContaining({ severity: "P1", path: "src/x.ts", title: expect.any(String), detail: expect.any(String) })],

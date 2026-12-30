@@ -3,6 +3,7 @@
 import { mkdirSync, rmSync } from "node:fs";
 import { realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { type OnUsage, type RoleUsage, withRoleUsage } from "../claude/role-usage.ts";
 import type { Result } from "../contract/v1/index.ts";
 import { QUESTION_MAX_BYTES } from "../diagnosis/settings.ts";
 import { rootWorkspace } from "../executor/workspace.ts";
@@ -81,14 +82,17 @@ async function settled(leftover: Steps["leftover"]): Promise<number | null> {
 }
 
 export async function runRole(options: RoleOptions, steps: Steps = STEPS): Promise<Result> {
-  const ending = await run(options, steps).catch((error: unknown) => {
+  // 검증이나 정리가 실패해도 이미 쓴 수는 남긴다.
+  let usage: RoleUsage | null = null;
+  const onUsage: OnUsage = (value) => { usage = value; };
+  const ending = await run(options, steps, onUsage).catch((error: unknown) => {
     if (error instanceof Stopped) return error.ending;
     throw error;
   });
-  return resultOf(ending, [options.auth.token]);
+  return withRoleUsage(resultOf(ending, [options.auth.token]), usage);
 }
 
-async function run(options: RoleOptions, steps: Steps): Promise<Ending> {
+async function run(options: RoleOptions, steps: Steps, onUsage: OnUsage): Promise<Ending> {
   const { workRoot, bundleFile, signal } = options;
   const { request, target } = requestOf(options);
   // 비우기는 뿌리가 링크이면 따라가 다른 폴더를 비운다.
@@ -97,7 +101,7 @@ async function run(options: RoleOptions, steps: Steps): Promise<Ending> {
 
   let made: Made;
   try {
-    made = await change(request, target, options, steps);
+    made = await change(request, target, options, steps, onUsage);
   } catch (error) {
     if (!(error instanceof Stopped)) {
       await cleanup(workRoot, steps).catch(() => null);
@@ -152,7 +156,7 @@ interface Made {
   readonly bundle: Uint8Array | null;
 }
 
-async function change(request: AuthorRequest, target: Target, options: RoleOptions, steps: Steps): Promise<Made> {
+async function change(request: AuthorRequest, target: Target, options: RoleOptions, steps: Steps, onUsage: OnUsage): Promise<Made> {
   const { workRoot, signal, auth } = options;
   const { base_commit, base_tree } = request;
   const cardPaths = request.card_paths === "on";
@@ -162,7 +166,7 @@ async function change(request: AuthorRequest, target: Target, options: RoleOptio
   mkdirSync(stateDir, { mode: 0o700 });
   const output = authored(
     await steps.author({
-      claudeBin: options.claudeBin, workspace, stateDir, hidden: options.hidden, auth, relayUrl: options.relayUrl, limits: AUTHOR_LIMITS, signal,
+      claudeBin: options.claudeBin, workspace, stateDir, hidden: options.hidden, auth, relayUrl: options.relayUrl, limits: AUTHOR_LIMITS, signal, onUsage,
       prompt: { instruction: cardPaths ? CARD_INSTRUCTION : INSTRUCTION, request: request.request, now: new Date() },
     }),
   );

@@ -52,6 +52,18 @@
 - **PR의 제목과 본문은 모델의 요약에서 지어 묶음에 넣는다**(`prompt.ts`의 `publication`). 본문의 맨 앞은 코드가 쓰는 `REVIEW_NOTICE`다: 현관이 긴 본문의 뒤를 자르므로 뒤에 두지 않는다.
 - **묶음은 `/tmp/olive-author.bundle`(`src/executor/bundle-file.ts`의 `BUNDLE_FILE`)에 있다.** 통과한 때만 생긴다. 프로그램이 0으로 끝난 뒤, 대리가 `/tmp`를 비우기 전에 읽는다(`src/agent/agent.md`). 결과에는 참조를 적지 않는다: 참조는 실행기가 바이트에서 만든다.
 
+## 쓴 토큰의 기록
+
+감독은 작성 결과나 결과 없는 종료를 처음 받으면 다음과 같이 적는다.
+
+```text
+olive supervisor: role_usage runId=0b7e6c1e-1f0a-4d53-9a53-7f1f5b8f0a11 role=code_author used=184230 responses=9 output=4120
+```
+
+`used`는 입력, 캐시 쓰기, 캐시 읽기, 출력(`output`)을 같은 무게로 더한 값이다. 작성은 새 세션에서 한 번만 실행한다. [Claude Code의 집계 범위](https://code.claude.com/docs/en/agent-sdk/cost-tracking#get-the-total-cost-of-a-query)에 따라 주 에이전트만 세는 `usage` 대신 마지막 `result.modelUsage`의 모든 모델을 합친다. `responses`는 작성 모델의 `assistant` 줄에서 서로 다른 응답 ID를 센다. 한 응답이 여러 도구를 불러도 한 번이다.
+
+검증이나 정리가 실패해도 센 수는 결과 끝의 `역할 사용량:` 항목에 싣는다. 감독은 본체와 게시 쪽에 주기 전에 뺀다. 세지 못한 칸은 `unknown`이다. 마지막 결과나 항목이 없거나 결과의 크기·항목 수가 차면 모든 수가 `unknown`이다. 보고 ID가 바뀌어 같은 실행이 다시 기록되면 `runId`마다 한 번만 센다.
+
 ## 띄우기
 
 | 프로필의 칸 | 값 |

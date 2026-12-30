@@ -60,6 +60,11 @@ test("작성이 낸 묶음이 바이트까지 그대로 리뷰어에게 가고, 
   expect(s.answers("worker_result").at(-1)).toEqual({ outcome: "ok", tool: "worker_result", ref: expect.any(String), review: { state: "reviewed", verdict: "changes_requested", findings: 1, severities: { P0: 0, P1: 1, P2: 0, P3: 0 } } });
 
   const [writing, reviewing] = (["code_author", "pr_review"] as const).map((role) => s.runs().filter((run) => run.role === role));
+  const usage = () => s.sup.log.all().filter((e) => e.event === "role_usage").map((e) => e.fields);
+  expect(usage()).toEqual([
+    { runId: writing![0]!.runId, role: "code_author", used: 184230, responses: 9, output: 4120 },
+    { runId: reviewing![0]!.runId, role: "pr_review", used: 9051, responses: 1, output: 840 },
+  ]);
   expect([writing!.length, reviewing!.map(({ snapshotDigest, state }) => [snapshotDigest, state])]).toEqual([1, [[sha256(bundle), "finalized"]]]);
   const { ref } = s.answers("start_worker")[1] as { ref: string };
   expect(s.sup.ledger.readToolRequest({ owner: input.jobId, ref })).toMatchObject({ known: true, value: { dedupeKey: `start_worker:${input.jobId}:review:${writing![0]!.runId}:1` } });
@@ -71,6 +76,8 @@ test("작성이 낸 묶음이 바이트까지 그대로 리뷰어에게 가고, 
   const limited = await s.sup.front.submit([ask("한도에 걸리는 부탁"), RESULT, ASK_REVIEW, RESULT, SAY]);
   expect(await s.said(limited.jobId)).toBe("답: ok");
   expect(s.answers("worker_result").at(-1)).toMatchObject({ review: { state: "failed", stage: "reviewer", reason: "rate_limit" } });
+  expect(usage().at(-1)).toMatchObject({ role: "pr_review", used: 9051, responses: 1, output: 840 });
+  expect(usage()).toHaveLength(4);
   expect(s.runs().filter((run) => run.role === "pr_review").map((run) => run.state)).toEqual(["finalized", "finalized"]);
 }, 120_000);
 
@@ -125,6 +132,8 @@ test("두 영수증이 같은 묶음에 있는 변경만 후보 하나로 나가
   expect(s.published().map((e) => e.body)).toEqual([expect.objectContaining({ kind: "pull_request", candidate_digest: sha256(bundle), run_id: ours.at(-1)!.runId, input_job_id: input.jobId })]);
   expect(s.answers("request_publication").slice(-2)).toEqual([1, 2].map(() => expect.objectContaining({ outcome: "ok", delivery: "pending" })));
   expect(Buffer.compare(await s.sup.front.bytesIn(s.published()[0]!), bundle)).toBe(0);
+  expect(Buffer.from(bundle).toString("utf8")).not.toContain("역할 사용량:");
+  expect(JSON.stringify([s.published(), modelResults(s.w)])).not.toContain("역할 사용량:");
 }, 180_000);
 
 test("확인 카드로 물을 파일이 든 변경: 켠 감독은 두 실행기에 표시를 싣고 그 묶음 그대로 후보를 낸다. 끈 감독은 실행기가 그런 묶음을 내도 변경으로 받지 않고 후보도 내지 않는다", async () => {

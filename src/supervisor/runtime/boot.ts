@@ -88,6 +88,7 @@ import { type BundleDesk, createBundleDesk } from "../dispatch/bundle-send.ts";
 import { registrationsFrom, sessionPolicyFrom } from "./assign-policy.ts";
 import { authorFactSource, authorPort, type AuthorSettings, authorSettingsFit, withAuthor, withAuthorPolicy } from "./author-assign.ts";
 import { diagnosisUsage } from "./diagnosis-usage.ts";
+import { roleUsage } from "./role-usage.ts";
 import { DIAGNOSIS_BRIEF_MAX_CHARS, DIAGNOSIS_ROLE, type DiagnosisSettings, diagnosisFactSource, diagnosisToolPolicy } from "./diagnosis-assign.ts";
 import { publicationWork, reviewBundleReader, reviewFactSource, reviewPort, type ReviewSettings, reviewSettingsFit, withReview } from "./review-assign.ts";
 import { pullPublicationWork, pullReviewBytes, pullReviewFactSource, pullReviewPort, type PullReviewSettings, pullReviewSettingsFit, pullRunOf, runPurpose, withPullReview } from "./pull-assign.ts";
@@ -1559,6 +1560,8 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       onAccepted: (forward, outcome) => {
         const usage = diagnosisUsage(forward, outcome);
         if (usage !== null) log("diagnosis_usage", usage);
+        const role = roleUsage(forward, outcome);
+        if (role !== null) log("role_usage", role);
       },
       observe: (note) => {
         if (note.kind === "fault") log("answer_fault", { where: note.where });

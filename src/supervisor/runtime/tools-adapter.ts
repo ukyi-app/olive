@@ -26,6 +26,7 @@ import { type CancelPorts, cancelAdapter } from "../dispatch/cancel.ts";
 import { newUuid } from "../dispatch/envelopes.ts";
 import type { Random } from "../dispatch/ports.ts";
 import { readRequest } from "../../author/request.ts";
+import { withoutRoleUsage } from "../../claude/role-usage.ts";
 import { withoutFailure } from "../../diagnosis/failure.ts";
 import { type PullRequest, readPullRequest } from "../../reviewer/pull-request.ts";
 import { readReviewRequest } from "../../reviewer/request.ts";
@@ -372,7 +373,7 @@ function releasedOf(ledger: ResultLedger, results: ResultBackend, { ref, owner, 
   const released = releaseResult(stored.bytes);
   if (released.status === "corrupt") return NO_RESULT;
   if (released.status !== "ok") return UNKNOWN;
-  return { released: released.result, runId: result.runId, expiresAt: source.expiresAt };
+  return { released: withoutRoleUsage(released.result), runId: result.runId, expiresAt: source.expiresAt };
 }
 
 function readResult(ledger: ToolLedger, results: ResultBackend, artifacts?: Pick<ArtifactStore, "read">, cardPaths = false): ToolLedgerPort["readResult"] {

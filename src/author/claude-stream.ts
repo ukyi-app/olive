@@ -1,6 +1,7 @@
 // Claude Code의 stream-json을 읽어 작성 실행의 끝을 닫힌 값으로 판정한다. 첫 줄(init)이 정한 것과 다르면 곧바로 멈출 까닭을 낸다.
 // 구조화된 칸만 본다. 오류의 글, 모델의 글, 도구의 입력과 출력은 읽지 않는다: 자격이나 남이 쓴 글이 섞일 수 있고, 글의 "401"은 근거가 아니다.
 // 줄의 꼴은 잰 판(claude.ts의 CLAUDE_VERSION)에 묶인다. 판을 올리면 다시 잰다(claude.md).
+import { type RoleUsage, sumCounts } from "../claude/role-usage.ts";
 import { failedByApi, isCompleted, sameModel } from "../claude/stream-lines.ts";
 import { creditsOn } from "../claude/usage-credits.ts";
 import { visible } from "./result.ts";
@@ -205,6 +206,8 @@ export class AuthorStream {
   private started = false;
   // 부탁한 모델이 쓴 줄을 하나는 봤다. init과 result의 모델은 부탁한 이름이라 누가 답했는지의 근거가 못 된다.
   private answered = false;
+  // 한 응답의 도구 부름마다 같은 ID로 assistant 줄이 온다. ID가 빠지면 응답 수만 모른다.
+  private responseIds: Set<string> | null = new Set();
   private result: Json | null = null;
   // 마지막 assistant 줄의 오류와 끝난 까닭. result에 없는 칸을 여기서 채운다.
   private error: Json = {};
@@ -241,6 +244,22 @@ export class AuthorStream {
       // 마지막 거절의 것만 남긴다. 앞의 거절은 다른 한도의 것일 수 있다.
       if (status === "rejected") this.resetsAt = Number.isSafeInteger(resetsAt) && (resetsAt as number) > 0 ? (resetsAt as number) : null;
     }
+  }
+
+  // usage는 주 모델의 턴만 센다. 새 세션 하나로 끝나는 작성은 modelUsage에 도우미 모델까지 누적된다.
+  usage(): RoleUsage | null {
+    if (this.result === null || this.result.session_id !== this.expected.sessionId || (this.halt?.kind === "failed" && this.halt.reason === "invalid_stream")) return null;
+    const responses = this.responseIds?.size || null;
+    const models = Object.values(record(this.result.modelUsage));
+    if (models.length === 0) return { used: null, responses, output: null };
+    let used: number | null = 0;
+    let output: number | null = 0;
+    for (const model of models) {
+      const row = record(model);
+      used = sumCounts(used, row.inputTokens, row.cacheCreationInputTokens, row.cacheReadInputTokens, row.outputTokens);
+      output = sumCounts(output, row.outputTokens);
+    }
+    return { used, responses, output };
   }
 
   // 출력이 모두 오고 프로세스가 끝난 뒤에 부른다. ok는 0으로 끝났다는 뜻이다.
@@ -325,8 +344,11 @@ export class AuthorStream {
       if (block.name !== OUTPUT_TOOL && !(TOOLS as readonly unknown[]).includes(block.name)) return this.stop("tool_use");
     }
     // 지어낸 오류 줄은 까닭을 읽으려고 지나 보내되 모델의 답으로 치지 않는다.
-    if (sameModel(message.model, this.expected.model)) this.answered = true;
-    else if (message.model !== SYNTHETIC_MODEL) return this.stop("model");
+    if (sameModel(message.model, this.expected.model)) {
+      this.answered = true;
+      if (typeof message.id !== "string" || message.id.length === 0) this.responseIds = null;
+      else this.responseIds?.add(message.id);
+    } else if (message.model !== SYNTHETIC_MODEL) return this.stop("model");
     if (event.error !== undefined) this.error = event;
     if (["api_error", "api_error_status", "api_error_code"].some((key) => event[key] !== undefined && event[key] !== null)) this.detail = event;
     if (message.stop_reason !== undefined && message.stop_reason !== null) this.stopReason = message.stop_reason;

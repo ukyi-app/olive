@@ -5,6 +5,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { readBundle } from "../../src/author/bundle.ts";
 import { HOMELAB_SMOKE } from "../../src/author/request.ts";
+import { withRoleUsage } from "../../src/claude/role-usage.ts";
 import { canonicalJson } from "../../src/contract/v1/index.ts";
 import { RECEIPT_FORMAT, RULES_REVISION } from "../../src/reviewer/instructions.ts";
 import { REVIEWER } from "../../src/reviewer/model.ts";
@@ -35,8 +36,9 @@ const receipt = {
   tool: REVIEWER.tool, tool_version: REVIEWER.version, model: REVIEWER.model, verdict, findings: pass ? 0 : 1, serious: pass ? 0 : 1, omitted: 0, checked: read.head.entries.length, reviewed_at: 1_800_000_000_000,
 } as const;
 const finding = { path: "README.md", side: "new", from_line: 1, to_line: 1, severity: "P1", title: "인사말이 틀렸다", detail: "DETAIL-TEXT", fix: "FIX-TEXT" } as const;
-process.stdout.write(JSON.stringify(resultOf(
+const result = resultOf(
   request.request.startsWith("한도")
     ? { outcome: "failed", stage: "reviewer", reason: "rate_limit" }
     : { outcome: "completed", stage: "output", reason: pass ? null : "changes_requested", reviewed: { receipt, bytes: new Uint8Array(Buffer.from(canonicalJson(receipt))), findings: pass ? [] : [finding], paths: ["README.md"] } },
-)));
+);
+process.stdout.write(JSON.stringify(withRoleUsage(result, { used: 9051, responses: 1, output: 840 })));
