@@ -7,6 +7,7 @@ import { CLAUDE_PATH, CREDENTIAL_ENV } from "../body/config.ts";
 import { tokensOfBytes } from "../diagnosis/limits.ts";
 import { relayUrlFrom } from "../diagnosis/settings.ts";
 import { AskStream, type Failure, type StreamEnd } from "./ask-stream.ts";
+import type { OnUsage } from "./role-usage.ts";
 import { CLAUDE_VERSION } from "./version.ts";
 
 export interface AskLimits {
@@ -40,6 +41,7 @@ export interface AskOptions {
   readonly limits: AskLimits;
   // 서면 모델을 끝낸다.
   readonly signal: AbortSignal;
+  readonly onUsage?: OnUsage;
 }
 
 export type AuthProblem = "auth_not_subscription" | "credential_unusable";
@@ -187,6 +189,7 @@ export async function askClaude(options: AskOptions): Promise<AskEnd> {
   // 남은 후손이 표준 출력을 쥐고 있으면 끝이 오지 않는다. 이미 나온 줄을 읽을 만큼만 기다린다.
   const output = await Promise.race([read, Bun.sleep(500)]);
   void reader.cancel().catch(() => {});
+  options.onUsage?.(stream.usage());
   if (cause !== null) return stopped(cause);
   const end = stream.finish(code === 0);
   // 끝까지 읽지 못했으면 뒤에 훅이나 도구의 흔적이 더 있었는지 모르므로 답을 받지 않는다.

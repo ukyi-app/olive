@@ -89,6 +89,20 @@ function judged(result: Result, input = INPUT) {
 }
 
 const PASSING = answered(SESSION, "{}");
+
+test("자체 리뷰와 공개 PR 리뷰 모두 실패해도 시작과 끝에서 센 수를 싣는다", async () => {
+  for (const kind of ["self_review", "pull_review"] as const) {
+    const success = await review(kind, (answer) => answer("pass"));
+    expect(success.result.outcome).toBe("completed");
+    expect(itemOf(success.result, "역할 사용량")).toBe("20 1 5");
+    const cut = await review(kind, linesOf([init(SESSION), started(SESSION), ended(SESSION, "max_tokens", { output_tokens: 31000 })]));
+    expect([itemOf(cut.result, "reason"), itemOf(cut.result, "역할 사용량")]).toEqual(["output_tokens", "31015 1 31000"]);
+    const retry = await review(kind, linesOf([...PASSING.slice(0, 5), started(SESSION)]));
+    expect([itemOf(retry.result, "reason"), itemOf(retry.result, "역할 사용량")]).toEqual(["asked_again", "- 2 -"]);
+    const invalid = await review(kind, saying("판정이 빠졌다"));
+    expect([itemOf(invalid.result, "reason"), itemOf(invalid.result, "역할 사용량")]).toEqual(["not_json", "20 1 5"]);
+  }
+});
 const said = (change: object) => saying(JSON.stringify({ ...answerOf("0".repeat(64), "changes_requested", [finding(change)]) }));
 // 자격의 16자 조각을 둘로 나눈 것. 답에서는 사이에 다른 칸이 끼어 이어지지 않는다. 비밀 검사가 알아보는 자리(token-)를 피했다: 거기서 가려지면 실리지 않아 자격 검사가 볼 것이 없다.
 const [FORE, REAR] = [TOKEN.slice(14, 22), TOKEN.slice(22, 30)];

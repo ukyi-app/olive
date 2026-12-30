@@ -1,6 +1,7 @@
 // Claude Code의 stream-json을 읽어 도구 없는 실행의 끝을 닫힌 값으로 판정한다. 첫 줄(init)에 도구가 하나라도 있으면 곧바로 멈출 까닭을 낸다.
 // 구조화된 칸과 마지막 답만 본다. 오류의 글은 읽지 않는다. 줄의 꼴은 잰 판(version.ts의 CLAUDE_VERSION)에 묶인다.
 import { classifyError, REFUSAL_ERRORS, SYNTHETIC_MODEL } from "../author/claude-stream.ts";
+import { isCount, type RoleUsage, sumCounts } from "./role-usage.ts";
 import { failedByApi, isCompleted, isStated, sameModel } from "./stream-lines.ts";
 import { creditsOn } from "./usage-credits.ts";
 
@@ -51,7 +52,6 @@ type Json = Record<string, unknown>;
 const isRecord = (value: unknown): value is Json => typeof value === "object" && value !== null && !Array.isArray(value);
 const record = (value: unknown): Json => (isRecord(value) ? value : {});
 const list = (value: unknown): readonly unknown[] => (Array.isArray(value) ? value : []);
-const isCount = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
 const isEmptyList = (value: unknown): boolean => Array.isArray(value) && value.length === 0;
 // server_tool_use, mcp_tool_use처럼 tool_use로 끝나는 것은 모두 도구 부름이다.
 const isCall = (block: unknown): boolean => String(record(block).type).endsWith("tool_use");
@@ -68,8 +68,9 @@ export class AskStream {
   halt: Failure | null = null;
 
   private started = false;
-  // 응답 하나가 시작됐다.
-  private asked = false;
+  private responses = 0;
+  private input: number | null = null;
+  private output: number | null = null;
   // 그 응답이 출력의 상한 안에서 끝났다.
   private finished = false;
   private result: Json | null = null;
@@ -106,6 +107,13 @@ export class AskStream {
     }
   }
 
+  usage(): RoleUsage | null {
+    if (this.responses === 0) return null;
+    // 둘째 응답은 시작에서 멈춘다. 첫 응답의 수를 실행 전체의 수로 적지 않는다.
+    if (this.responses > 1) return { used: null, responses: this.responses, output: null };
+    return { used: sumCounts(this.input, this.output), responses: this.responses, output: this.output };
+  }
+
   // 출력이 모두 오고 프로세스가 끝난 뒤에 부른다. ok는 0으로 끝났다는 뜻이다.
   finish(ok: boolean): StreamEnd {
     const reason = this.halt ?? this.failure(ok);
@@ -127,7 +135,7 @@ export class AskStream {
     // 흐름의 message_delta가 정상으로 끝났다고 했어도 마지막 결과의 말이 다르면 믿지 않는다.
     if (isStated(result.stop_reason) && !FINISHED.has(result.stop_reason)) return UNFINISHED.get(result.stop_reason) ?? "unfinished";
     if (!ok) return "exit_nonzero";
-    if (!this.asked) return "usage_unknown";
+    if (this.responses === 0) return "usage_unknown";
     return this.finished && typeof result.result === "string" ? null : "unfinished";
   }
 
@@ -164,23 +172,24 @@ export class AskStream {
   private pushStream(event: Json): void {
     if (event.type === "message_start") {
       // 앞 응답이 끊긴 것이어도 멈춘다: 응답마다 입력을 따로 견주면 둘의 합이 상한을 넘을 수 있다.
-      if (this.asked) return this.stop("asked_again");
-      this.asked = true;
+      if (++this.responses > 1) return this.stop("asked_again");
       const message = record(event.message);
       // assistant 줄 없이 끝나는 흐름에서는 누가 답했는지가 여기에만 있다. init과 result의 모델은 부탁한 이름이라 근거가 못 된다.
       if (!sameModel(message.model, this.expected.model)) return this.stop("mismatch_model");
       const usage = record(message.usage);
       const parts = [usage.input_tokens, usage.cache_creation_input_tokens ?? 0, usage.cache_read_input_tokens ?? 0];
       if (!parts.every(isCount)) return this.stop("usage_unknown");
-      if (parts.reduce((sum, part) => sum + part, 0) > this.expected.inputTokens) this.stop("input_tokens");
+      this.input = parts.reduce((sum, part) => sum + part, 0);
+      if (this.input > this.expected.inputTokens) this.stop("input_tokens");
     } else if (event.type === "content_block_start") {
       if (isCall(event.content_block)) this.stop("tool_use");
     } else if (event.type === "message_delta") {
+      const output = record(event.usage).output_tokens;
+      this.output = isCount(output) ? output : null;
       const reason = record(event.delta).stop_reason;
       if (!FINISHED.has(reason)) return this.stop(UNFINISHED.get(reason) ?? "unfinished");
-      const output = record(event.usage).output_tokens;
-      if (!this.asked || !isCount(output)) return this.stop("usage_unknown");
-      if (output > this.expected.outputTokens) return this.stop("output_tokens");
+      if (this.responses === 0 || this.output === null) return this.stop("usage_unknown");
+      if (this.output > this.expected.outputTokens) return this.stop("output_tokens");
       this.finished = true;
     }
   }

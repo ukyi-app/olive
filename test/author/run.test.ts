@@ -19,6 +19,7 @@ import { receiptIn, resultOf } from "../../src/author/result.ts";
 import { HOMELAB_SMOKE, REQUEST_FORMAT } from "../../src/author/request.ts";
 import { type RoleOptions, runRole, type Steps, STEPS } from "../../src/author/run.ts";
 import { readReceipt, verifyBundle } from "../../src/author/verify.ts";
+import { roleUsageOf } from "../../src/claude/role-usage.ts";
 import { canonicalJson, type Result } from "../../src/contract/v1/index.ts";
 import { parseResult } from "../../src/contract/v1/result.ts";
 import { parseProfile } from "../../src/executor/runtime.ts";
@@ -109,6 +110,19 @@ async function go(change: Partial<Steps> = {}, over: Partial<RoleOptions> = {}) 
 
 const ALL: Stage[] = ["fetch", "read", "prepare", "author", "collect", "verify", "save"];
 const upTo = (last: Stage) => ALL.slice(0, ALL.indexOf(last) + 1);
+
+test("작성 뒤 검증이 실패해도 작성에서 쓴 수와 실패 영수증을 함께 싣는다", async () => {
+  const { result, end } = await go({
+    author: async ({ onUsage }) => {
+      onUsage?.({ used: 937, responses: 3, output: 72 });
+      return { kind: "finished", output: { ...OUTPUT, status: "completed" } };
+    },
+    verify: async () => verdict({ outcome: "failed", exit_code: 1 }),
+  });
+  expect(end).toEqual(["failed", "verify", "command_failed"]);
+  expect(receiptIn(result)).not.toBeNull();
+  expect(result.items.at(-1)).toEqual({ kind: "finding", text: "역할 사용량: 937 3 72" });
+});
 
 test("차례: 다 지나면 묶음 파일 하나와, 단계와 영수증과 뺀 것을 적은 결과를 낸다", async () => {
   const { result, work, saved, end, options, left } = await go();
@@ -485,7 +499,9 @@ test("끝에서 끝까지: 부탁에서 고친 파일, 묶음, 맞는 영수증�
   mkdirSync(join(image, "usr/bin"), { recursive: true });
   for (const tool of ["bwrap", "socat", "git", "bash"]) program(join(image, "usr/bin", tool), "exit 0");
   const [script, notes, claudeBin] = [join(image, "script.json"), join(image, "notes.json"), join(image, "claude")];
-  const steps: Step[] = [{ line: init(SESSION) }, { write: "README.md", text: "hello 2\n" }, { write: "src/new.ts", text: "new\n" }, { line: calls(SESSION, "StructuredOutput") }, { line: resultLine(SESSION) }];
+  const call = calls(SESSION, "StructuredOutput");
+  const modelUsage = { main: { inputTokens: 101, cacheCreationInputTokens: 7, cacheReadInputTokens: 80, outputTokens: 12 } };
+  const steps: Step[] = [{ line: init(SESSION) }, { write: "README.md", text: "hello 2\n" }, { write: "src/new.ts", text: "new\n" }, { line: { ...call, message: { ...call.message, id: "a" } } }, { line: resultLine(SESSION, { modelUsage }) }];
   writeFileSync(script, JSON.stringify(steps));
   program(claudeBin, `exec '${process.execPath}' '${join(import.meta.dir, "fake-claude.ts")}' '${script}' '${notes}' "$@"`);
 
@@ -513,11 +529,13 @@ test("끝에서 끝까지: 부탁에서 고친 파일, 묶음, 맞는 영수증�
       verify: (input, protect, signal) => verifyBundle(input, protect, signal, { commands, proc, sandbox: { bwrap: join(box, "bwrap"), drainMs: 200 } }),
     });
     expect(result).toMatchObject({ role: "code_author", outcome: "completed", refs: [] });
+    expect(roleUsageOf(result)).toEqual({ used: 200, responses: 1, output: 12 });
     expect(asked).toEqual([`GET /ukyi-app/homelab-smoke/tar.gz/${COMMIT} HTTP/1.1`]);
     const bundle = readFileSync(options.bundleFile);
     const read = readBundle(bundle, [], HOMELAB_SMOKE);
     if (!read.ok) throw new Error(read.reason);
     expect(read.head.entries.map(({ path }) => path)).toEqual(["README.md", "src/new.ts"]);
+    expect(read.head.body).toBe(`${REVIEW_NOTICE}\n\n## 확인할 것\n\n- 기본값은 3으로 봤다 (src/a.ts:3)`);
     expect([read.head.title, readReceipt(receiptIn(result)!, bundle, read.head, commands)]).toMatchObject(["고쳤다", { ok: true, receipt: { outcome: "passed" } }]);
     // 가짜 모델은 자격을 받았고 부탁을 읽었다. 그래서 아래의 "없다"가 뜻이 있다.
     const started = JSON.parse(readFileSync(notes, "utf8")) as Started;

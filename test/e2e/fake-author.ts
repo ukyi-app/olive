@@ -8,6 +8,7 @@ import { COMMANDS } from "../../src/author/commands.ts";
 import { gitBlobSha } from "../../src/author/git-object.ts";
 import { HOMELAB_SMOKE, readRequest } from "../../src/author/request.ts";
 import { resultOf } from "../../src/author/result.ts";
+import { withRoleUsage } from "../../src/claude/role-usage.ts";
 import { canonicalJson } from "../../src/contract/v1/index.ts";
 import { sha256Hex } from "../../src/transport/artifact.ts";
 
@@ -19,7 +20,7 @@ if (import.meta.main) {
   writeFileSync(join(process.cwd(), "received-credential.txt"), process.env.CLAUDE_CODE_OAUTH_TOKEN ?? "");
   const request = readRequest(input);
   if (request === null) process.exit(3);
-  const end = (ending: Parameters<typeof resultOf>[0]) => process.stdout.write(JSON.stringify(resultOf(ending, [])));
+  const end = (ending: Parameters<typeof resultOf>[0]) => process.stdout.write(JSON.stringify(withRoleUsage(resultOf(ending, []), { used: 184230, responses: 9, output: 4120 })));
   if (request.request.startsWith("실패")) end({ outcome: "failed", stage: "verify", reason: "command_failed", code: "1" });
   else {
     const added = request.request.includes("규칙") ? [{ path: "AGENTS.md", file: { mode: "100644" as const, content: Buffer.from("규칙\n") } }] : [];

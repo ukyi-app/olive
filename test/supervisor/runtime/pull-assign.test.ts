@@ -3,6 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { withRoleUsage } from "../../../src/claude/role-usage.ts";
 import { type Envelope, executorName, type Result, resultDigest, sealEnvelope } from "../../../src/contract/v1/index.ts";
 import { PULL_UNAVAILABLE_REASONS, readReviewContent } from "../../../src/contract/v2/index.ts";
 import type { Ledger, Run } from "../../../src/ledger/index.ts";
@@ -141,7 +142,7 @@ function world({ source = "admin", pull: takes = true, accounts = [SUBSCRIPTION]
   };
   const reader = pullReviewReader(ledger, results);
   const work = pullPublicationWork(reader, clock, () => ({ known: true, value: null }));
-  return { work, bytes: pullReviewBytes(ledger, reader, clock), time, state, dir, base, policy, ledger, loop, brief, sent, claims, session, waiting, runs, beat, finish, call, next: (expiresAt?: number, unsettled?: readonly number[]) => (owner = next(expiresAt, unsettled)), owner: () => owner, start: (args: unknown) => call("start_worker", args), nothing: () => [waiting(), readdirSync(dir)] };
+  return { reader, work, bytes: pullReviewBytes(ledger, reader, clock), time, state, dir, base, policy, ledger, loop, brief, sent, claims, session, waiting, runs, beat, finish, call, next: (expiresAt?: number, unsettled?: readonly number[]) => (owner = next(expiresAt, unsettled)), owner: () => owner, start: (args: unknown) => call("start_worker", args), nothing: () => [waiting(), readdirSync(dir)] };
 }
 
 const REVIEWER = { tool: "reviewer", version: "1.0.0", model: "model-a" } as const;
@@ -414,7 +415,9 @@ describe("결과", () => {
     const { ref } = await w.start(ask());
     await w.beat();
     const result = ended("changes_requested", [FINDING, { ...FINDING, severity: "P3" }], { binary: 2, rules: 0 });
-    w.finish(result);
+    w.finish(withRoleUsage(result, { used: 1054, responses: 1, output: 91 }));
+    const read = w.reader({ owner: w.owner(), ref: ref as string, now: w.time.at });
+    expect(read.known && read.value.state === "finished" && read.value.released).toEqual(result);
     const answer = await w.call("worker_result", { ref });
     expect(answer).toEqual({ outcome: "ok", tool: "worker_result", ref, pull_review: { state: "reviewed", verdict: "changes_requested", severities: { P0: 0, P1: 1, P2: 0, P3: 1 }, omitted: { binary: 2, rules: 0 } } });
     for (const text of [FINDING.title, FINDING.detail, FINDING.path, result.summary]) expect(JSON.stringify(answer)).not.toContain(text);

@@ -1,10 +1,11 @@
 // 진단 한 번이 쓴 토큰과 응답 수의 한 줄(diagnosis_usage). 장부가 처음 받은 보고 ID에서만 남긴다. 같은 결과가 다른 보고 ID로 오면 줄이 둘이므로 세는 쪽이 실행 ID로 하나만 센다.
 // 싣는 것은 실행 ID, 수, 닫힌 이름뿐이다. 결과의 글, 부탁의 글, 계정은 싣지 않는다. 읽는 법은 src/diagnosis/diagnosis.md의 "쓴 토큰의 기록"이다.
-import { parsePrincipal, type Result, STOP_EXITS } from "../../contract/v1/index.ts";
+import type { STOP_EXITS } from "../../contract/v1/index.ts";
 import { failureOf, usageOf } from "../../diagnosis/failure.ts";
 import type { Stop } from "../../diagnosis/limits.ts";
 import type { Verdict } from "../accounts/judge.ts";
 import type { ForwardInput, ReceiptOutcome } from "../dispatch/receipts.ts";
+import { acceptedWorkerEnd } from "./role-usage.ts";
 
 const UNKNOWN = "unknown";
 type Count = number | typeof UNKNOWN;
@@ -22,18 +23,11 @@ export type DiagnosisUsageNote = {
 
 // 장부가 받은 보고 하나에서 남길 줄. 진단의 끝이 아니면 null이다. 결과를 낸 실행(completed)은 종료 영수증이 아니라 결과 보고에서 남긴다.
 export function diagnosisUsage(forward: ForwardInput["forward"], outcome: ReceiptOutcome): DiagnosisUsageNote | null {
-  if ((outcome.outcome !== "ack" && outcome.outcome !== "applied_without_ack") || outcome.delivery !== "new") return null;
-  const { verified } = forward;
-  if (!verified.ok) return null;
-  const sender = parsePrincipal(verified.header.sender);
-  if (sender?.kind !== "worker_executor" || sender.role !== "diagnosis") return null;
+  const end = acceptedWorkerEnd(forward, outcome);
+  if (end?.role !== "diagnosis") return null;
   const nothing = { used: UNKNOWN, responses: UNKNOWN, output: UNKNOWN, queries: UNKNOWN } as const;
-  if (verified.action === "receipt_stopped") {
-    const { run_id: runId, exit } = verified.body as { readonly run_id: string; readonly exit: (typeof STOP_EXITS)[number] };
-    return exit === "completed" ? null : { runId, ...nothing, stop: exit };
-  }
-  if (verified.action !== "report_result") return null;
-  const { run_id: runId, result } = verified.body as { readonly run_id: string; readonly result: Result };
+  if ("exit" in end) return { runId: end.runId, ...nothing, stop: end.exit };
+  const { runId, result } = end;
   const usage = usageOf(result);
   if (usage === null) return { runId, ...nothing, stop: failureOf(result)?.cause ?? UNKNOWN };
   const { used, responses, output, queries, stop } = usage;

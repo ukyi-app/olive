@@ -19,7 +19,8 @@ const steps = {
     return { ok: true, bytes: archiveOf(side) };
   },
   // 자료에 적힌 변경의 이름을 옮겨 적는 리뷰어다.
-  review: async ({ material }: { material: Uint8Array }) => {
+  review: async ({ material, onUsage }: Parameters<Steps["review"]>[0]) => {
+    onUsage?.({ used: 22561, responses: 1, output: 931 });
     const digest = /^bundle_digest: (.*)$/m.exec(Buffer.from(material).toString("utf8"))![1]!;
     return { kind: "answered", answer: encode(answerOf(digest, "changes_requested", [finding()])) };
   },

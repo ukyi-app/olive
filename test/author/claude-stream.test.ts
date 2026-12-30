@@ -15,6 +15,35 @@ function judge(events: readonly (object | string)[], ok = true): { halt: StreamE
 const mismatch = (what: string) => ({ kind: "mismatch", what });
 const failed = (reason: string) => ({ kind: "failed", reason });
 
+test("사용량은 도우미까지 더하고, 같은 응답의 여러 줄과 지어낸 오류 줄은 더 세지 않는다", () => {
+  const stream = fresh();
+  const main = { inputTokens: 10, cacheCreationInputTokens: 20, cacheReadInputTokens: 30, outputTokens: 40, thinkingTokens: 8 };
+  const helper = { inputTokens: 1, cacheCreationInputTokens: 2, cacheReadInputTokens: 3, outputTokens: 4 };
+  const totals = { usage: { input_tokens: 10, output_tokens: 40 }, modelUsage: { main, helper } };
+  const lines = [init(S), assistant(S, { id: "a" }), assistant(S, { id: "a" }), assistant(S, { id: "b" }), ...apiError(S, "rate_limit", 429, totals)];
+  for (const line of lines) stream.push(JSON.stringify(line));
+  expect(stream.finish(false).kind).toBe("limited");
+  expect(stream.usage()).toEqual({ used: 110, responses: 2, output: 44 });
+});
+
+test("사용량을 다 읽지 못해도 작성의 판정은 그대로이고 일부 모델만 합치지 않는다", () => {
+  const main = { inputTokens: 1, cacheCreationInputTokens: 2, cacheReadInputTokens: 3, outputTokens: 4 };
+  for (const modelUsage of [undefined, [], {}, { main, helper: null }, { main: { ...main, outputTokens: "4" } }, { main: { ...main, outputTokens: -1 } }]) {
+    const stream = fresh();
+    for (const line of [init(S), assistant(S, { id: "a" }), result(S, { modelUsage, usage: { input_tokens: 1, output_tokens: 4 } })]) stream.push(JSON.stringify(line));
+    expect(stream.finish(true).kind).toBe("finished");
+    expect(stream.usage()).toEqual({ used: null, responses: 1, output: null });
+  }
+  for (const cacheReadInputTokens of [undefined, -1, 0.1, "3", Number.MAX_SAFE_INTEGER]) {
+    const stream = fresh();
+    for (const line of [init(S), assistant(S), result(S, { modelUsage: { main, helper: { ...main, cacheReadInputTokens } } })]) stream.push(JSON.stringify(line));
+    expect(stream.usage()).toEqual({ used: null, responses: null, output: 8 });
+  }
+  const cut = fresh();
+  for (const line of [init(S), assistant(S, { id: "a" })]) cut.push(JSON.stringify(line));
+  expect(cut.usage()).toBeNull();
+});
+
 test("도구 넷을 쓰고 출력을 내면 끝남이다", () => {
   const tools = ["Bash", "Read", "Edit", "Write", "StructuredOutput"].map((name) => calls(S, name));
   expect(judge([init(S), ...tools, { type: "user", session_id: S }, { type: "rate_limit_event", session_id: S, rate_limit_info: { status: "allowed" } }, result(S)])).toEqual({ halt: null, end: { kind: "finished", output: OUTPUT as never } });

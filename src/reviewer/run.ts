@@ -13,6 +13,7 @@ import { targetOf } from "../author/request.ts";
 import { leftoverProcesses } from "../author/verify.ts";
 import { authProblem } from "../claude/ask.ts";
 import { echoesCredential } from "../claude/credential-echo.ts";
+import { type OnUsage, type RoleUsage, withRoleUsage } from "../claude/role-usage.ts";
 import type { Result } from "../contract/v1/index.ts";
 import { readBundleFile } from "../executor/bundle-file.ts";
 import { rootWorkspace, TERMINATION_LOG } from "../executor/workspace.ts";
@@ -94,15 +95,19 @@ const codeOf = (error: unknown): string | null => {
   return typeof code === "string" ? code : null;
 };
 
+type RunOptions = RoleOptions & { readonly onUsage: OnUsage };
+
 export async function runRole(options: RoleOptions, steps: Steps = STEPS): Promise<Result> {
-  const ending = await run(options, steps).catch((error: unknown) => {
+  let usage: RoleUsage | null = null;
+  const onUsage: OnUsage = (value) => { usage = value; };
+  const ending = await run({ ...options, onUsage }, steps).catch((error: unknown) => {
     if (error instanceof Stopped) return error.ending;
     throw error;
   });
-  return isPullEnding(ending) ? pullResultOf(ending) : resultOf(ending);
+  return withRoleUsage(isPullEnding(ending) ? pullResultOf(ending) : resultOf(ending), usage);
 }
 
-async function run(options: RoleOptions, steps: Steps): Promise<Ending | PullEnding> {
+async function run(options: RunOptions, steps: Steps): Promise<Ending | PullEnding> {
   const request = requestOf(options, steps);
   await makeState(options.stateDir, steps);
   let ending: Ending | PullEnding;
@@ -185,7 +190,7 @@ async function cleanup(folder: string, { leftover, remove }: Steps): Promise<{ r
   }
 }
 
-async function reviewed(request: Request, options: RoleOptions, steps: Steps): Promise<Ending> {
+async function reviewed(request: Request, options: RunOptions, steps: Steps): Promise<Ending> {
   const material = await materialOf(request, options, steps);
   const { answer, reviewer } = await ask(material.bytes, options, steps);
   const settled = settleReview({ state: "finished", result: answer }, material, reviewer, Date.now());
@@ -201,16 +206,16 @@ async function reviewed(request: Request, options: RoleOptions, steps: Steps): P
 }
 
 // 저장소를 허락하는 것은 부탁한 쪽이다. 여기서는 부탁의 두 트리와 같은 소스인지만 본다.
-const pullReviewed = (request: PullRequest, options: RoleOptions, steps: Steps): Promise<Ending | PullEnding> =>
+const pullReviewed = (request: PullRequest, options: RunOptions, steps: Steps): Promise<Ending | PullEnding> =>
   reviewPull(request, {
     source: (base_commit, base_tree) => source({ repository: request.repository, base_commit, base_tree }, options, steps),
     ask: (material) => ask(material, options, steps),
   });
 
 // 리뷰어를 한 번 부른다. 답이 없으면 멈춘다.
-async function ask(material: Uint8Array, { claudeBin, stateDir, auth, relayUrl, signal }: RoleOptions, steps: Steps) {
+async function ask(material: Uint8Array, { claudeBin, stateDir, auth, relayUrl, signal, onUsage }: RunOptions, steps: Steps) {
   // 실행 틀은 없는 폴더만 받아 스스로 만든다. stateDir은 makeState가 이미 만들었다.
-  const end = await steps.review({ claudeBin, material, stateDir: join(stateDir, "claude"), auth, relayUrl, signal });
+  const end = await steps.review({ claudeBin, material, stateDir: join(stateDir, "claude"), auth, relayUrl, signal, onUsage });
   return end.kind === "answered" ? { answer: end.answer, reviewer: REVIEWER } : stop("reviewer", end.reason, { reviewer: REVIEWER });
 }
 

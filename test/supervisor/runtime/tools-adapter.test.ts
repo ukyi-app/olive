@@ -139,15 +139,15 @@ function written(ledger: Ledger): string {
 }
 
 // 소유자의 대기 부탁 하나를 장부에 바로 적는다(처리기를 거치지 않는다).
-function waiting(ledger: Ledger, owner: string, dedupeKey = keyOf(owner)): string {
+function waiting(ledger: Ledger, owner: string, dedupeKey = keyOf(owner), role: Result["role"] = "diagnosis"): string {
   const sourceRef = owner === A ? SRC_A : SRC_B;
   return must(
     ledger.recordToolRequest({
       ref: id(),
       owner,
       dedupeKey,
-      role: "diagnosis",
-      purpose: "diagnose",
+      role,
+      purpose: role === "code_author" ? "change" : role === "pr_review" ? "review" : "diagnose",
       sourceRef,
       inputDigest: D1,
       sessionId: SESSION.id,
@@ -216,9 +216,9 @@ const RESULT: Result = {
 const PUBLIC = { outcome: RESULT.outcome, summary: RESULT.summary, items: RESULT.items, refs: RESULT.refs };
 
 // 부탁을 배정해 종료 확인(checking)까지 올린다.
-function stoppedRun(w: World, owner: string) {
-  const ref = waiting(w.ledger, owner, `start_worker:${owner}:done-${id()}`);
-  const run = must(w.ledger.assignToolRequest({ ref, ...assignment() })).run;
+function stoppedRun(w: World, owner: string, role: Result["role"] = "diagnosis") {
+  const ref = waiting(w.ledger, owner, `start_worker:${owner}:done-${id()}`, role);
+  const run = must(w.ledger.assignToolRequest({ ref, ...assignment(), executorId: `executor/${role}/0/store-a` })).run;
   const { runId } = run;
   const requestId = id();
   const from = { sender: run.executorId, runGeneration: run.runGeneration };
@@ -230,7 +230,7 @@ function stoppedRun(w: World, owner: string) {
 // 결과 보고 처리기와 결과 검사, 수명 박자가 하는 차례 그대로: 보관소에 두고, 장부에 적고, 판정하고, 확정과 정리로 자리를 비운다(finalized).
 // clean이 거짓이면 판정(ready_result)에서 멈춘다. 그 실행이 작업자 자리를 쥐고 있어 다음 작업은 시작하지 못한다.
 function finished(w: World, owner: string, result: Result = RESULT, clean = true) {
-  const { ref, runId, from } = stoppedRun(w, owner);
+  const { ref, runId, from } = stoppedRun(w, owner, result.role);
   const stored = storeResult(w.results, { runId, owner, digest: resultDigest(result), body: resultBody(result), now: NOW });
   if (stored.status !== "stored") throw new Error(stored.status);
   const reportId = id();
@@ -276,6 +276,18 @@ test("결과: 진단이 실은 모델 실패의 항목은 보관소에는 남고
     expect(askResult(w, ref)).toEqual(given(ref, { ...PUBLIC, items: [first, last] }));
     const kept = readStored({ backend: w.results, gate: { readable: () => ({ known: true, value: true }) } }, { ref: storedRef, owner: A, digest: resultDigest(reported) });
     expect(kept.status === "ok" && new TextDecoder().decode(kept.bytes)).toContain(failure.text);
+  }
+});
+
+test("작성과 자체 리뷰를 끈 감독도 본체 도구의 결과를 읽을 때 사용량을 뺀다", () => {
+  for (const role of ["code_author", "pr_review"] as const) {
+    const w = world(longOwners);
+    const items = [{ kind: "finding" as const, text: "stage: output" }];
+    const reported = { role, outcome: "failed" as const, summary: "실패", items: [...items, { kind: "finding" as const, text: "역할 사용량: 123 1 4" }], refs: [] };
+    const { ref } = finished(w, A, reported);
+    const read = w.ports.ledger.readResult(ref, { owner: A, now: NOW });
+    expect(read).toMatchObject({ known: true, value: { state: "settled", result: { ...reported, items } } });
+    expect(JSON.stringify(read)).not.toContain("역할 사용량:");
   }
 });
 
