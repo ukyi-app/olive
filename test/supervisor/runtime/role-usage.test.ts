@@ -55,6 +55,15 @@ test("이름표가 겹치거나 수가 틀리면 한 칸도 로그에 옮기지 
   }
 });
 
+test("앞 글의 끝과 이어져 비밀로 읽히면 수를 버리고, 감독이 내주는 결과는 사용량이 없을 때와 같다", () => {
+  for (const role of ["code_author", "pr_review"] as const) for (const end of ["--token", "--password", "DB_PASSWORD="]) {
+    const base = { ...plain, role, items: [{ kind: "finding" as const, text: "도움말에 빠진 것: " + end }] };
+    const carried = withRoleUsage(base, counts);
+    expect([end, roleUsageOf(carried)]).toEqual([end, null]);
+    expect(releaseResult(Buffer.from(canonicalJson(carried)))).toEqual({ status: "ok", result: base });
+  }
+});
+
 test("사용량 때문에 결과 항목이나 바이트가 넘치면 본문을 그대로 둔다", () => {
   const item = { kind: "finding" as const, text: "가".repeat(350) };
   const full = { ...plain, role: "pr_review" as const, items: Array(limits.RESULT_MAX_ITEMS).fill(plain.items[0]) };
