@@ -13,7 +13,7 @@ import { ASK_AGAIN_FROM, AUTH_LOG_FILE, AUTHOR, AUTHOR_INSTRUCTION, BODY_INSTRUC
 import { BODY_EXIT } from "../../src/body/exit.ts";
 import { type BodyInitOptions, runBodyInit } from "../../src/body/init.ts";
 import { isInputContent } from "../../src/contract/v2/sources.ts";
-import { LOG_TEXT_CLOSED } from "../../src/diagnosis/memo.ts";
+import { LOG_TEXT_CLOSED, STOPPED } from "../../src/diagnosis/memo.ts";
 import { type HandOff, offerCredential, type PeerOf, peerOfSocket } from "../../src/session/credential-socket.ts";
 import { CREDENTIAL_SOCKET, RELAY_SOCKET } from "../../src/session/relay-layout.ts";
 import { TOOL_ERRORS, TOOL_NAMES } from "../../src/session/tool-wire.ts";
@@ -274,7 +274,7 @@ test("본체 지시의 진단 답: 정한 차례와 길이로 짧게 쓰고, 한
     const steps = rules.split("\n").filter((line) => /^ {2}\d\. /.test(line));
     expect(steps.map((line) => ["결론", "핵심 사실", "본 곳", "한계", "할 일"].find((name) => line.slice(5).replace(/^"/, "").startsWith(name)))).toEqual(["결론", "핵심 사실", "본 곳", "한계", "할 일"]);
     const [conclusion, facts, places, limit, next] = steps as [string, string, string, string, string];
-    for (const [step, part] of [[conclusion, "추정"], [conclusion, "확인하지 못했어요"], [facts, "다섯 줄"], [facts, "추정"], [facts, "한국 시간만"], [places, "늘 쓴다"], [limit, "결론을 바꿀 수 있는 것은 반드시"], [next, "지금 하실 일은 없어요."]] as const) expect(step, part).toContain(part);
+    for (const [step, part] of [[conclusion, "추정"], [conclusion, "확인하지 못했어요"], [facts, "다섯 줄"], [facts, "추정"], [facts, "한국 시간만"], [places, "늘 쓴다"], [limit, `결과에 "${STOPPED}: "으로 시작하는 항목이 있으면`], [limit, "결론에 영향이 없어 보여도 반드시"], [limit, "멈췄다고 적혀 있을 때만 다 보지 못했다고"], [limit, "결론을 바꿀 수 있는 것은 반드시"], [next, "지금 하실 일은 없어요."]] as const) expect(step, part).toContain(part);
     expect(rules).toContain(`${DIAGNOSIS_ANSWER_CHARS}자 안쪽`);
     expect(rules).toContain("표, 제목, 코드 블록은 쓰지 않고");
     const line = (part: string) => rules.split("\n").find((one) => one.includes(part)) ?? "";

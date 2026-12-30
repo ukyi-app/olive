@@ -16,7 +16,7 @@ import { askedCount, type Family, type PhraseTally, type QueryRecord } from "./s
 export const MEMO_LABELS = { summary: "요약", observed: "관찰", guess: "추정", unseen: "못 본 것", next: "다음" } as const;
 type Section = keyof typeof MEMO_LABELS;
 export type Memo = Record<Section, string[]>;
-const STOPPED = "멈춘 까닭";
+export const STOPPED = "멈춘 까닭";
 
 export const WITHHELD = "비밀로 보이는 글이 있어 내지 않음";
 const LIMITATION = "저장소 선언과는 대조하지 않았다.";
