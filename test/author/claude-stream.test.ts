@@ -182,7 +182,7 @@ test("풀리는 시각은 거절된 창 가운데 가장 늦은 것이고, 하�
   const at = (status: string, resetsAt?: unknown) => ({ status, resetsAt });
   const both = info(EARLY, at("rejected", EARLY), at("rejected", LATE));
   expect(seen(both)).toBe(LATE);
-  expect(seen(info(LATE, at("rejected", EARLY), at("rejected", LATE)))).toBe(LATE);
+  for (const weekly of [EARLY, LATE]) expect([weekly, seen(info(LATE, at("rejected", EARLY), at("rejected", weekly)))]).toEqual([weekly, LATE]);
   for (const status of ["allowed", "allowed_warning"]) expect([status, seen(info(EARLY, at("rejected", EARLY), at(status, LATE)))]).toEqual([status, EARLY]);
   for (const resetsAt of [undefined, String(LATE), 0]) expect([resetsAt, seen(info(EARLY, at("rejected", EARLY), at("rejected", resetsAt)))]).toEqual([resetsAt, null]);
   // 뒤의 거절이 앞의 것을 대신하고, 거절이 아닌 줄은 대신하지 않는다.
