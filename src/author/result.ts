@@ -17,7 +17,7 @@ export interface Ending {
   readonly file?: number | null;
   // 걸린 보호 목록의 글자.
   readonly rule?: string | null;
-  // 파일 시스템의 오류 코드, HTTP 상태, 비밀의 종류, 사용 한도가 풀리는 시각(unix 초).
+  // 파일 시스템의 오류 코드, HTTP 상태, 비밀의 종류, 사용 한도가 풀리는 시각(unix 초. 사람이 읽을 글은 why에 함께 싣는다).
   readonly code?: string | null;
   // 관리자에게 그대로 전할 한 줄. 코드가 정한 글만 넣는다: 모델의 글은 words다.
   readonly why?: string;

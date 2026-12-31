@@ -5,6 +5,7 @@ import { realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { type OnUsage, type RoleUsage, withRoleUsage } from "../claude/role-usage.ts";
 import type { Result } from "../contract/v1/index.ts";
+import { koreanMinute } from "../diagnosis/korean-time.ts";
 import { QUESTION_MAX_BYTES } from "../diagnosis/settings.ts";
 import { rootWorkspace } from "../executor/workspace.ts";
 import { type ArchiveFile, readArchive } from "./archive.ts";
@@ -215,6 +216,25 @@ const WHY: Partial<Record<Failure, string>> = {
   usage_unknown: "쓴 토큰을 셀 수 없어 멈췄어요. 변경은 만들지 않았고 저장소는 그대로예요.",
 };
 
+const MINUTE_MS = 60_000;
+// 도구가 준 풀리는 시각을 믿는 범위. 가장 긴 한도가 한 달이라, 더 멀면 단위가 바뀐 값으로 본다. 감독이 믿는 범위(src/supervisor/accounts/choose.ts)와
+// 같은지는 시험이 대조한다.
+const OPENS_WITHIN_MS = 32 * 24 * 60 * MINUTE_MS;
+
+// 한도나 결제로 멈춘 끝의 풀리는 때. resetsAt은 unix 초이고 now는 밀리초다. 모르거나 지났거나 너무 멀면 수도 글도 싣지 않는다: 수만 실으면 본체가 날짜로
+// 셈해 말한다. 해를 적는다: 며칠 뒤에 풀리는 한도가 해를 넘길 수 있다. 분 아래는 올린다: 내리면 아직 풀리지 않은 때를 말한다.
+export function opensAgain(cause: "rate_limit" | "billing", resetsAt: number | null, now: number): Pick<Ending, "code" | "why"> {
+  const at = resetsAt === null ? Number.NaN : resetsAt * 1000;
+  if (!(at > now && at <= now + OPENS_WITHIN_MS)) return {};
+  const when = `${koreanMinute(Math.ceil(at / MINUTE_MS) * MINUTE_MS)}(한국 시간)쯤`;
+  const why = {
+    rate_limit: `구독의 사용 한도에 걸려 멈췄어요. 변경은 만들지 않았고 저장소는 그대로예요. 한도는 ${when} 풀려요. 그 뒤에 새로 부탁해 주세요.`,
+    // 결제는 사람이 풀어야 한다. 기다리면 된다고 말하지 않는다.
+    billing: `구독의 결제 문제로 멈췄어요. 변경은 만들지 않았고 저장소는 그대로예요. 사용 한도는 ${when} 풀리지만, 결제 문제를 풀지 않으면 그 뒤에도 멈춰요.`,
+  }[cause];
+  return { code: String(resetsAt), why };
+}
+
 function authored(end: AuthorEnd): AuthorOutput {
   switch (end.kind) {
     case "finished": {
@@ -228,7 +248,7 @@ function authored(end: AuthorEnd): AuthorOutput {
     case "failed":
       return stop("author", end.reason, { why: WHY[end.reason] });
     case "limited":
-      return stop("author", end.cause, { code: end.resetsAt === null ? null : String(end.resetsAt) });
+      return stop("author", end.cause, opensAgain(end.cause, end.resetsAt, Date.now()));
     case "mismatch":
       return stop("author", `mismatch_${end.what}`);
     case "login_failed":

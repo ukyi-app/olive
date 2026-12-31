@@ -1,6 +1,6 @@
 // 역할 프로그램의 차례(src/author/run.ts)와 진입점(src/main/author.ts): 앞 단계가 실패하면 뒤 단계를 부르지 않고, 묶음 파일은 통과한 때만 생기고, 자격은 어디에도 나오지 않는다.
 // 끝에서 끝까지의 사례는 프록시, GitHub, Claude Code, bwrap, /proc이 가짜이고 나머지는 실제 코드다. 실제 bwrap과 Claude Code는 이미지로 따로 잰다(author.md).
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, setSystemTime, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import * as net from "node:net";
 import { tmpdir } from "node:os";
@@ -17,15 +17,18 @@ import { CARD_INSTRUCTION, INSTRUCTION, publication, REVIEW_NOTICE } from "../..
 import common from "../../src/author/protected-paths.json";
 import { receiptIn, resultOf } from "../../src/author/result.ts";
 import { HOMELAB_SMOKE, REQUEST_FORMAT } from "../../src/author/request.ts";
-import { type RoleOptions, runRole, type Steps, STEPS } from "../../src/author/run.ts";
+import { opensAgain, type RoleOptions, runRole, type Steps, STEPS } from "../../src/author/run.ts";
 import { readReceipt, verifyBundle } from "../../src/author/verify.ts";
 import { roleUsageOf } from "../../src/claude/role-usage.ts";
 import { canonicalJson, type Result } from "../../src/contract/v1/index.ts";
 import { parseResult } from "../../src/contract/v1/result.ts";
 import { parseProfile } from "../../src/executor/runtime.ts";
 import { scanText } from "../../src/secret-scan/scan.ts";
+import { recheckAt } from "../../src/supervisor/accounts/choose.ts";
 import { publicRisk } from "../../src/supervisor/frontdoor/public-check.ts";
 import { authorChange } from "../../src/supervisor/scheduler/author-result.ts";
+import { releaseResult } from "../../src/supervisor/scheduler/result-release.ts";
+import { resultBody } from "../../src/supervisor/scheduler/result-store.ts";
 import { readText, root as repo } from "../files.ts";
 import { EMAIL, GITHUB_TOKEN } from "../secret-scan/plants.ts";
 import { makePki } from "../transport/certs.ts";
@@ -294,6 +297,49 @@ test("되묻기: 보이지 않는 글자를 뺀 글을 싣고, 그 글이 비밀
 test("남은 자식: 잠깐 남았다가 끝나면 기다렸다가 잇는다", async () => {
   let looks = 0;
   expect<unknown>((await go({ leftover: async () => (++looks <= 3 ? 1 : 0) })).end).toEqual(["completed", "output", undefined]);
+});
+
+// 2027-01-15 17:00 한국 시간.
+const OPENS = 1_800_000_000;
+const DAY_MS = 86_400_000;
+const LIMIT_WHY = "구독의 사용 한도에 걸려 멈췄어요. 변경은 만들지 않았고 저장소는 그대로예요. 한도는 2027-01-15 17:00(한국 시간)쯤 풀려요. 그 뒤에 새로 부탁해 주세요.";
+const BILLING_WHY = "구독의 결제 문제로 멈췄어요. 변경은 만들지 않았고 저장소는 그대로예요. 사용 한도는 2027-01-15 17:00(한국 시간)쯤 풀리지만, 결제 문제를 풀지 않으면 그 뒤에도 멈춰요.";
+
+test("풀리는 때: 한국 시간의 글과 받은 초를 함께 싣고, 날과 해를 넘기고, 분 아래는 올린다", () => {
+  const now = OPENS * 1000 - DAY_MS;
+  expect(opensAgain("rate_limit", OPENS, now)).toEqual({ code: "1800000000", why: LIMIT_WHY });
+  expect(opensAgain("billing", OPENS, now)).toEqual({ code: "1800000000", why: BILLING_WHY });
+  for (const why of [LIMIT_WHY, BILLING_WHY]) expect([scanText(why).verdict, publicRisk(why)]).toEqual(["clean", null]);
+  const said = (utc: string) => /한도는 (.+?)쯤/.exec(opensAgain("rate_limit", Date.parse(utc) / 1000, Date.parse(utc) - DAY_MS).why ?? "")?.[1];
+  expect([said("2026-12-31T14:59:00Z"), said("2026-12-31T14:59:01Z"), said("2026-12-31T15:00:00Z")]).toEqual(["2026-12-31 23:59(한국 시간)", "2027-01-01 00:00(한국 시간)", "2027-01-01 00:00(한국 시간)"]);
+});
+
+test("풀리는 때: 모르거나 지났거나 너무 멀면 수도 글도 싣지 않는다. 믿는 범위는 감독이 계정을 다시 볼 때의 범위와 같다", () => {
+  const now = OPENS * 1000;
+  for (const cause of ["rate_limit", "billing"] as const) {
+    for (const at of [null, OPENS - 1, OPENS, OPENS + 366 * 86_400, OPENS * 1000, Number.MAX_SAFE_INTEGER]) expect([at, opensAgain(cause, at, now)]).toEqual([at, {}]);
+  }
+  const guess = recheckAt("limited", { failedAt: now, opensAt: null, grant: null });
+  const trusted = [1, 7 * 86_400, 32 * 86_400, 32 * 86_400 + 1].map((after) => [opensAgain("rate_limit", OPENS + after, now).why !== undefined, recheckAt("limited", { failedAt: now, opensAt: (OPENS + after) * 1000, grant: null }) !== guess]);
+  expect(trusted).toEqual([[true, true], [true, true], [true, true], [false, false]]);
+});
+
+test("사용 한도와 결제로 멈춘 결과: 본체가 받는 답의 why에 풀리는 때가 있고, 모르거나 지났으면 까닭의 이름만 간다", async () => {
+  setSystemTime(new Date(OPENS * 1000 - DAY_MS));
+  try {
+    const answer = async (cause: "rate_limit" | "billing", resetsAt: number | null) => {
+      const { result } = await go({ author: async () => ({ kind: "limited", cause, resetsAt }) });
+      const released = releaseResult(resultBody(result));
+      if (released.status !== "ok") throw new Error(released.status);
+      return authorChange(released.result, "run", null, { read: () => ({ status: "unknown" }) as never });
+    };
+    const failed = (reason: string, details: Record<string, string>) => ({ state: "failed", stage: "author", reason, details, words: [] }) as never;
+    expect(await answer("rate_limit", OPENS)).toEqual(failed("rate_limit", { code: "1800000000", why: LIMIT_WHY }));
+    expect(await answer("billing", OPENS)).toEqual(failed("billing", { code: "1800000000", why: BILLING_WHY }));
+    for (const resetsAt of [null, OPENS - 2 * 86_400]) expect(await answer("rate_limit", resetsAt)).toEqual(failed("rate_limit", {}));
+  } finally {
+    setSystemTime();
+  }
 });
 
 const STOPPED_WHY = "정해 둔 토큰 상한에 닿아 멈췄어요. 변경은 만들지 않았고 저장소는 그대로예요. 부탁을 더 작게 나눠 새로 부탁해 주세요.";

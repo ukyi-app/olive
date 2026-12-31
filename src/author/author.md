@@ -24,7 +24,7 @@
 |---|---|---|
 | `request` | 부탁, 저장소, 자격의 종류를 본다 | `request_invalid`, `repository_refused`, `auth_not_subscription` |
 | `source` | 작업 볼륨을 비우고, 압축본을 받아 풀고, 트리를 견준다 | `work_root_invalid`(볼륨의 경로가 없거나 링크를 지난다. 비우지 않았다), `work_not_cleared`, 그리고 `source.md`의 까닭(`tree_mismatch` 등) |
-| `author` | Claude Code를 한 번 돌린다 | `needs_input`, `cannot_complete`, `rate_limit`·`billing`(`code:`는 풀리는 시각), **`usage_credits`**(계정의 추가 과금이 켜져 있어 멈췄다. 계정 설정에서 끈 뒤 다시 부탁한다), `login_failed`, `refused`, `timed_out`, `cancelled`, `mismatch_<무엇>`, **`token_limit`**(정해 둔 토큰 상한을 넘었다), **`usage_unknown`**(상한이 있는데 쓴 토큰을 셀 수 없다. 둘 다 아래 "토큰 상한"), 그리고 `claude.ts`의 `NotStarted`와 `claude-stream.ts`의 `Failure` |
+| `author` | Claude Code를 한 번 돌린다 | `needs_input`, `cannot_complete`, `rate_limit`·`billing`(풀리는 때를 알면 `code:`와 `why:`에 싣는다. 아래 "결과"), **`usage_credits`**(계정의 추가 과금이 켜져 있어 멈췄다. 계정 설정에서 끈 뒤 다시 부탁한다), `login_failed`, `refused`, `timed_out`, `cancelled`, `mismatch_<무엇>`, **`token_limit`**(정해 둔 토큰 상한을 넘었다), **`usage_unknown`**(상한이 있는데 쓴 토큰을 셀 수 없다. 둘 다 아래 "토큰 상한"), 그리고 `claude.ts`의 `NotStarted`와 `claude-stream.ts`의 `Failure` |
 | `processes` | 남은 프로세스가 0개가 될 때까지 3초 동안 다시 센다. 이미 시작한 계수는 3초가 지나도 끝까지 기다린다. 수집 앞과 끝의 정리에서 본다 | `author_running`, `author_unknown`(세지 못했다) |
 | `collect` | 바뀐 것만 묶음으로 만든다 | **`no_changes`**(실패가 아니다), 그리고 `collect.md`의 까닭 |
 | `verify` | 원본과 묶음으로 새 폴더를 짓고 시험을 돌린다 | `command_failed`(`code:`는 종료 코드), `command_timed_out` 등 영수증의 `outcome`, 그리고 `verify.md`의 까닭(`secret_in_file` 등) |
@@ -47,7 +47,8 @@
 - **`file:`** 걸린 파일이 묶음의 `entries`에서 몇 번째인지다. 1부터 센다.
 - **`rule:`** `protected_path`일 때 걸린 보호 목록의 글자다(예: `.github`).
 - **`path:`** 기준에 있던 파일의 이름이다. 비밀로 보이면 `withheld`다. **모델이 지은 이름은 싣지 않는다:** 이름표 없는 비밀이 이름에 들면 검사가 알아보지 못한다. 폴더를 읽다 거절한 이름(링크 따위)도 그래서 없고, 그때는 `file:`도 없다.
-- **`why:`** 관리자에게 그대로 전할 한 줄이다. 코드가 정한 글이고 `token_limit`과 `usage_unknown`에만 붙는다(`run.ts`의 `WHY`). 감독은 본체의 답에 `details.why`로 싣는다. 상한의 숫자는 적지 않는다.
+- **`why:`** 관리자에게 그대로 전할 한 줄이다. 코드가 정한 글이고 `token_limit`과 `usage_unknown`(`run.ts`의 `WHY`), 풀리는 때를 아는 `rate_limit`과 `billing`(`run.ts`의 `opensAgain`)에만 붙는다. 감독은 본체의 답에 `details.why`로 싣는다. 상한의 숫자는 적지 않는다.
+- **풀리는 때는 둘로 싣는다:** `why:`에는 한국 시간의 글(`2027-01-15 17:00(한국 시간)쯤`, 분 아래는 올림), `code:`에는 같은 때의 unix 초다. Claude Code가 알려 주지 않았거나, 이미 지났거나, 32일보다 멀면 **둘 다 싣지 않는다.** 수만 실으면 본체가 날짜로 셈해 말한다.
 - **`cleanup:`** 실패한 뒤의 정리까지 실패했다. 값은 `author_running`, `author_unknown`, `work_not_cleared`다.
 - **`model:`** 모델이 쓴 글이다(되묻는 말과 선택지, 못 한 까닭). 믿지 않는 글로 다룬다.
 - **PR의 제목과 본문은 모델의 요약에서 지어 묶음에 넣는다**(`prompt.ts`의 `publication`). 본문의 맨 앞은 코드가 쓰는 `REVIEW_NOTICE`다: 현관이 긴 본문의 뒤를 자르므로 뒤에 두지 않는다.
