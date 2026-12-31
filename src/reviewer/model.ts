@@ -4,6 +4,7 @@ import { CLAUDE_VERSION } from "../claude/version.ts";
 import type { Reviewer } from "./review.ts";
 
 // 별칭(sonnet 따위)을 적지 않는다. 바꾸면 role-measure.ts로 다시 재고, 감독과 리뷰 이미지를 같은 커밋으로 올린다(role.md).
+// homelab의 CI가 아래 선언 줄을 글로 읽어 모델 중계의 허용 모델과 견준다. 줄을 나누거나 칸의 차례를 바꾸면 읽지 못한다.
 export const REVIEW_MODEL = { name: "claude-sonnet-5-6", effort: "high" } as const;
 
 // 답을 받은 실행에서는 확인한 값이다: 다른 판이나 모델이면 실행 틀이 답을 버린다(src/claude/ask-stream.ts).

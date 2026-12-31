@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { AUTHOR_LIMITS, type AuthorEnd, type AuthorOptions, authorArgv, authorEnv, FORBIDDEN_FLAGS, imageProblems, runAuthor } from "../../src/author/claude.ts";
 import { authorSettings } from "../../src/author/claude-settings.ts";
 import { OUTPUT_SCHEMA } from "../../src/author/claude-stream.ts";
+import { AUTHOR_MODEL } from "../../src/author/model.ts";
 import { SESSION, type Started, type Step, TOKEN as TOKEN_MARK } from "./fake-claude.ts";
 import { calls, init, OUTPUT, result } from "./stream-events.ts";
 
@@ -71,7 +72,7 @@ function abortWhen(path: string): AbortSignal {
 
 const ARGV = (workspace: string, session: string, settings: string) => [
   "-p",
-  "--model", "claude-opus-5-5",
+  "--model", AUTHOR_MODEL,
   "--output-format", "stream-json",
   "--verbose",
   "--json-schema", JSON.stringify(OUTPUT_SCHEMA),
