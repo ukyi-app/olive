@@ -15,9 +15,11 @@ import { WORKSPACE_ROOT } from "../../src/executor/workspace.ts";
 import type { ReviewStop } from "../../src/reviewer/claude.ts";
 import type { MaterialInput } from "../../src/reviewer/material.ts";
 import { REVIEWER } from "../../src/reviewer/model.ts";
+import { SELF_FAILURES } from "../../src/reviewer/pull-reasons.ts";
 import { readReceipt } from "../../src/reviewer/review.ts";
 import { removeState, REVIEW_BUNDLE_FILE, type RoleOptions, runRole, type Steps, STEPS } from "../../src/reviewer/run.ts";
 import { scanText } from "../../src/secret-scan/scan.ts";
+import { reviewOutcome } from "../../src/supervisor/scheduler/review-result.ts";
 import * as cards from "../author/card-cases.ts";
 import { file as tarFile, folder as tarFolder, gz, START } from "../author/tar.ts";
 import { readText, root as repo } from "../files.ts";
@@ -80,7 +82,10 @@ async function go(change: Partial<Steps> = {}, over: Partial<RoleOptions> = {}, 
   for (const text of [TOKEN, "DETAIL-TEXT", "FIX-TEXT", TRIED]) expect(JSON.stringify(result)).not.toContain(text);
   // 판정, 영수증, 지적의 수는 함께 있거나 함께 없다.
   expect(new Set([itemsOf(result, "verdict").length === 1, receiptIn(result) !== null, itemsOf(result, "findings").length === 1]).size).toBe(1);
-  return { result, options, calls, work: work(), left: existsSync(options.stateDir), end: [result.outcome, itemsOf(result, "stage")[0], itemsOf(result, "reason")[0]] };
+  const [stage, reason] = [itemsOf(result, "stage")[0], itemsOf(result, "reason")[0]];
+  // 역할이 낸 이름은 감독이 본체에 주는 답에도 그대로 있다.
+  if (receiptIn(result) === null) expect(reviewOutcome(result, "run", null, { read: () => ({ status: "absent" }) as never }, 0)).toEqual({ state: "failed", stage, reason } as never);
+  return { result, options, calls, work: work(), left: existsSync(options.stateDir), end: [result.outcome, stage, reason] };
 }
 const ALL: Call[] = ["open", "download", "unpack", "review"];
 const upTo = (last: Call) => ALL.slice(0, ALL.indexOf(last) + 1);
@@ -469,6 +474,17 @@ test("진입점: 일하는 동안 끝내라는 신호가 오면 하던 정리를
     rmSync(memory, { recursive: true, force: true });
   }
 }, 20_000);
+
+// ---- 이름의 표 ----
+
+test("run.ts가 글자로 적은 단계와 까닭은 모두 감독이 읽는 표에 있다", async () => {
+  const code = await readText("src/reviewer/run.ts");
+  // 견주는 데 쓴 글자(=== "none")는 역할이 내는 이름이 아니다.
+  const written = [...code.matchAll(/(?:\bstop\(|\bstage: )"(\w+)",\s*(?:reason: )?([^;\n]*)/g)].flatMap(([, stage, rest]) => [...rest!.matchAll(/(?<!=== )"([a-z_]+)"/g)].map(([, reason]) => [stage!, reason!] as const));
+  // 위의 식이 코드의 꼴을 놓치면 아무것도 견주지 않은 채 통과한다.
+  expect(written).toEqual(expect.arrayContaining([["request", "repository_refused"], ["state", "state_dir_failed"], ["bundle", "bundle_missing"], ["source", "tree_mismatch"], ["reviewer", "credential_in_answer"], ["processes", "reviewer_running"], ["output", "state_not_cleared"], ["output", "cancelled"]]));
+  expect(written.filter(([stage, reason]) => !Object.hasOwn(SELF_FAILURES[stage as keyof typeof SELF_FAILURES] ?? {}, reason))).toEqual([]);
+});
 
 // ---- 문서 ----
 
