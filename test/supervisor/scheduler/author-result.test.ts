@@ -20,8 +20,8 @@ const RUN = id();
 const COMMIT = "c".repeat(40);
 const BASE = [{ path: "README.md", mode: "100644" as const, blob: gitBlobSha(Buffer.from("hello\n")) }];
 const TREE = gitTreeSha(BASE);
-const bundleOf = (text: string) => {
-  const built = buildBundle({ repository: HOMELAB_SMOKE, base_commit: COMMIT, base: BASE, changes: [{ path: "README.md", file: { mode: "100644", content: Buffer.from(text) } }], title: "fix: 고친다", body: "끝" }, []);
+const bundleOf = (text: string, words = { title: "fix: 고친다", body: "끝" }) => {
+  const built = buildBundle({ repository: HOMELAB_SMOKE, base_commit: COMMIT, base: BASE, changes: [{ path: "README.md", file: { mode: "100644", content: Buffer.from(text) } }], ...words }, []);
   if (!built.ok) throw new Error(built.reason);
   return built.bytes;
 };
@@ -44,13 +44,15 @@ interface Case {
   stored?: { status: "ok"; bytes: Uint8Array } | { status: "missing" | "unknown" };
   request?: ReturnType<typeof requestOf>;
   edit?: (result: Result) => Result;
+  // 고친 내용의 글을 싣는 감독인가. 없으면 인자를 넘기지 않는다.
+  notes?: boolean;
 }
-function change({ ending = passed(), claimed = BUNDLE, stored = { status: "ok", bytes: BUNDLE }, request = requestOf(), edit = (result) => result }: Case = {}) {
+function change({ ending = passed(), claimed = BUNDLE, stored = { status: "ok", bytes: BUNDLE }, request = requestOf(), edit = (result) => result, notes }: Case = {}) {
   const result = edit({ ...resultOf(ending, []), refs: claimed === null ? [] : [artifactRef({ digest: sha256Hex(claimed), length: claimed.length })] });
   const released = releaseResult(resultBody(result));
   if (released.status !== "ok") throw new Error(released.status);
   const asked: unknown[] = [];
-  const answer = authorChange(released.result, RUN, request, { read: (...args) => (asked.push(args), stored.status === "ok" ? { ...stored, expiresAt: Number.MAX_SAFE_INTEGER } : stored) });
+  const answer = authorChange(released.result, RUN, request, { read: (...args) => (asked.push(args), stored.status === "ok" ? { ...stored, expiresAt: Number.MAX_SAFE_INTEGER } : stored) }, false, ...(notes === undefined ? [] : [notes]));
   return { answer, asked };
 }
 
@@ -58,6 +60,24 @@ test("통과: 결과의 참조로 읽은 묶음이 영수증, 부탁의 기준�
   const { answer, asked } = change();
   expect(answer).toEqual({ state: "changed", bundle_digest: sha256Hex(BUNDLE), changed_files: 1, verification: "passed" });
   expect(asked).toEqual([[RUN, sha256Hex(BUNDLE)]]);
+});
+
+test("고친 내용의 글: 켠 감독의 changed에만 칸 하나가 더해지고, 끈 감독의 답은 바이트까지 그대로다. 다른 상태에는 붙지 않는다", () => {
+  const plain = `{"state":"changed","bundle_digest":"${sha256Hex(BUNDLE)}","changed_files":1,"verification":"passed"}`;
+  expect([change(), change({ notes: false })].map(({ answer }) => JSON.stringify(answer))).toEqual([plain, plain]);
+  const notes = { verified: false, title: "fix: 고친다", description: "끝", description_cut: false, files: [{ name: "`README.md`", change: "modified" }], more_files: 0, hidden_files: 0, left_out: [] };
+  expect(change({ notes: true }).answer).toEqual({ ...JSON.parse(plain), author_notes: notes });
+  const others: Case[] = [{ claimed: null }, { stored: { status: "missing" } }, { stored: { status: "unknown" } }, { ending: passed(null) }, { request: null }, { ending: { outcome: "completed", stage: "collect", reason: "no_changes" }, claimed: null }, { ending: { outcome: "needs_input", stage: "author", reason: "needs_input", words: ["어느 쪽?"] }, claimed: null }];
+  for (const other of others) expect(change({ ...other, notes: true })).toEqual(change(other));
+});
+
+test("고친 내용의 글이 비밀 검사에 걸려도 상태는 changed 그대로이고 그 칸만 빠진다", () => {
+  const bytes = bundleOf("hello 2\n", { title: `fix: ${plants.GITHUB_TOKEN}`, body: `값은 ${plants.EMAIL} 이다` });
+  const other = readBundle(bytes, [], HOMELAB_SMOKE);
+  if (!other.ok) throw new Error(other.reason);
+  const receipt = { ...RECEIPT, bundle_digest: sha256Hex(bytes), result_tree: other.head.result_tree };
+  const { answer } = change({ ending: passed(receipt), claimed: bytes, stored: { status: "ok", bytes }, notes: true });
+  expect(answer).toMatchObject({ state: "changed", bundle_digest: sha256Hex(bytes), changed_files: 1, verification: "passed", author_notes: { title: null, description: null, left_out: ["title", "description"], files: [{ name: "`README.md`" }] } });
 });
 
 test("사용량을 거르기 전의 결과로도 작성의 판정과 되묻기와 실패의 글이 같다", () => {

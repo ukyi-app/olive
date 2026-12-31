@@ -7,13 +7,15 @@ import { readReceipt } from "../../author/verify.ts";
 import type { Result } from "../../contract/v1/index.ts";
 import { artifactClaim } from "../../transport/artifact.ts";
 import type { ArtifactStore } from "./artifact-store.ts";
+import { type AuthorNotes, authorNotes } from "./author-notes.ts";
 import { CUT_MARK, WITHHELD_SUMMARY } from "./result-release.ts";
 
 // 작성 작업의 끝. 묶음의 바이트, 파일의 내용, 보관한 자리는 싣지 않는다. words는 작성 모델이 쓴 글이고 비밀 검사를 지난 뒤의 글이다.
+// 묶음에서 온 글은 author_notes 하나뿐이고, 비밀 검사를 마쳤고 확인하지 않은 설명이라고 표시한 것이다.
 export const CHANGE_STATES = ["changed", "no_changes", "needs_input", "failed", "bundle_lost", "unverified", "withheld"] as const;
 export type AuthorChange =
   // 검증을 통과한 묶음이 보관돼 있고, 영수증과 부탁의 기준이 그 묶음과 맞다.
-  | { readonly state: "changed"; readonly bundle_digest: string; readonly changed_files: number; readonly verification: "passed" }
+  | { readonly state: "changed"; readonly bundle_digest: string; readonly changed_files: number; readonly verification: "passed"; readonly author_notes?: AuthorNotes }
   | { readonly state: "no_changes" }
   | { readonly state: "needs_input"; readonly words: readonly string[] }
   // stage와 reason은 역할이 낸 이름이다(src/author/author.md). 까닭 없이 끝났으면 둘 다 null이다. details는 역할이 덧붙인 것이다(아래 DETAILS).
@@ -31,7 +33,8 @@ const NAME = /^[a-z][a-z0-9_]{0,63}$/;
 
 // released는 비밀 검사를 지난 결과여야 한다. request는 저장한 부탁이고 읽을 수 없게 됐으면 null이다. 보관소를 읽지 못했으면 "unknown"이다.
 // cardPaths는 이 감독의 스위치(OLIVE_CARD_PATHS)다.
-export function authorChange(released: Result, runId: string, request: AuthorRequest | null, artifacts: Pick<ArtifactStore, "read">, cardPaths = false): AuthorChange | "unknown" {
+// withNotes는 본체에 줄 답을 지을 때만 참이다(OLIVE_CHANGE_NOTES). 게시 판정도 이 함수를 부르므로, 고친 내용의 글은 상태를 바꾸지 않는다: 바꾸면 설명 때문에 PR이 막힌다.
+export function authorChange(released: Result, runId: string, request: AuthorRequest | null, artifacts: Pick<ArtifactStore, "read">, cardPaths = false, withNotes = false): AuthorChange | "unknown" {
   const { outcome, summary, items, refs } = released;
   if (summary === WITHHELD_SUMMARY) return { state: "withheld" };
   const labelled = (label: string) => items.flatMap(({ text }) => (text.startsWith(`${label}: `) ? [text.slice(label.length + 2)] : []));
@@ -62,5 +65,5 @@ export function authorChange(released: Result, runId: string, request: AuthorReq
   if (!read.ok) return unverified(read.reason);
   if (read.receipt.outcome !== "passed") return unverified("receipt_not_passed");
   if (head.base_commit !== request.base_commit || head.base_tree !== request.base_tree) return unverified("other_base");
-  return { state: "changed", bundle_digest: read.receipt.bundle_digest, changed_files: head.entries.length, verification: "passed" };
+  return { state: "changed", bundle_digest: read.receipt.bundle_digest, changed_files: head.entries.length, verification: "passed", ...(withNotes ? { author_notes: authorNotes(head) } : {}) };
 }

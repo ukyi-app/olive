@@ -906,7 +906,8 @@ function workerResult(args: RunRefArgs, ctx: ToolCallContext, ports: ToolPorts):
   if (!valid) return new Refuse("result_expired");
   if (cleanupPending) return new Refuse("result_cleanup_pending");
   if (record.content.role === AUTHOR_ROLE) {
-    // 역할이 쓴 요약과 항목은 견주지 않은 주장이라 읽은 상태만 준다. 작성 접수를 끈 감독도 같다: 앞서 맡긴 작업의 결과를 물을 수 있다.
+    // 역할이 쓴 요약과 항목은 견주지 않은 주장이라 읽은 상태만 준다. 예외는 change의 author_notes 하나다: 비밀 검사를 마쳤고 확인하지 않은 설명이라고
+    // 표시한 칸이며 OLIVE_CHANGE_NOTES를 켠 감독에만 있다. 작성 접수를 끈 감독도 같다: 앞서 맡긴 작업의 결과를 물을 수 있다.
     const change: unknown = view.change;
     if (!isPlainObject(change) || typeof change.state !== "string") return new Unknown();
     return { outcome: "ok", tool: "worker_result", ref: record.ref, change: change as AuthorChange };

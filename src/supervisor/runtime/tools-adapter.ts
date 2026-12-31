@@ -81,6 +81,8 @@ export interface ToolAdapterDeps {
   readonly artifacts?: Pick<ArtifactStore, "read">;
   // 확인 카드로 물을 보호 파일이 든 묶음을 받는가(OLIVE_CARD_PATHS). 없으면 거절한다.
   readonly cardPaths?: boolean;
+  // 통과한 변경의 답에 파일 이름과 작성 모델의 설명을 싣는가(OLIVE_CHANGE_NOTES, scheduler/author-notes.ts). 없으면 싣지 않는다.
+  readonly changeNotes?: boolean;
   // 취소 어댑터의 나머지 포트. 장부와 난수는 위의 것을 쓴다.
   readonly cancel: Omit<CancelPorts, "ledger" | "random">;
 }
@@ -376,7 +378,7 @@ function releasedOf(ledger: ResultLedger, results: ResultBackend, { ref, owner, 
   return { released: withoutRoleUsage(released.result), runId: result.runId, expiresAt: source.expiresAt };
 }
 
-function readResult(ledger: ToolLedger, results: ResultBackend, artifacts?: Pick<ArtifactStore, "read">, cardPaths = false): ToolLedgerPort["readResult"] {
+function readResult(ledger: ToolLedger, results: ResultBackend, artifacts?: Pick<ArtifactStore, "read">, cardPaths = false, changeNotes = false): ToolLedgerPort["readResult"] {
   const readStoredBrief = briefReader(ledger, results);
   return guarded((ref: string, asked: { readonly owner: string; readonly now: number }): Answer<ResultView> => {
     const { owner, now } = asked;
@@ -412,7 +414,7 @@ function readResult(ledger: ToolLedger, results: ResultBackend, artifacts?: Pick
       const review = reviewOutcome(released, authorRunId, request?.ok === true ? request : null, artifacts, cardPaths);
       return review === "unknown" ? UNKNOWN : settled({ result: released, review });
     }
-    const change = authorChange(released, runId, brief.status === "ok" ? readRequest(brief.bytes) : null, artifacts, cardPaths);
+    const change = authorChange(released, runId, brief.status === "ok" ? readRequest(brief.bytes) : null, artifacts, cardPaths, changeNotes);
     return change === "unknown" ? UNKNOWN : settled({ result: released, change });
   });
 }
@@ -484,7 +486,7 @@ export function createToolPorts(deps: ToolAdapterDeps): ToolPorts {
     inputPinned: inputPinned(ledger, results),
     findByRetryKey: findByRetryKey(ledger),
     readOwnedWork: readOwnedWork(ledger),
-    readResult: readResult(ledger, results, deps.artifacts, deps.cardPaths),
+    readResult: readResult(ledger, results, deps.artifacts, deps.cardPaths, deps.changeNotes),
     recordStart: recordStart(ledger, random),
     requestCancel: requestCancel(ledger, random, deps.cancel),
   });
