@@ -6,15 +6,21 @@ import { expect, spyOn, test } from "bun:test";
 import { generateKeyPairSync, getRandomValues } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type Envelope, type Result, resultDigest, sealEnvelope } from "../../../src/contract/v1/index.ts";
+import { buildBundle, readBundle } from "../../../src/author/bundle.ts";
+import { COMMANDS } from "../../../src/author/commands.ts";
+import { gitBlobSha, gitTreeSha } from "../../../src/author/git-object.ts";
+import { HOMELAB_SMOKE, requestText } from "../../../src/author/request.ts";
+import { resultOf } from "../../../src/author/result.ts";
+import { canonicalJson, type Envelope, type Result, resultDigest, sealEnvelope } from "../../../src/contract/v1/index.ts";
 import { type Ledger, REFUSALS } from "../../../src/ledger/index.ts";
 import { RESTORE_KEY } from "../../../src/ledger/ledger.ts";
 import type { CancelDelivery } from "../../../src/supervisor/dispatch/cancel.ts";
 import type { ReplySessionPort } from "../../../src/supervisor/frontdoor/reply-tool.ts";
 import { briefReader, CLOSED_PORTS, createToolPorts, LINKED_PORTS, liveSessionPort, type ToolAdapterDeps, type ToolLedger } from "../../../src/supervisor/runtime/tools-adapter.ts";
 import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
-import { deleteStored, readBrief, readStored, type ResultBackend, resultBody, storeResult, sweepBriefs, sweepResults, sweepStored } from "../../../src/supervisor/scheduler/result-store.ts";
+import { deleteStored, readBrief, readStored, type ResultBackend, resultBody, storeBrief, storeResult, sweepBriefs, sweepResults, sweepStored } from "../../../src/supervisor/scheduler/result-store.ts";
 import { handleToolCall, type ToolAnswer, type ToolCallContext, type ToolLedgerPort, type ToolPorts } from "../../../src/supervisor/scheduler/tools.ts";
+import { artifactRef, sha256Hex } from "../../../src/transport/artifact.ts";
 import { readText } from "../../files.ts";
 import { digest, id, must, NOW, open, ready, ruleCheckInput, SESSION_EXECUTOR, session, tempDir, tempPath, worker } from "../../ledger/helpers.ts";
 import * as plants from "../../secret-scan/plants.ts";
@@ -30,7 +36,7 @@ const D1 = digest("input one");
 const SESSION = { id: "session-1", generation: 1 };
 const MISSING = "eeeeeeee-0000-4000-8000-00000000000e";
 const keys = generateKeyPairSync("ed25519");
-const NAMES = ["liveSession", "findToolRequest", "readToolRequest", "recordToolRequest", "cancelToolRequest", "unansweredInstructions", "inputSource", "toolRequestResult"] as const;
+const NAMES = ["liveSession", "findToolRequest", "readToolRequest", "recordToolRequest", "cancelToolRequest", "unansweredInstructions", "inputSource", "toolRequestResult", "peekForgottenBesideStrict"] as const;
 type Name = (typeof NAMES)[number];
 type Fn = (...args: never[]) => unknown;
 
@@ -54,7 +60,7 @@ interface World {
 }
 
 // prepare: 장부를 연 뒤 할 일. 기본은 복원을 다 거친 장부에 소유자 둘(A, B)을 접수한다. options는 장부 열기의 선택(결함 주입 등)이다.
-function world(prepare: (ledger: Ledger) => void = withOwners, options: Parameters<typeof open>[1] = {}, artifacts?: ToolAdapterDeps["artifacts"]): World {
+function world(prepare: (ledger: Ledger) => void = withOwners, options: Parameters<typeof open>[1] = {}, artifacts?: ToolAdapterDeps["artifacts"], changeNotes?: boolean): World {
   const ledger = open(tempPath(), options);
   prepare(ledger);
   const calls: Name[] = [];
@@ -84,6 +90,7 @@ function world(prepare: (ledger: Ledger) => void = withOwners, options: Paramete
     config: { purposeBriefMaxChars: 200 },
     random: { bytes: (length) => bytes.shift() ?? getRandomValues(new Uint8Array(length)) },
     ...(artifacts === undefined ? {} : { artifacts }),
+    ...(changeNotes === undefined ? {} : { changeNotes }),
     cancel: {
       links: { mayIssue: () => ({ ok: true }) },
       clock: { now: () => NOW },
@@ -1069,6 +1076,70 @@ test("질문의 기한: 같은 세션의 다른 입력을 잊으면 머리의 �
   must(fresh.ledger.applyFrontDoorForget({ sender: "front-door", jobId, requestDigest: digest(jobId), sourceRef: SRC_B, now: NOW }));
   expect(start(fresh)).toEqual(refused("start_worker", "input_closed"));
   expect(readdirSync(fresh.dir)).toEqual([]);
+});
+
+// B가 맡겨 통과한 변경. 앞의 말 A는 넣지 않고 지나갔다.
+const CHANGE = (() => {
+  const base = [{ path: "README.md", mode: "100644" as const, blob: gitBlobSha(Buffer.from("hello\n")) }];
+  const built = buildBundle({ repository: HOMELAB_SMOKE, base_commit: "c".repeat(40), base, changes: [{ path: "README.md", file: { mode: "100644", content: Buffer.from("hello 2\n") } }], title: "인사말을 고친다", body: "한 줄을 바꿨다" }, []);
+  if (!built.ok) throw new Error(built.reason);
+  const read = readBundle(built.bytes, [], HOMELAB_SMOKE);
+  if (!read.ok) throw new Error(read.reason);
+  const bundle_digest = sha256Hex(built.bytes);
+  const receipt = {
+    format: "olive-verification-receipt/v1", bundle_digest, repository: HOMELAB_SMOKE, base_commit: "c".repeat(40), result_tree: read.head.result_tree, command_id: "smoke-test", commands_revision: COMMANDS.revision,
+    tool_digest: COMMANDS.find(HOMELAB_SMOKE, "smoke-test")!.toolchain.sha256, outcome: "passed", exit_code: 0, log_digest: "b".repeat(64), log_bytes: 7, verified_at: NOW,
+  };
+  const result: Result = { ...resultOf({ outcome: "completed", stage: "output", reason: null, receipt: Buffer.from(canonicalJson(receipt)) }, []), refs: [artifactRef({ digest: bundle_digest, length: built.bytes.length })] };
+  const request = new TextEncoder().encode(requestText({ repository: "ukyi-app/homelab-smoke", base_commit: "c".repeat(40), base_tree: gitTreeSha(base), request: "인사말을 고친다" })!);
+  const plain = { state: "changed", bundle_digest, changed_files: 1, verification: "passed" };
+  const author_notes = { verified: false, title: "인사말을 고친다", description: "한 줄을 바꿨다", description_cut: false, files: [{ name: "`README.md`", change: "modified" }], more_files: 0, hidden_files: 0, left_out: [] };
+  return { result, request, plain, noted: { ...plain, author_notes }, artifacts: { read: () => ({ status: "ok" as const, bytes: built.bytes, expiresAt: Number.MAX_SAFE_INTEGER }) } };
+})();
+function changed({ forgets = false, changeNotes = true, over, faults }: { forgets?: boolean; changeNotes?: boolean; over?: Fn; faults?: { at(point: string): void } }) {
+  const w = world((ledger) => {
+    longOwners(ledger);
+    const { sessionId } = openSession(ledger);
+    if (forgets) must(ledger.applyFrontDoorForget({ sender: "front-door", jobId: id(), requestDigest: digest("forget"), sourceRef: SRC_A, now: NOW }));
+    must(ledger.setProcessedSeq({ sessionId, processedSeq: 2, unsettled: [2] }));
+  }, faults === undefined ? {} : { faults }, CHANGE.artifacts, changeNotes);
+  const { ref } = finished(w, B, CHANGE.result);
+  const brief = storeBrief(w.results, { owner: B, retryKey: keyOf(B), body: CHANGE.request, now: NOW, expiresAt: NOW + HOUR });
+  if (brief.status !== "stored") throw new Error(brief.status);
+  // finished가 적는 부탁의 줄에는 저장한 글이 없다. 줄의 자리와 digest만 실제로 저장한 부탁의 것으로 바꾼다.
+  w.over.readToolRequest = ((q: { owner: string; ref: string }) => {
+    const read = w.ledger.readToolRequest(q) as { known: true; value: object };
+    return { known: true, value: { ...read.value, sourceRef: brief.ref, inputDigest: brief.digest } };
+  }) as Fn;
+  if (over !== undefined) w.over.peekForgottenBesideStrict = over;
+  w.calls.length = 0;
+  const answer = askResult(w, ref, B) as { outcome: string; change?: object };
+  return { w, change: answer.change ?? answer, asked: w.calls.filter((name) => name === "peekForgottenBesideStrict").length };
+}
+
+test("고친 내용의 글: 넣지 않고 지나간 앞말을 잊어 묶음이 닫혔으면 그 칸만 빠지고 changed는 그대로다. 잊지 않았으면 칸이 있다", () => {
+  expect(changed({}).change).toEqual(CHANGE.noted);
+  const { w, change } = changed({ forgets: true });
+  expect(change).toEqual(CHANGE.plain);
+  // 묶음의 정리와 게시는 이 잊음을 세고, 결과의 읽기는 세지 않는다.
+  expect([{}, { countPassedOver: true }].map((over) => w.ledger.peekForgottenBesideStrict({ requestId: B, ...over }))).toEqual([{ known: true, value: false }, { known: true, value: true }]);
+});
+
+test("고친 내용의 글: 잊음을 읽지 못하면 그 칸만 빠지고 changed는 그대로다. 끈 감독은 그 읽기를 하지 않는다", () => {
+  const failing = { at: (point: string) => { if (point === "forget_read") throw new Error("읽기 오류"); } };
+  const cases: [string, Parameters<typeof changed>[0]][] = [
+    ["장부의 읽기 오류", { faults: failing }],
+    ["던짐", { over: () => { throw new Error("장부"); } }],
+    ["꼴 밖의 답", { over: () => ({ known: true, value: null }) }],
+  ];
+  for (const [name, given] of cases) {
+    const { change, asked } = changed(given);
+    expect([name, change, asked]).toEqual([name, CHANGE.plain, 1]);
+  }
+  for (const forgets of [false, true]) {
+    const { change, asked } = changed({ forgets, changeNotes: false });
+    expect([JSON.stringify(change), asked]).toEqual([JSON.stringify(CHANGE.plain), 0]);
+  }
 });
 
 test("결과의 기한: 같은 세션의 다른 말을 잊으면 그 말에서 나온 질문의 결과도 곧바로 result_expired이고 정리가 지운다. 취소로는 닫히지 않는다", () => {

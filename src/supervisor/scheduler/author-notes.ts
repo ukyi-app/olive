@@ -18,14 +18,14 @@ export interface AuthorNotes {
   // null이면 뺐거나(left_out에 이름이 있다) 처음부터 없다.
   readonly title: string | null;
   readonly description: string | null;
-  // 설명의 뒤가 잘렸다.
+  // 실은 설명의 뒤가 잘렸다. 설명을 싣지 않았으면 false다.
   readonly description_cut: boolean;
   // name은 백틱으로 감싼 글이다. 긴 이름은 앞을 줄인다.
   readonly files: readonly { readonly name: string; readonly change: BundleEntry["change"] }[];
   // 상한을 넘어 이름을 싣지 않은 파일과, 이름을 보일 수 없는 파일의 수. files와 더하면 changed_files다.
   readonly more_files: number;
   readonly hidden_files: number;
-  // 검사에 걸려 뺀 칸.
+  // 검사에 걸렸거나 보일 수 있는 글자가 남지 않아 뺀 칸.
   readonly left_out: readonly ("title" | "description")[];
 }
 
@@ -50,14 +50,13 @@ const NO_LINK = "(링크 뺌)";
 const LOOKALIKES: Readonly<Record<string, string>> = { "@": "＠", "<": "‹", ">": "›", "#": "＃", "*": "＊", "`": "'", "|": "｜", "\\": "＼", "~": "～", "[": "［", "]": "］", _: "＿" };
 const LIVE = /[@<>#*`|\\~[\]]|(?<![A-Za-z0-9])_|_(?![A-Za-z0-9])/g;
 
-// 제목과 목록은 줄의 처음에 있을 때만 서식이 된다. 한 줄로 모으면서 알아볼 수 있는 표시로 바꾼다.
-function lineOf(line: string): string[] {
-  const text = line.trim();
-  if (text === "") return [];
-  const heading = /^#{1,6}\s+(\S.*)$/.exec(text)?.[1];
-  if (heading !== undefined) return [`${heading}:`];
-  const item = /^[-*+]\s+(\S.*)$/.exec(text)?.[1];
-  return [item === undefined ? text : `· ${item}`];
+// 제목과 목록은 줄의 처음에 있을 때만 서식이 된다. 본체가 글을 여러 줄로 나눠 적을 수 있어 원문의 줄마다 알아볼 수 있는 표시로 바꾼다.
+// 차례를 바꾸지 않는다: 앞의 글자나 제목 표시를 뺀 뒤에야 줄의 처음에 오는 목록이 있다.
+function lineOf(line: string): string {
+  const text = line.replace(/[\p{C}\s]+/gu, " ").trim();
+  const said = text.replace(/^(?:#{1,6} )+/, "");
+  const inert = said.replace(/^[-*+](?= |$)/, "·").replace(/^(\d+)\.(?= |$)/, "$1)");
+  return said === text ? inert : `${inert}:`;
 }
 
 // 바깥 글을 서식이 없는 한 줄로 바꾼다. 보이지 않는 글자를 먼저 뺀다: 그 글자로 끊어 둔 주소나 멘션이 뒤에서 다시 이어지지 않는다.
@@ -66,11 +65,9 @@ export function inertLine(text: string): string {
     .replace(LINK_TARGET, `] ${NO_LINK}`)
     .replace(LINK, NO_LINK)
     .split(/[\r\n\u2028\u2029]/)
-    .flatMap(lineOf)
+    .map(lineOf)
+    .filter((line) => line !== "")
     .join(" ")
-    .replace(/[\p{C}\s]+/gu, " ")
-    .trim()
-    .replace(/^(\d+)\./, "$1)")
     .replace(LIVE, (char) => LOOKALIKES[char]!);
 }
 
@@ -99,20 +96,21 @@ export function authorNotes({ title, body, entries }: Pick<BundleHead, "title" |
 
   const left_out: ("title" | "description")[] = [];
   const written = (field: "title" | "description", raw: string, text: string): string | null => {
-    if (text === "") return null;
-    if (admit(raw, text)) return text;
+    if (raw.trim() === "") return null;
+    if (text !== "" && admit(raw, text)) return text;
     left_out.push(field);
     return null;
   };
   // 고정 안내는 리뷰를 거친 PR을 읽는 사람에게 하는 말이라, 리뷰하지 않은 변경의 설명에 있으면 틀린 말이다.
   const said = body.startsWith(REVIEW_NOTICE) ? body.slice(REVIEW_NOTICE.length) : body;
-  const [heading, line] = [inertLine(title), inertLine(said)];
-  const description = cutEnd(line, NOTES_LIMITS.descriptionChars);
+  const line = inertLine(said);
+  const heading = written("title", title, cutEnd(inertLine(title), NOTES_LIMITS.titleChars));
+  const description = written("description", said, cutEnd(line, NOTES_LIMITS.descriptionChars));
   return {
     verified: false,
-    title: written("title", title, cutEnd(heading, NOTES_LIMITS.titleChars)),
-    description: written("description", said, description),
-    description_cut: description !== line,
+    title: heading,
+    description,
+    description_cut: description !== null && description !== line,
     files,
     more_files,
     hidden_files,

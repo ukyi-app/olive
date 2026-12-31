@@ -50,6 +50,12 @@ test("고정 안내만 있으면 설명이 없는 것이고 뺀 것이 아니다
   expect(described(`설명. ${REVIEW_NOTICE}`)).toBe(`설명. ${REVIEW_NOTICE}`);
 });
 
+test("적은 글에 보일 수 있는 글자가 하나도 없으면 적지 않은 것이 아니라 뺀 것이다. 공백뿐인 글은 적지 않은 것이다", () => {
+  expect(notes({ title: "\u200b", body: "\ue000" })).toMatchObject({ title: null, description: null, left_out: ["title", "description"], description_cut: false });
+  expect(notes({ body: `${REVIEW_NOTICE}\n\n\u200b` })).toMatchObject({ title: "고친다", description: null, left_out: ["description"] });
+  expect(notes({ body: `${REVIEW_NOTICE}\n\n \t\n` })).toMatchObject({ description: null, left_out: [] });
+});
+
 // 바깥 글과 그것이 나가는 꼴. 앞의 글은 모두 Discord에서 살아난다.
 const TEXTS: readonly (readonly [string, string, string])[] = [
   ["모두 부르기", "@everyone 와 @here", "＠everyone 와 ＠here"],
@@ -68,7 +74,12 @@ const TEXTS: readonly (readonly [string, string, string])[] = [
   ["코드 블록", "```sh\nrm\n```", "'''sh rm '''"],
   ["제목과 목록", "# 큰 제목\n- 하나\n* 둘", "큰 제목: · 하나 · 둘"],
   ["인용과 작은 글", "> 인용\n-# 작은 글", "› 인용 -＃ 작은 글"],
-  ["번호 목록", "1. 하나", "1) 하나"],
+  ["번호 목록", "1. 하나\n2. 둘", "1) 하나 2) 둘"],
+  ["제목 표시 뒤의 목록", "# - 제목\n## - 항목\n# 1. 설치", "· 제목: · 항목: 1) 설치:"],
+  ["거듭된 제목", "# ## 글", "글:"],
+  ["사설 영역 글자 뒤의 목록", "제목\n\ue000- 둘\n\ue0001. 셋", "제목 · 둘 1) 셋"],
+  ["보이지 않는 글자 뒤의 목록과 제목", "\u200b- 하나\n\u3164# \ue000+ 둘", "· 하나 · 둘:"],
+  ["표시만 있는 줄", "-\n둘\n3.\n넷", "· 둘 3) 넷"],
   ["역빗금", "\\*별\\*", "＼＊별＼＊"],
   ["방향 제어", "abc\u202egnp.exe\u2069", "abcgnp.exe"],
   ["줄바꿈", "첫 줄\r\n\n둘째\t줄\u2028셋째", "첫 줄 둘째 줄 셋째"],
@@ -80,13 +91,16 @@ describe("설명과 제목", () => {
     for (const [name, text, shown] of TEXTS) {
       expect([name, described(text), notes({ title: text }).title]).toEqual([name, shown, shown]);
       expect([name, alive(shown)]).toEqual([name, []]);
+      // 본체는 설명을 여러 줄로 나눠 적는다. 원문의 어느 줄이 답의 줄 처음에 와도 살아나지 않아야 한다.
+      const lines = text.split(/[\r\n\u2028]+/).map((line) => described(line) ?? "");
+      expect([name, lines.join(" "), lines.flatMap(alive)]).toEqual([name, shown, []]);
     }
     // 표의 앞쪽이 정말 살아 있는 꼴이어야 위의 대조가 뜻이 있다. 마지막 줄은 Discord의 꼴이 아니다.
     for (const [name, text] of TEXTS.slice(0, -1)) expect([name, alive(text).length > 0]).toEqual([name, true]);
   });
 
   test("서식이 되지 않는 보통 글은 바꾸지 않는다", () => {
-    for (const text of ["run_all_tests 함수의 max_age 값을 30에서 60으로 바꿨다.", "README.md, src/a-b.ts 를 고쳤다 (3곳).", "값이 a:b 꼴이면 받는다.", "이모지 🧭 도 그대로다."]) expect(described(text)).toBe(text);
+    for (const text of ["run_all_tests 함수의 max_age 값을 30에서 60으로 바꿨다.", "README.md, src/a-b.ts 를 고쳤다 (3곳).", "값이 a:b 꼴이면 받는다.", "이모지 🧭 도 그대로다.", "1.2.3으로 갱신", "0.5초로 변경", "-1을 돌려준다"]) expect(described(text)).toBe(text);
   });
 
   test("설명은 1,000자, 제목은 120자까지이고, 자르면 알린다. 글자는 코드 포인트로 센다", () => {
@@ -156,7 +170,7 @@ describe("비밀과 봇이 막을 꼴", () => {
   test("줄이면서 생긴 꼴과, 칸을 이어야 드러나는 토큰도 뺀다", () => {
     // 21자리가 넘는 숫자는 봇이 지나치지만 잘려 17~20자리가 되면 막는다.
     const digits = "1234567890".repeat(3);
-    expect(notes({ body: `${"가".repeat(980)} ${digits}` })).toMatchObject({ description: null, left_out: ["description"] });
+    expect(notes({ body: `${"가".repeat(980)} ${digits}` })).toMatchObject({ description: null, left_out: ["description"], description_cut: false });
     expect(notes({ body: `가 ${digits}` })).toMatchObject({ left_out: [] });
     const [head, tail] = [plants.GITHUB_TOKEN.slice(0, 18), plants.GITHUB_TOKEN.slice(18)];
     expect(notes({ title: head, body: tail })).toMatchObject({ title: head, description: null, left_out: ["description"] });

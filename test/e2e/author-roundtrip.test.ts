@@ -173,10 +173,13 @@ test("고친 내용의 글: 감독과 본체를 모두 켜면 시키는 글은 w
   const s = await scene(PINNED, { switches, changeNotes: true });
   const input = await s.sup.front.submit([ask("설명이 긴 부탁"), RESULT, SAY]);
   expect(await s.said(input.jobId)).toBe("답: ok");
-  const { ref, change } = s.answers("worker_result").at(-1) as { ref: string; change: object };
-  expect(change).toEqual({ state: "changed", bundle_digest: expect.stringMatching(/^[0-9a-f]{64}$/), changed_files: 2, verification: "passed", author_notes: NOTED });
+  const result = s.answers("worker_result").at(-1) as { ref: string };
+  expect(result).toEqual({ outcome: "ok", tool: "worker_result", ref: expect.any(String), change: { state: "changed", bundle_digest: expect.stringMatching(/^[0-9a-f]{64}$/), changed_files: 2, verification: "passed", author_notes: NOTED } } as never);
+  const { ref } = result;
   const next = await s.sup.front.submit([["request_reply", { text: "다음 말" }]]);
   expect(await s.said(next.jobId)).toBe("다음 말");
+  // 현관이 답을 받는 것은 모델이 그 부름의 답을 적기 전이다.
+  await until(() => s.answers("request_reply").length >= 2, "둘째 답의 기록");
 
   // 모델이 받은 것: 지시 하나, 입력 둘, 도구의 답. 시키는 글은 마지막 worker_result의 답 하나에만 있다.
   const notes = modelResults(s.w);

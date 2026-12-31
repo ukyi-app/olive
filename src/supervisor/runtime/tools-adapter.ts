@@ -6,7 +6,7 @@
 // 1. 맞는 연산이 있는 포트만 잇는다. liveSession → liveSession(liveSessionPort), findByRetryKey → findToolRequest,
 //    readOwnedWork → readToolRequest, recordStart → recordToolRequest, requestCancel → cancelAdapter(dispatch/cancel.ts, 안에서 cancelToolRequest),
 //    inputPinned → briefReader(장부의 inputSource와 readBrief), 질문 포트(briefs) → 장부의 inputSource와 briefPlace·storeBrief(scheduler/result-store.ts),
-//    readResult → 장부의 inputSource·toolRequestResult와 readStored(scheduler/result-store.ts).
+//    readResult → 장부의 inputSource·toolRequestResult·readToolRequest(고친 내용의 글을 켰으면 peekForgottenBesideStrict도)와 readStored(scheduler/result-store.ts).
 // 2. 결과의 본문은 비밀 검사(scheduler/result-release.ts)를 지난 것만 나간다. 검사하지 못했으면 모름이다.
 // 3. 장부가 돌려준 줄의 소유자가 UUID 꼴이고 묻는 소유자와 다르면 없는 줄(null)로 답한다(처리기 포트의 전제). 남의 줄이 있든 없든 답이 같다.
 //    소유자를 가릴 수 없는 줄(칸 없음, 빈 문자열·다른 꼴), 꼴이 틀린 줄(중복 키 포함), 묻는 키·참조와 다른 자기 줄, 장부의 읽기 실패·던짐은 없음이 아니라 모름이다.
@@ -66,7 +66,7 @@ import {
 } from "../scheduler/tools.ts";
 
 // 실제 장부(openLedger가 연 Ledger)가 그대로 맞는 꼴이다. unansweredInstructions는 취소 어댑터가 적은 지시 줄을 다시 찾는 읽기다.
-export type ToolLedger = Pick<Ledger, "liveSession" | "findToolRequest" | "readToolRequest" | "recordToolRequest" | "cancelToolRequest" | "unansweredInstructions" | "inputSource" | "toolRequestResult">;
+export type ToolLedger = Pick<Ledger, "liveSession" | "findToolRequest" | "readToolRequest" | "recordToolRequest" | "cancelToolRequest" | "unansweredInstructions" | "inputSource" | "toolRequestResult" | "peekForgottenBesideStrict">;
 
 export interface ToolAdapterDeps {
   readonly ledger: ToolLedger;
@@ -378,6 +378,17 @@ function releasedOf(ledger: ResultLedger, results: ResultBackend, { ref, owner, 
   return { released: withoutRoleUsage(released.result), runId: result.runId, expiresAt: source.expiresAt };
 }
 
+// 고친 내용의 글을 실어도 되는가. 묶음에서 나온 글이라 묶음의 게시, 정리와 같은 잊음으로 닫는다: 앞의 inputSource는 넣지 않은 것으로 기억한 말을 빼고 본다.
+// 읽지 못하면 싣지 않는다. 답 전체를 모름으로 만들지 않는 것은 상태가 이 글과 상관없기 때문이다.
+function notesOpen(ledger: Pick<ToolLedger, "peekForgottenBesideStrict">, owner: string): boolean {
+  try {
+    const beside: unknown = ledger.peekForgottenBesideStrict({ requestId: owner, countPassedOver: true });
+    return isPlainObject(beside) && beside.known === true && beside.value === false;
+  } catch {
+    return false;
+  }
+}
+
 function readResult(ledger: ToolLedger, results: ResultBackend, artifacts?: Pick<ArtifactStore, "read">, cardPaths = false, changeNotes = false): ToolLedgerPort["readResult"] {
   const readStoredBrief = briefReader(ledger, results);
   return guarded((ref: string, asked: { readonly owner: string; readonly now: number }): Answer<ResultView> => {
@@ -414,7 +425,7 @@ function readResult(ledger: ToolLedger, results: ResultBackend, artifacts?: Pick
       const review = reviewOutcome(released, authorRunId, request?.ok === true ? request : null, artifacts, cardPaths);
       return review === "unknown" ? UNKNOWN : settled({ result: released, review });
     }
-    const change = authorChange(released, runId, brief.status === "ok" ? readRequest(brief.bytes) : null, artifacts, cardPaths, changeNotes);
+    const change = authorChange(released, runId, brief.status === "ok" ? readRequest(brief.bytes) : null, artifacts, cardPaths, changeNotes && notesOpen(ledger, owner));
     return change === "unknown" ? UNKNOWN : settled({ result: released, change });
   });
 }
@@ -467,7 +478,7 @@ function requestCancel(ledger: ToolLedger, random: Random, cancel: ToolAdapterDe
 // 관측 포트만 본다. 없으면 일부 관측(처리기의 반환보다 먼저 오는 것)이 받는 쪽 없이 사라진다.
 function requireDeps(deps: ToolAdapterDeps): void {
   const ledger = deps?.ledger as unknown as Record<string, unknown> | undefined;
-  for (const name of ["liveSession", "findToolRequest", "readToolRequest", "recordToolRequest", "cancelToolRequest", "unansweredInstructions", "inputSource", "toolRequestResult"] as const) {
+  for (const name of ["liveSession", "findToolRequest", "readToolRequest", "recordToolRequest", "cancelToolRequest", "unansweredInstructions", "inputSource", "toolRequestResult", "peekForgottenBesideStrict"] as const) {
     if (!isFunction(ledger?.[name])) throw new TypeError(`도구 어댑터: 장부에 ${name}이 없다`);
   }
   if (typeof deps.results !== "object" || deps.results === null) throw new TypeError("도구 어댑터: 결과 보관소가 없다");
