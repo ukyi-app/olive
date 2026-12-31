@@ -1,11 +1,12 @@
 import { expect, test } from "bun:test";
 import { AuthorStream, parseOutput, type StreamEnd } from "../../src/author/claude-stream.ts";
+import { AUTHOR_MODEL } from "../../src/author/model.ts";
 import { ModelStream } from "../../src/diagnosis/model-stream.ts";
 import { CREDITS_OFF, CREDITS_ON, limitEvent, placed } from "../claude/limit-infos.ts";
 import { apiError, assistant, calls, init, OUTPUT, result } from "./stream-events.ts";
 
 const S = "11111111-1111-4111-8111-111111111111";
-const fresh = () => new AuthorStream({ model: "claude-opus-5-5", version: "2.1.358", sessionId: S });
+const fresh = () => new AuthorStream({ model: AUTHOR_MODEL, version: "2.1.358", sessionId: S });
 // 줄을 차례로 넣고 [곧바로 멈출 까닭, 끝]을 준다.
 function judge(events: readonly (object | string)[], ok = true): { halt: StreamEnd | null; end: StreamEnd } {
   const stream = fresh();
@@ -106,8 +107,8 @@ test("출력 도구로 끝난 결과는 끝남이다: 실제 2.1.358은 stop_rea
 });
 
 test("날짜가 붙은 모델 이름은 같은 모델이고, 다른 꼬리는 아니다", () => {
-  expect(judge([init(S), assistant(S, { model: "claude-opus-5-5-20261001" }), result(S)]).end.kind).toBe("finished");
-  expect(judge([init(S), assistant(S, { model: "claude-opus-5-5-fast" }), result(S)]).end).toEqual(mismatch("model") as never);
+  expect(judge([init(S), assistant(S, { model: `${AUTHOR_MODEL}-20261001` }), result(S)]).end.kind).toBe("finished");
+  expect(judge([init(S), assistant(S, { model: `${AUTHOR_MODEL}-fast` }), result(S)]).end).toEqual(mismatch("model") as never);
 });
 
 // 실제 2.1.358이 상태 코드마다 낸 종류다.
@@ -132,6 +133,7 @@ const failures: readonly [string, readonly object[], object][] = [
   ["성공으로 끝났지만 중단을 적은 결과", [calls(S, "StructuredOutput"), result(S, { terminal_reason: "aborted_streaming" })], failed("execution_error")],
   ["어떻게 끝났는지 적지 않은 결과", [calls(S, "StructuredOutput"), result(S, { terminal_reason: undefined })], failed("execution_error")],
   ["모델이 스스로 끝내지 않은 출력", [calls(S, "StructuredOutput"), result(S, { stop_reason: "pause_turn" })], failed("invalid_output")],
+  ["정한 틀과 다르다고 API가 적은 출력", [calls(S, "StructuredOutput"), result(S, { stop_reason: "schema_enforcement_failed" })], failed("invalid_output")],
   ["끝난 까닭이 없는 출력", [calls(S, "StructuredOutput"), result(S, { stop_reason: null })], failed("invalid_output")],
   ["모델의 줄이 없는 출력", [result(S)], mismatch("model")],
   ["지어낸 줄뿐인 출력", [assistant(S, { model: "<synthetic>" }), result(S)], mismatch("model")],

@@ -84,3 +84,11 @@ olive supervisor: role_usage runId=0b7e6c1e-1f0a-4d53-9a53-7f1f5b8f0a11 role=cod
 - **커널과 런타임이 bwrap을 허락해야 한다**(`sandbox.md`). 기본 seccomp와 AppArmor에서는 `sandbox_unusable`이나 `sandbox_unavailable`로 끝난다. 샌드박스 없이 잇는 길은 없다.
 - **실행의 기한은 40분보다 길게 준다.** 원본 2분, 작성 30분, 수집 1분, 시험 2분이 각각의 상한이다.
 - **메모리는 1GiB 이상을 준다.** 상한까지 찬 저장소(tar 64MiB)와 짧은 가짜 대화에서 컨테이너의 최고값이 468~646MiB였다(볼륨이 tmpfs일 때). 긴 대화와 시험 명령의 몫은 재지 않았다.
+
+## 모델을 바꿀 때
+
+**이 저장소에서 고칠 곳은 `model.ts`의 `AUTHOR_MODEL` 하나다.** 작성 실행과 시험이 그 값을 읽는다. 리뷰의 모델(`src/reviewer/model.ts`)과 같으면 시험이 실패하고, 그대로 배포해도 리뷰가 `same_model`로 끝난다.
+
+- **homelab의 `author.relay.model`(`platform/olive/values.yaml`)을 작성 이미지와 같은 PR에서 바꾼다.** 둘이 다르면 모델 중계가 모든 작성을 403으로 거절한다.
+- **감독과 작성 이미지를 같은 커밋으로 올린다.** 명령 표가 갈라지면 통과한 변경도 `unverified`다(`src/supervisor/runtime/author-assign.md`). 리뷰 이미지도 함께 올린다: `same_model`은 리뷰 이미지에 든 `AUTHOR_MODEL`과 견준다.
+- **선언 줄의 꼴을 바꾸지 않는다.** homelab의 CI가 이미지에 적힌 커밋의 `model.ts`를 글로 읽는다(`test/reviewer/claude.test.ts`).

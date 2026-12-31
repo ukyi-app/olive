@@ -1,4 +1,6 @@
 // Claude Code 2.1.358이 가짜 모델 API 앞에서 실제로 낸 줄에서 판정에 쓰는 칸만 옮겼다(measure-claude.ts). 판을 올리면 다시 옮긴다.
+import { AUTHOR_MODEL } from "../../src/author/model.ts";
+
 export const OUTPUT = { status: "completed", summary: "고쳤다", question: "", options: [], checks: [{ text: "기본값은 3으로 봤다", path: "src/a.ts", line: 3 }], risks: [] };
 
 export const init = (session: string, change: object = {}) => ({
@@ -7,7 +9,7 @@ export const init = (session: string, change: object = {}) => ({
   session_id: session,
   tools: ["Bash", "Edit", "Read", "StructuredOutput", "Write"],
   mcp_servers: [],
-  model: "claude-opus-5-5",
+  model: AUTHOR_MODEL,
   permissionMode: "default",
   slash_commands: [],
   apiKeySource: "none",
@@ -21,7 +23,7 @@ export const init = (session: string, change: object = {}) => ({
 export const assistant = (session: string, message: object = {}, change: object = {}) => ({
   type: "assistant",
   session_id: session,
-  message: { model: "claude-opus-5-5", content: [{ type: "text", text: "본다" }], stop_reason: null, ...message },
+  message: { model: AUTHOR_MODEL, content: [{ type: "text", text: "본다" }], stop_reason: null, ...message },
   ...change,
 });
 

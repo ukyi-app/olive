@@ -253,6 +253,13 @@ test("모델: 리뷰와 작성의 모델이 다르고, 날짜가 붙은 이름�
   ] as const) expect([one, other, isSameModel(one, other)]).toEqual([one, other, same]);
 });
 
+// homelab의 CI는 이미지에 적힌 커밋의 두 파일을 글로 받아 이 줄에서 이름을 읽고 모델 중계의 값과 견준다. 꼴이 바뀌면 그 확인이 이름을 찾지 못한다.
+test("모델: homelab이 글로 읽는 선언 줄이 파일마다 하나이고, 읽은 이름이 실제 값이다", async () => {
+  const declared = async (path: string, line: RegExp) => [...(await readText(path)).matchAll(line)].map(([, ...read]) => read);
+  expect(await declared("src/author/model.ts", /^export const AUTHOR_MODEL = "(claude-[a-z0-9-]+)";$/gm)).toEqual([[AUTHOR_MODEL]]);
+  expect(await declared("src/reviewer/model.ts", /^export const REVIEW_MODEL = \{ name: "(claude-[a-z0-9-]+)", effort: "([a-z]+)" \} as const;$/gm)).toEqual([[REVIEW_MODEL.name, REVIEW_MODEL.effort]]);
+});
+
 // 이름을 적은 곳이 더 있으면 모델을 바꿀 때 그곳만 옛 이름으로 남는다.
 test("모델: 리뷰의 모델 이름을 적은 운영 코드는 model.ts 하나다", async () => {
   const named: string[] = [];
