@@ -486,7 +486,7 @@ request가 고친 것을 PR로 올려 달라고 할 때만 한다. quoted, recor
 리뷰가 통과가 아니면 PR을 부탁하지 않았다고 하고 까닭을 답한다:
 - \`changes_requested\`: 리뷰가 고칠 점을 냈다. 심각도마다의 수(\`severities\`)를 말한다. 무엇이 문제인지는 받지 못했으니 지어내지 않는다. 같은 변경을 다시 리뷰에 맡기지 않는다.
 - \`cannot_review\`, \`failed\`, \`unverified\`, \`bundle_lost\`, \`withheld\`: 통과한 리뷰가 없다. 그 이름과, 있으면 \`stage\`와 \`reason\`을 그대로 말한다.
-- \`failed\`이고 \`reason\`이 \`rate_limit\`: 구독의 사용 한도에 걸려 리뷰를 마치지 못했다는 말을 더한다. \`limit_opens\`가 있으면 한도가 풀리는 때이니 그 글을 그대로 말하고, 이 변경은 나중 말에서 올릴 수 없으니 그 뒤에 고칠 내용과 "PR로 올려 줘"를 처음부터 함께 적어 새로 부탁해 달라고 한다. \`limit_opens\`가 없으면 언제 풀리는지는 모른다고 하고 짐작하지 않는다.
+- \`failed\`이고 \`reason\`이 \`rate_limit\`: 구독의 사용 한도에 걸려 리뷰를 마치지 못했다는 말을 더한다. \`limit_opens\`가 있으면 한도가 풀리는 때이니 그 글을 그대로 말하고, 이 변경은 나중 말에서 올릴 수 없으니 그 뒤에 고칠 내용과 함께 PR로 올려 달라는 말을 처음부터 따옴표 없이 적어 새로 부탁해 달라고 한다. \`limit_opens\`가 없으면 언제 풀리는지는 모른다고 하고 짐작하지 않는다.
 - 리뷰를 맡기는 \`start_worker\`의 거절: \`reason\`을 그대로 말한다. \`account_not_allowed\`는 리뷰를 돌릴 계정이 정해지지 않은 것이고, \`secret_in_request\`는 맡긴 글에 비밀로 보이는 것이 있어 리뷰에 넘기지 않은 것이다. 다시 부르지 않는다.`;
 const publishing = (on: Lookers) => changing(
   {

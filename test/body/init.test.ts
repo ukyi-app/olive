@@ -343,7 +343,7 @@ test("초안 PR까지 켠 본체의 지시: 끈 지시와 작성만 켠 지시�
   // 한도의 때는 한 항목에서만 말하고, 받은 글만 옮기고, 없으면 짐작하지 않는다. 공개 PR 리뷰의 답에는 이 칸이 없다.
   const limited = publishing.split("\n").filter((line) => line.includes("limit_opens"));
   expect(limited).toHaveLength(1);
-  for (const part of ["- `failed`이고 `reason`이 `rate_limit`: ", "그 글을 그대로 말하고", "이 변경은 나중 말에서 올릴 수 없으니", '고칠 내용과 "PR로 올려 줘"를 처음부터 함께 적어', "없으면 언제 풀리는지는 모른다고 하고 짐작하지 않는다"]) expect(limited[0], part).toContain(part);
+  for (const part of ["- `failed`이고 `reason`이 `rate_limit`: ", "그 글을 그대로 말하고", "이 변경은 나중 말에서 올릴 수 없으니", "고칠 내용과 함께 PR로 올려 달라는 말을 처음부터 따옴표 없이 적어", "없으면 언제 풀리는지는 모른다고 하고 짐작하지 않는다"]) expect(limited[0], part).toContain(part);
   for (const on of [{}, { changes: "author" }, { pulls: true }, { changes: "author", reading: true, pulls: true, memory: true, notes: true }] as const) expect(instructionFor(on)).not.toContain("limit_opens");
   expect(REVIEW_ASK_MAX * RESULT_HOLD_MS).toBeGreaterThan(REVIEW_DEADLINE_MIN_MS);
 });
