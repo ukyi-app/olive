@@ -27,7 +27,7 @@
 
 중계의 길, 매개변수, 실패 이름은 `relay-routes.ts` 하나만 안다. 실패의 뜻과 고쳐 물을 방법(받는 꼴, 지금 받는 시각, 줄이는 법)도 거기서 붙인다. **상류가 준 오류의 글은 모델에게 넘기지 않는다.** 로그 속 비밀이 섞일 수 있다. 지시문과 조회 설명은 두 모드가 같은 글을 쓴다("표시가 있으면"): 모드를 바꿀 때 이 이미지를 다시 만들지 않아도 된다. 모드는 첫 답으로만 안다. 줄인 모드의 답에는 뺀 것이 없어도 `withheld`가 있으므로, 지시문은 `kube_get`의 답을 하나 본 뒤에 `logs_query`를 부를지 정하게 한다. 코드가 막지는 않는다. 중계의 이름이나 시간 한도가 바뀌어 사본과 갈라지면 `test/diagnosis/relay-routes.test.ts`가 실패한다.
 
-**디스크 묶음 지표(`homelab_disk_group_*`)의 주인은 homelab 저장소의 `host/disk-monitor/collect.py`다.** 거기서 지표나 묶음의 이름, 재는 간격을 바꾸면 `prompt.ts`의 디스크 항목과 `test/diagnosis/relay-routes.test.ts`의 이름도 함께 바꾼다. 안 바꾸면 조회가 오류 없이 비어 메모에 보지 못했다고 적힌다.
+**디스크 묶음 지표(`homelab_disk_group_*`)의 주인은 homelab 저장소의 `host/disk-monitor/`다.** 지표의 이름은 `collect.py`가, 재는 간격은 `homelab-disk-monitor.timer`가 정한다. 재지 못한 묶음은 크기와 잰 때의 줄이 함께 빠진다. 지표의 이름이 바뀌면 조회가 오류 없이 비고, 묶음의 이름이나 간격이 바뀌면 `prompt.ts`의 풀이가 틀린다. 그때는 `prompt.ts`의 디스크 항목과 `test/diagnosis/relay-routes.test.ts`를 함께 바꾼다.
 
 ## 상한
 

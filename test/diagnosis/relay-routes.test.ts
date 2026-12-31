@@ -238,15 +238,10 @@ test("지시문이 알리는 태그의 표시는 중계가 내는 꼴이다", ()
   expect(SYSTEM_PROMPT).toContain("texts는 [withheld]와 [tag-withheld]로 바꾼 글의 수");
 });
 
-test("지시문이 알리는 디스크 묶음의 질의는 homelab이 내는 지표를 묻고, 중계는 그 질의를 받고 묶음의 이름을 남긴다", () => {
-  // homelab 저장소의 host/disk-monitor/collect.py가 내는 이름의 사본. 그쪽 이름이 바뀌어도 이 시험은 모른다.
-  const emitted = ["bytes", "measured_timestamp_seconds", "present", "success", "duration_seconds"].map((name) => `homelab_disk_group_${name}`);
-  // 한글 사이에 낀 ASCII 덩어리가 질의다.
+test("지시문이 알리는 디스크 묶음의 질의는 중계가 받고, 답에 묶음의 이름이 남는다", () => {
+  // 한글 사이에 낀 ASCII 덩어리가 질의다. 이름은 homelab 저장소의 host/disk-monitor/collect.py가 내는 것의 사본이고, 그쪽이 바뀌어도 이 시험은 모른다.
   const queries = (SYSTEM_PROMPT.match(/[\x21-\x7e][\x20-\x7e]*/g) ?? []).filter((text) => text.includes("homelab_disk")).map((text) => text.trim());
-  const named = queries.flatMap((query) => query.match(/homelab_disk\w*/g) ?? []);
-  expect(named.filter((name) => !emitted.includes(name))).toEqual([]);
-  expect(named).toEqual(expect.arrayContaining(["homelab_disk_group_bytes", "homelab_disk_group_success"]));
-  expect(queries.filter((query) => query.includes("offset 1d"))).not.toEqual([]);
+  expect(queries).toEqual(["homelab_disk_group_bytes", "homelab_disk_group_bytes - homelab_disk_group_bytes offset 1d", "time() - homelab_disk_group_measured_timestamp_seconds"]);
   for (const name of ["metrics_query", "metrics_query_range"] as const) for (const query of queries) expect([name, query, asked(name, { query }, false).key]).toEqual([name, query, "ok"]);
 
   const labels = { __name__: "homelab_disk_group_bytes", name: "home" };
