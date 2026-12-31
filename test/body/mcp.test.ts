@@ -109,7 +109,7 @@ test("지난 일 찾기를 켠 본체의 목록은 끈 목록의 끝에 도구 �
   }
 });
 
-test("앞의 진단을 메모에서도 찾게 켜거나 지워 달라는 말의 안내를 켜도 도구 목록은 바이트까지 같다: 바뀌는 것은 지시뿐이다", async () => {
+test("앞의 진단을 메모에서도 찾게 켜거나 지워 달라는 말의 안내, 고친 내용의 답을 켜도 도구 목록은 바이트까지 같다: 바뀌는 것은 지시뿐이다", async () => {
   const listOf = async (switches: BodySwitches) => {
     const lines: string[] = [];
     const server = createMcpServer({ ...switches, call: async () => said({}), report: async () => said({}), write: (line) => lines.push(line), log: () => undefined });
@@ -118,6 +118,7 @@ test("앞의 진단을 메모에서도 찾게 켜거나 지워 달라는 말의 
   };
   for (const base of [{ memory: true }, { memory: true, starts: true }, { memory: true, knowledge: true, starts: true, remember: true }] as const) expect(await listOf({ ...base, memos: true })).toBe(await listOf(base));
   for (const base of [{}, { memory: true, knowledge: true, starts: true, remember: true }, { changes: "publish", reading: true, pulls: true }] as const) expect(await listOf({ ...base, forget: true })).toBe(await listOf(base));
+  for (const base of [{ changes: "author" }, { changes: "publish", reading: true, pulls: true }] as const) expect(await listOf({ ...base, notes: true })).toBe(await listOf(base));
 });
 
 test("지식 글 찾기를 켜지 않은 본체의 목록에는 지식 글 이야기가 없고, 켜면 찾기 도구의 범위 하나와 설명만 달라진다", async () => {
