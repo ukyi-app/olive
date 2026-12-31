@@ -40,7 +40,7 @@ export const PUBLICATION_TOOL_REFUSALS = [
   "pr_not_asked",
   // 현관이 올리지 않기로 확정했다. 같은 작업을 다시 불러도 같은 답이다.
   "front_door_refused",
-  // 후보를 낸 뒤 정지나 재시작으로 세대가 바뀌었고 현관은 그 후보를 모른다. 옛 후보를 새 세대에서 다시 내지 않는다.
+  // 후보를 낸 뒤 정지하거나 정지를 풀어 세대가 바뀌었고 현관은 그 후보를 모른다. 옛 후보를 새 세대에서 다시 내지 않는다.
   "generation_changed",
 ] as const;
 export type PublicationRefusal = (typeof PUBLICATION_TOOL_REFUSALS)[number] | AdmitRefusal | JudgeRefusal;
@@ -206,7 +206,8 @@ export function createPublicationTool(ports: PublicationToolPorts): PublicationT
     mayLookup: room,
   });
 
-  // 이미 낸 후보의 지금 상태. 관리자의 말은 다시 읽지 않는다: 줄을 적기 전에 이미 봤고, 다른 감독이 적은 줄은 실행 세대가 달라 다시 싣지 않는다.
+  // 이미 낸 후보의 지금 상태. 관리자의 말은 다시 읽지 않는다: 줄을 적기 전에 이미 봤다.
+  // 함정: 재시작만으로는 세대가 바뀌지 않는다. 재시작 앞의 후보를 앞 세션이 이어 부르지 못하는 것은 복원이 그 세션의 호출권을 거두기 때문이다(ledger.ts의 liveSession).
   async function again(handle: unknown, found: Publication, { runId, owner, ref, kind }: { readonly runId: string; readonly owner: string; readonly ref: string; readonly kind: PublicationKind }, room: () => boolean): Promise<PublicationAnswer> {
     if (found.state === "confirmed") {
       const known = confirmed(found);

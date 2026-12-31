@@ -1,5 +1,7 @@
 // 관리자의 말에서 PR 부탁을 읽는 규칙(src/supervisor/frontdoor/asked-publication.ts). 원문을 읽는 차례와 답은 publication-tool.test.ts가 본다.
 import { expect, test } from "bun:test";
+import { isInputContent } from "../../../src/contract/v2/sources.ts";
+import { SOURCE_MAX_BYTES } from "../../../src/contract/v2/limits.ts";
 import { asksForPull } from "../../../src/supervisor/frontdoor/asked-publication.ts";
 import { readText } from "../../files.ts";
 
@@ -10,10 +12,27 @@ test("표본의 말마다 PR 부탁인지가 정한 대로다", () => {
   expect(samples.not_asked.filter(asksForPull)).toEqual([]);
 });
 
-test("원문의 상한까지 되풀이한 글도 감독을 오래 막지 않는다", () => {
-  for (const piece of ["pr ", "pr로 초안 ", "「", "'", "~~", "main에 ", "pr 올리고 "]) {
-    const from = performance.now();
-    asksForPull(piece.repeat(Math.floor(65_000 / piece.length)));
-    expect([piece, performance.now() - from < 2_000]).toEqual([piece, true]);
+// 두 조각을 바이트로 반씩 되풀이해, 직렬화한 원문이 bytes에 꼭 맞는 말을 짓는다. 남는 바이트는 빈칸이다.
+function requestOf(bytes: number, pieces: readonly [string, string]): string {
+  const written = (request: string) => new TextEncoder().encode(JSON.stringify({ v: 1, request, quoted: [] }));
+  const room = bytes - written("").length;
+  const request = pieces.map((piece) => piece.repeat(Math.floor(room / 2 / (written(piece).length - written("").length)))).join("");
+  const full = request + " ".repeat(bytes - written(request).length);
+  expect([bytes, isInputContent(written(full))]).toEqual([bytes, true]);
+  return full;
+}
+const fastest = (request: string) => Math.min(...Array.from({ length: 5 }, () => {
+  const from = performance.now();
+  asksForPull(request);
+  return performance.now() - from;
+}));
+
+test("원문이 상한까지 길어도 걸리는 시간은 길이를 따라 는다", () => {
+  // U+FDFA는 정규화하면 열여덟 자가 된다.
+  const pieces: [string, string][] = [["「", "\uFDFA"], ["'", "\uFDFA"], ["\"", "\uFDFA"], ["` ", "\uFDFA"], ["~~", "\uFDFA"], ["~~ ", "a"], ["pr ", "\uFDFA"], ["pr로 초안 ", "pr로 초안 "], ["피알", "a"], ["pr ", "a"], ["pr 올리고 ", "링크 "], ["main에 ", "올리"], ["*", "_"], ["https://", "\uFDFA"], ["\n", " "]];
+  for (const pair of pieces) {
+    const [half, full] = [SOURCE_MAX_BYTES / 2, SOURCE_MAX_BYTES].map((bytes) => fastest(requestOf(bytes, pair))) as [number, number];
+    // 두 배의 글에 네 배가 걸리면 되풀이해 읽는 것이다. 20ms는 짧은 측정의 흔들림이다: 그 안에 끝나면 감독을 막지 않는다.
+    expect([pair, half, full, full < half * 3 + 20]).toEqual([pair, half, full, true]);
   }
 });

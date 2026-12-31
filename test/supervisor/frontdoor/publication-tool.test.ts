@@ -18,8 +18,9 @@ import type { Receipt } from "../../../src/reviewer/review.ts";
 import { readPublicationAsk } from "../../../src/supervisor/frontdoor/asked-publication.ts";
 import type { FrontDoorLink } from "../../../src/supervisor/frontdoor/link.ts";
 import { REPOSITORY_PROTECTED } from "../../../src/supervisor/frontdoor/publication-judge.ts";
-import { createPublicationTool, PUBLICATION_HOLD_MS, type ChangeWork, type PublicationAnswer, type PublicationRefusal, type PublicationWork, type PullReviewWork } from "../../../src/supervisor/frontdoor/publication-tool.ts";
+import { createPublicationTool, PUBLICATION_HOLD_MS, type ChangeWork, type PublicationAnswer, type PublicationRefusal, type PublicationToolPorts, type PublicationWork, type PullReviewWork } from "../../../src/supervisor/frontdoor/publication-tool.ts";
 import type { SourceRead } from "../../../src/supervisor/frontdoor/sources.ts";
+import { createPublicationWiring, type PublicationWiringDeps } from "../../../src/supervisor/runtime/publication-tool-wiring.ts";
 import { releaseResult } from "../../../src/supervisor/scheduler/result-release.ts";
 import { resultBody } from "../../../src/supervisor/scheduler/result-store.ts";
 import { ARTIFACT_MAX_BYTES, artifactRef, sha256Hex } from "../../../src/transport/artifact.ts";
@@ -148,7 +149,7 @@ function world(cardPaths?: boolean) {
     work: { ref, owner, runId, request: requestOf(), author: authorOf(GOOD), review: reviewOf(GOOD) } as PublicationWork | null,
     stored: { status: "ok", bytes: GOOD.bytes, expiresAt: NOW + 168 * 3_600_000 } as { status: "ok"; bytes: Uint8Array; expiresAt: number } | { status: "missing" | "unknown" },
   };
-  const tool = createPublicationTool({
+  const ports: PublicationToolPorts = {
     session: {
       context: () => ({ known: true, value: { session: SESSION, inputJobId: owner, callId: id() } }),
       liveSession: () => (hooks.admitting(), { known: true, value: SESSION }),
@@ -162,7 +163,8 @@ function world(cardPaths?: boolean) {
     replyWaitMs: REPLY_WAIT_MS,
     monoNow: () => time.mono,
     outputs: { ledger, gate: { intakeOpen: () => true, stopGeneration: () => state.stopGeneration }, current: () => link, now: () => time.at, random: { bytes: (n) => new Uint8Array(randomBytes(n)) } },
-  });
+  };
+  const tool = createPublicationTool(ports);
   const change = (over: Partial<ChangeWork>) => void (state.work = { ...(state.work as ChangeWork), ...over });
   const publications = () => {
     const read = real.publications();
@@ -172,7 +174,7 @@ function world(cardPaths?: boolean) {
   // 현관의 게시 알림. PR 번호는 싣지 않는다.
   const notify = (outcome: "posted" | "not_posted") =>
     must(real.applyFrontDoorPublication({ sender: "front-door", jobId: id(), requestDigest: digest(id()), publicationJobId: sent[0]!.job_id, candidateDigest: sent[0]!.candidate_digest, seq: 1, state: outcome, now: time.at }));
-  return { real, runId, owner, ref, source, time, hooks, calls, sent, asked, deadlines, front, state, said, change, publications, notify, call: (args: unknown = { ref }, waitedMs?: number, connected?: () => boolean) => tool.call({}, args, waitedMs, connected) };
+  return { real, ports, runId, owner, ref, source, time, hooks, calls, sent, asked, deadlines, front, state, said, change, publications, notify, call: (args: unknown = { ref }, waitedMs?: number, connected?: () => boolean) => tool.call({}, args, waitedMs, connected) };
 }
 type World = ReturnType<typeof world>;
 const useBundle = (w: World, made: Made) => {
@@ -573,6 +575,27 @@ test("원문을 읽는 사이 정지되거나 취소되거나 연결이 끊기�
     w.hooks.asking = async () => during(w);
     expect(await w.call(undefined, 0, () => connected)).toEqual(expected);
     untouched(w);
+  }
+});
+
+test("세션에 이은 처리기도 원문을 읽는 사이 연결이 끊기면 내지 않는다", async () => {
+  for (const [kept, expected] of [[true, { outcome: "ok", delivery: "pending" }], [false, UNKNOWN]] as const) {
+    const w = world();
+    const { session: _session, stop: _stop, ...ports } = w.ports;
+    const known = <T>(value: T) => ({ known: true as const, value });
+    const ledger = {
+      liveSession: () => known({ sessionId: SESSION.id, generation: SESSION.generation, runId: id() }),
+      queueView: () => known({ inputs: { processedSeq: 1 } }),
+      listInputs: () => known([{ seq: 1, requestId: w.owner }]),
+      readStop: () => known({ stopped: false }),
+    } as unknown as PublicationWiringDeps["ledger"];
+    const { request_publication: handler } = createPublicationWiring({ ...ports, ledger });
+    let connected = true;
+    w.hooks.asking = async () => void (connected = kept);
+    expect(await handler({ runId: id(), session: SESSION, inputJobId: w.owner, callId: id(), receivedAt: NOW }, { ref: w.ref }, 0, () => connected)).toMatchObject(expected);
+    expect(w.said.waits).toHaveLength(1);
+    if (kept) expect(w.sent).toHaveLength(1);
+    else untouched(w);
   }
 });
 
