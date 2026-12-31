@@ -65,7 +65,9 @@ const REFUSED = [
 ].map((form) => new RegExp(form, "u"));
 
 export function asksForPull(request: string): boolean {
-  const text = outside(request.normalize("NFKC").toLowerCase());
+  // 디스코드의 인용 줄은 옮겨 온 글이다. >>> 는 그 뒤의 모든 글을 인용한다.
+  const own = request.normalize("NFKC").toLowerCase().replace(/^[ \t]*>>>.*/ms, CUT).replace(/^[ \t]*>.*$/gm, CUT);
+  const text = outside(own);
   if (text === null) return false;
   // 취소선은 거둔 말이고, 굵게 적은 표시는 글자가 아니다.
   const said = text.replace(/~~.*?~~|https?:\/\/\S+/gs, CUT).replace(/\*+|__+/g, "").replace(/\s+/g, " ");
