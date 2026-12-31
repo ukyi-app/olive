@@ -9,12 +9,12 @@
 ## 공개 면
 
 ```ts
-createToolPorts(deps: ToolAdapterDeps): ToolPorts   // 얼린 객체. 장부 함수 여덟·judge·random.bytes·cancel.observe가 함수가 아니거나 results가 없으면 만들 때 TypeError
+createToolPorts(deps: ToolAdapterDeps): ToolPorts   // 얼린 객체. 장부 함수 아홉·judge·random.bytes·cancel.observe가 함수가 아니거나 results가 없으면 만들 때 TypeError
 liveSessionPort(ledger: Pick<Ledger, "liveSession">): () => Answer<{ id, generation } | null>   // liveSession이 함수가 아니면 만들 때 TypeError
 briefReader(ledger: Pick<Ledger, "inputSource">, results: ResultBackend): (query: { ref, owner, digest, now }) => BriefReadAnswer   // 던지지 않는다
 
 interface ToolAdapterDeps {
-  ledger: ToolLedger;        // Pick<Ledger, "liveSession" | "findToolRequest" | "readToolRequest" | "recordToolRequest" | "cancelToolRequest" | "unansweredInstructions" | "inputSource" | "toolRequestResult">
+  ledger: ToolLedger;        // Pick<Ledger, "liveSession" | "findToolRequest" | "readToolRequest" | "recordToolRequest" | "cancelToolRequest" | "unansweredInstructions" | "inputSource" | "toolRequestResult" | "peekForgottenBesideStrict">
   results: ResultBackend;    // 질문을 저장하고 대조하며 작업자 결과를 읽는 보관소. 질문을 읽어 보내는 쪽, 결과 보고를 받는 쪽과 같은 폴더의 백엔드
   policy: ToolPolicyPort;    // 역할·목적 분류의 허용 판단. 처리기가 답을 확인한다
   config: ToolConfig;        // 만들 때 한 번 읽어 고정
@@ -74,7 +74,7 @@ LINKED_PORTS = ["liveSession", "inputPinned", "findByRetryKey", "readOwnedWork",
 - **감독만 읽는 항목은 뺀다.** 진단의 모델 실패와 사용량은 `src/diagnosis/failure.ts`의 `withoutFailure`가, 작성과 리뷰의 사용량은 `src/claude/role-usage.ts`의 `withoutRoleUsage`가 뺀다. 보관한 바이트와 digest는 그대로다.
 - **격리 읽기의 결과는 `reading` 하나로만 나간다**(`scheduler/reader-result.ts`). 묶음 보관소가 있는지 보기 전에 부탁의 줄에서 역할을 읽는다: 역할을 모르고 내주면 남의 글을 읽은 말이 진단의 결과로 나간다. 그래서 진단만 켠 감독도 부탁의 줄을 읽지 못하면 모름이다.
 - **공개 PR 리뷰의 결과는 `pull_review` 하나로만 나간다**(`scheduler/pull-review-result.ts`). 역할이 자체 리뷰와 같아 부탁의 줄에서 목적까지 읽는다. PR 리뷰를 끈 감독도 같다: 자체 리뷰의 읽기로 읽으면 영수증이 없어 늘 버려진다.
-- **작성 부탁의 결과에는 상태(`change`)가 붙는다.** 역할은 결과 줄이 아니라 부탁의 줄(`readToolRequest`)에서 읽는다. 작성 접수를 끈 감독도 같다. 묶음 보관소가 없거나 읽지 못하면 모름이다(`scheduler/author-result.ts`).
+- **작성 부탁의 결과에는 상태(`change`)가 붙는다.** 역할은 결과 줄이 아니라 부탁의 줄(`readToolRequest`)에서 읽는다. 작성 접수를 끈 감독도 같다. 묶음 보관소가 없거나 읽지 못하면 모름이다(`scheduler/author-result.ts`). `OLIVE_CHANGE_NOTES`를 켠 감독만 `peekForgottenBesideStrict`를 읽어 `author_notes`를 실을지 정한다(`author-assign.md` "고친 내용").
 - **소유자는 두 번 본다.** 처리기가 앞에서 `readOwnedWork`로, 이 포트가 장부(`toolRequestResult`)와 보관소 머리의 소유자 표식으로 다시 본다. 포트를 바로 부르면 남의 부탁과 없는 부탁은 둘 다 모름이다.
 - **남는 한계:** 비밀 검사는 꼴로 찾는다. 이름도 꼴도 없는 값, 소문자 16진 비밀, 여러 칸에 조각난 base64는 지나갈 수 있다(`scan.ts` 첫머리). 참조의 `digest` 칸은 sha256 꼴만 받고 검사하지 않는다.
 
@@ -102,7 +102,7 @@ LINKED_PORTS = ["liveSession", "inputPinned", "findByRetryKey", "readOwnedWork",
 | `liveSession()` | `liveSession()` | `Read<{ sessionId, generation, runId } \| null>` → `{ id, generation } \| null`(`runId`는 버린다). 값이 `null`일 때만 `null`(처리기의 `session_retired`). Read 꼴이 아님, 읽기 실패(`known: false`), 던짐, 세션 ID가 `PATTERNS.sessionId` 꼴이 아님, 세대가 0 이상 안전 정수가 아님은 모름(`unknown`). 부를 때마다 다시 읽는다 | `liveSessionPort` `:212` |
 | `requestCancel(input)` | `cancelAdapter`(→ `cancelToolRequest`. 장부가 지시를 적은 뒤 `unansweredInstructions`로 그 줄을 찾고 연결 문·서명을 확인하면 `task_cancel` 송신을 **최대 한 번 시도**한다. 전달 결과는 관측으로만 온다) | 취소 어댑터의 답 그대로: 적었으면 `{ ok: true, phase }`, `transition_denied`는 `already_ended`, 그 밖은 모름. 지시의 요청 ID는 호출마다 새 UUID(문맥의 `callId`가 아니다). `accepted`는 장부 접수이지 전달 확인이 아니다: 연결 문이 `no_connection`이면 송신 0회, 관측 `recorded_not_sent`다(`dispatch/cancel.ts`의 `cancelAdapter`) | `:352` |
 | `inputPinned(query)` | `inputSource`(와 보관소의 `readBrief`) | `ok` → 참, `expired` → `expired`, `absent`·`corrupt`·`invalid` → 거짓, `unknown`·던짐 → 모름 | `:280`, `briefReader` `:241` |
-| `readResult(ref, asked)` | `toolRequestResult`·`inputSource`(와 보관소의 `readStored`) | 위 "결과 읽기"의 표. 단계마다의 갈래는 `RESULT_BY_PHASE` | `:323`, `RESULT_BY_PHASE` `:293` |
+| `readResult(ref, asked)` | `toolRequestResult`·`inputSource`·`readToolRequest`, 고친 내용의 글을 켰으면 `peekForgottenBesideStrict`(와 보관소의 `readStored`) | 위 "결과 읽기"의 표. 단계마다의 갈래는 `RESULT_BY_PHASE` | `:323`, `RESULT_BY_PHASE` `:293` |
 
 질문 포트(`briefs`)는 보관소의 `briefPlace`·`storeBrief`에 잇고, 저장 전에 장부의 `inputSource`로 기한을 얻는다(`:254`). 입력이 닫혔으면 `expired`다. 보관소의 `too_large`·`expired`는 이름 그대로 넘기고, 입력 수명을 모름·접수하지 않은 입력·꼴 밖의 입력·다른 종류와의 충돌·보관 실패는 모름이다. 이번 호출이 파일을 새로 만들었을 때만 그 파일을 지우는 `discard`를 함께 준다.
 

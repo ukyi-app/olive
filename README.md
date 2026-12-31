@@ -753,7 +753,8 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 | `knowledge`(`search-memory`와 `memos` 뒤) | 그 지시와 도구에 병합된 지식 글의 범위(`knowledge`)를 더한다. `search-memory` 없이 주면 81로 끝난다 | 감독의 `OLIVE_KNOWLEDGE=on`(아래 "지식 글 찾기") |
 | `reply-start`(앞의 인자 뒤) | 맡긴 일의 첫 알림에 목적을 적는 지시와 `request_reply`의 칸 `purpose`. 앞의 인자가 없어도 켜진다 | 감독의 `OLIVE_REPLY_START`(아래 "시작 알림의 목적") |
 | `remember`(앞의 인자 뒤) | 기억해 달라는 말에 오래 남기는 꼴을 안내하는 지시(`## 기억해 달라는 말`). 도구는 그대로다. `knowledge` 없이 주면 81로 끝난다 | 본체의 `knowledge`와 감독의 `OLIVE_KNOWLEDGE=on`(아래 "기억해 달라는 말") |
-| `forget`(맨 끝) | 지워 달라는 말에 봇이 지우는 꼴(답장으로 `잊어 줘`)을 안내하는 지시. 늘 있는 "지울 수 없다" 한 줄이 이 글로 바뀐다. 도구는 그대로다. 앞의 인자가 없어도 켜진다 | 봇의 `FRONT_FORGET=on`(아래 "지워 달라는 말") |
+| `forget`(앞의 인자 뒤) | 지워 달라는 말에 봇이 지우는 꼴(답장으로 `잊어 줘`)을 안내하는 지시. 늘 있는 "지울 수 없다" 한 줄이 이 글로 바뀐다. 도구는 그대로다. 앞의 인자가 없어도 켜진다 | 봇의 `FRONT_FORGET=on`(아래 "지워 달라는 말") |
+| `change-notes`(맨 끝) | 통과한 변경의 답에 바뀐 파일의 이름과 작업자의 설명을 넣게 하는 지시. 도구는 그대로다. `author`나 `publish` 없이 주면 81로 끝난다 | 없음. **감독의 `OLIVE_CHANGE_NOTES`보다 이 인자를 먼저 켠다**(아래 "고친 내용을 답에 넣기") |
 
 1. **자격:** 중계 폴더에서 `credential.sock`이 있는 실행 폴더(16진수 32자, `src/session/relay-layout.ts`)를 0.2초마다 찾는다. 상한은 없다(`session_start`가 언제 올지는 감독이 정하고, 제어 쪽은 자격 넘기기부터 첫 idle까지를 120초로 끊는다). 붙은 직후 상대 uid(SO_PEERCRED)가 제어 uid인지 보고, 준비 바이트 하나를 보낸 뒤 닫힐 때까지 읽는다(틀 없음, 상한 16,384바이트 = `CREDENTIAL_MAX_BYTES`). 값은 공백·제어 문자 없는 ASCII여야 한다. 붙는 중에 제어가 연결을 끊으면(ECONNRESET) 다시 찾지 않고 109로 끝난다(제어는 한 번만 넘긴다). 상대 pid는 쓰지 않는다(다른 컨테이너에서는 0으로 온다).
 2. **폴더:** `<본체 폴더>/<실행 이름>/{home,work,tmp}`(0700). 만들기 전에 본체 폴더 바로 아래에서 지금 실행(자격 소켓이 있던 실행 폴더 이름)이 아닌 실행 이름 폴더를 지운다(D-264의 본체 쪽, `src/body/sweep.ts`). 판단은 제어 쪽 지우기와 같은 `sweepRoot`(`src/session/sweep.ts`)이고 지금 실행만 남길 이름으로 넘긴다: 실행 이름인 실제 폴더만 지우고, 다른 이름은 남기고, 뿌리나 실행 이름 항목이 링크이거나 폴더가 아니면 더 지우지 않고 멈춘다. 폴더 안의 링크는 따라가지 않는다. 지우지 못해도 로그만 남기고 이어 간다(종료 코드는 그대로).
@@ -914,7 +915,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 
 ### 환경
 
-빈 값은 없는 것과 같다. 경로 칸은 절대 경로여야 한다. 꼴이 틀린 값도 91이다. 차례는 진입점이 보는 차례다(`test/supervisor/runtime/entry.test.ts`가 대조한다). 마지막 서른다섯 줄(`OLIVE_ACCOUNT_NAME`·`OLIVE_ACCOUNT_REVISION`·`OLIVE_PROFILE_REVISIONS`·`OLIVE_TEST_JOBS`·`OLIVE_TEST_FRONTDOOR`·`OLIVE_LIVE_FRONTDOOR`·`OLIVE_FRONTDOOR_NAMESPACE`·`OLIVE_FRONTDOOR_KEY_FILE`·`OLIVE_V2_SIGNING_KEY_FILE`·`OLIVE_TEST_REPLY`·`OLIVE_LEDGER_COPY_NAMESPACE`·`OLIVE_ACCOUNT_REGISTRY_FILE`·`OLIVE_ACCOUNT_RECORD`·`OLIVE_ACCOUNT_SWITCHING`·`OLIVE_ACCOUNT_REVISIONS`·`OLIVE_MEMO_KEEP`·`OLIVE_SEARCH_MEMORY`·`OLIVE_KNOWLEDGE`·`OLIVE_REPLY_START`·`OLIVE_CARD_PATHS`, `OLIVE_DIAGNOSIS_*` 일곱, `OLIVE_AUTHOR_*` 둘, `OLIVE_REVIEW_*` 둘, `OLIVE_READER_*` 둘, `OLIVE_PULL_REVIEW_*` 둘)만 없어도 된다. `OLIVE_DIAGNOSIS_*`는 모두 있거나 모두 비어야 하고(아래 "진단 배정"), `OLIVE_AUTHOR_*`, `OLIVE_REVIEW_*`, `OLIVE_READER_*`, `OLIVE_PULL_REVIEW_*`도 저마다 그렇다(아래 "작성 배정", "자체 리뷰 배정", "격리 읽기 배정", "공개 PR 리뷰 배정"). 그중 `OLIVE_FRONTDOOR_NAMESPACE`·`OLIVE_FRONTDOOR_KEY_FILE`·`OLIVE_V2_SIGNING_KEY_FILE`은 실제 현관을 고를 때만 읽고 그때는 필수다.
+빈 값은 없는 것과 같다. 경로 칸은 절대 경로여야 한다. 꼴이 틀린 값도 91이다. 차례는 진입점이 보는 차례다(`test/supervisor/runtime/entry.test.ts`가 대조한다). 마지막 서른여섯 줄(`OLIVE_ACCOUNT_NAME`·`OLIVE_ACCOUNT_REVISION`·`OLIVE_PROFILE_REVISIONS`·`OLIVE_TEST_JOBS`·`OLIVE_TEST_FRONTDOOR`·`OLIVE_LIVE_FRONTDOOR`·`OLIVE_FRONTDOOR_NAMESPACE`·`OLIVE_FRONTDOOR_KEY_FILE`·`OLIVE_V2_SIGNING_KEY_FILE`·`OLIVE_TEST_REPLY`·`OLIVE_LEDGER_COPY_NAMESPACE`·`OLIVE_ACCOUNT_REGISTRY_FILE`·`OLIVE_ACCOUNT_RECORD`·`OLIVE_ACCOUNT_SWITCHING`·`OLIVE_ACCOUNT_REVISIONS`·`OLIVE_MEMO_KEEP`·`OLIVE_SEARCH_MEMORY`·`OLIVE_KNOWLEDGE`·`OLIVE_REPLY_START`·`OLIVE_CARD_PATHS`·`OLIVE_CHANGE_NOTES`, `OLIVE_DIAGNOSIS_*` 일곱, `OLIVE_AUTHOR_*` 둘, `OLIVE_REVIEW_*` 둘, `OLIVE_READER_*` 둘, `OLIVE_PULL_REVIEW_*` 둘)만 없어도 된다. `OLIVE_DIAGNOSIS_*`는 모두 있거나 모두 비어야 하고(아래 "진단 배정"), `OLIVE_AUTHOR_*`, `OLIVE_REVIEW_*`, `OLIVE_READER_*`, `OLIVE_PULL_REVIEW_*`도 저마다 그렇다(아래 "작성 배정", "자체 리뷰 배정", "격리 읽기 배정", "공개 PR 리뷰 배정"). 그중 `OLIVE_FRONTDOOR_NAMESPACE`·`OLIVE_FRONTDOOR_KEY_FILE`·`OLIVE_V2_SIGNING_KEY_FILE`은 실제 현관을 고를 때만 읽고 그때는 필수다.
 
 | 이름 | 뜻 | 출처 | 없을 때 |
 |---|---|---|---|
@@ -949,6 +950,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 | `OLIVE_KNOWLEDGE` | `on`이면 `search_memory`가 관리자가 병합한 지식 글도 찾는다(범위 `knowledge`). 글은 현관에 물어 감독의 메모리에만 둔다. `off`는 없는 것과 같다(아래 "지식 글 찾기"). **`on`은 `OLIVE_SEARCH_MEMORY=on`일 때만 받는다** | 차트(현관이 지식 글을 내줄 수 있게 된 뒤) | 그 범위를 모르는 값으로 거절하고(`malformed_argument`, `field`는 `scope`) 현관에 묻지 않는다. `on`·`off`가 아닌 값, 찾기가 꺼졌는데 `on`이면 91 |
 | `OLIVE_REPLY_START` | `on`이면 본체가 시작 알림이라고 적은 글을 현관에 `purpose: "start"`로 낸다. `off`는 없는 것과 같다(아래 "시작 알림의 목적"). **현관이 `start`를 받는 판일 때만 켠다** | 차트(시작 알림과 답을 가르기 시작할 때) | 모든 글을 `answer`로 낸다. 본체가 적은 목적은 보지 않는다. `on`·`off`가 아닌 값은 91 |
 | `OLIVE_CARD_PATHS` | `on`이면 현관이 확인 카드로 물을 보호 파일(`src/author/protected-paths.json`의 `card_files`와 저장소마다의 `REPOSITORY_PROTECTED`)을 고친 변경도 현관까지 낸다. `off`는 없는 것과 같다(아래 "보호 파일과 확인 카드"). **두 실행기의 이미지를 먼저 올린다** | 차트(현관의 확인 카드를 켠 뒤) | 보호 파일을 건드린 변경을 모두 거절한다. `on`·`off`가 아닌 값은 91 |
+| `OLIVE_CHANGE_NOTES` | `on`이면 통과한 변경의 답에 바뀐 파일의 이름과 작성 모델의 제목, 설명을 확인하지 않은 글이라고 표시해 싣는다. `off`는 없는 것과 같다(아래 "고친 내용을 답에 넣기"). **본체 init의 `change-notes`를 먼저 켠다** | 차트(본체의 인자를 켠 뒤) | 답은 상태와 파일 수, 변경의 digest뿐이다. `on`·`off`가 아닌 값은 91 |
 | `OLIVE_DIAGNOSIS_PROGRAM_LIMIT_MS` | 진단 프로그램이 스스로 멈추고 그때까지 본 것을 메모로 내는 상한(ms). 예 `300000`(5분). **감독이 강제하지 않는다:** 계약 v1에 실행기로 보낼 칸이 없어 프로그램이 자기 값으로 지킨다. 프로그램의 값과 같게 적는다 | 차트(진단을 켜는 값) | 진단 꺼짐. 아래 일곱 가운데 일부만 있거나, 1~9자리 양의 정수가 아니면 91 |
 | `OLIVE_DIAGNOSIS_ASSIGN_DEADLINE_MS` | 배정 시각부터 실행의 기한까지(ms). 예 `420000`(7분). 이 시각을 넘기면 감독이 멈추고 실행기가 결과를 버린다. 프로그램 상한 + 60,000 이상이어야 한다 | 차트(진단을 켜는 값) | 위와 같음. 여유가 1분보다 짧으면 91 |
 | `OLIVE_DIAGNOSIS_RUN_TOKENS` | 실행 하나의 예산(토큰). 예 `200000`. 감독은 장부에 적고, 도는 동안의 사용량은 프로그램이 지킨다 | 차트(진단을 켜는 값) | 위와 같음 |
@@ -1126,7 +1128,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
   - 따옴표, 백틱, 그림 글자, 말줄임표(…)나 부탁의 인사말이 붙은 "잊어 줘"는 봇이 켜져 있어도 받지 않는다. 다른 글자 없이 그 말만 보내 달라고 한다(`FORGET_BARE`).
   - `remember`도 켰으면, `기억해 둬: 문장`으로 저장한 글에는 `잊어 줘` 대신 지식 저장소의 PR을 닫거나 그 파일을 지우는 PR을 병합하고 새 대화에서 확인하라고 답한다(`FORGET_SAVED`).
 - **한계: 진단 메모를 지우는 길은 안내하지 않는다.** 그 진단을 부탁한 말을 잊으면 메모도 닫히지만(`src/supervisor/memos/memos.md` "언제 사라지는가"), 본체는 메모를 지울 수 없다고만 답한다.
-- **켜는 순서:** ① 본체를 이 인자를 아는 판으로 올린다. ② 봇의 `FRONT_FORGET=on`. ③ ②에 바로 이어서 본체 init의 맨 끝에 `forget`을 더하고 세션 판도 새로 올린다. 봇만 켜 둔 동안에는 봇이 지울 수 있는 말에도 본체가 지울 수 없다고만 답하고, 본체만 켜면 안내대로 보낸 글이 지워지지 않는다.
+- **켜는 순서:** ① 본체를 이 인자를 아는 판으로 올린다. ② 봇의 `FRONT_FORGET=on`. ③ ②에 바로 이어서 본체 init의 인자 `forget`을 더하고(차례는 위 "본체 init"의 표) 세션 판도 새로 올린다. 봇만 켜 둔 동안에는 봇이 지울 수 있는 말에도 본체가 지울 수 없다고만 답하고, 본체만 켜면 안내대로 보낸 글이 지워지지 않는다.
 - **끄는 순서:** 본체 init의 인자 `forget`과 새 세션 판 → 봇의 `FRONT_FORGET` → 이미지. **이 인자를 모르는 앞 판의 본체는 81로 끝나 뜨지 않는다:** 이미지를 되돌리기 전에 인자부터 뺀다.
 - **문장을 바꿀 때:** 적힌 꼴은 봇의 `FORGET`(homelab-bot의 `src/front-intake.ts`)이 받는 꼴이어야 한다. "게요"나 "진단"처럼 봇이 답인지 모르는 글로 세는 낱말을 답에 넣지 않는다(`test/body/init.test.ts`가 봇의 두 식의 사본으로 본다. 봇이 바꾸면 사본도 바꾼다). 모델이 문장을 그대로 옮기는지는 시험으로 보이지 못한다.
 
@@ -1178,6 +1180,18 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 - **끄는 차례:** 감독의 `OLIVE_CARD_PATHS` → 이미지. 켠 동안 맡긴 변경에 보호 파일이 있으면 `bundle_rejected`나 `protected_path`로 거절된다. **함정:** 이미 낸 후보는 스위치를 꺼도 거두지 않는다. 떠 있는 카드에 `취소`로 답한다. 켠 동안 맡긴 부탁이 남은 채 이 칸을 모르는 감독으로 되돌리면 그 결과를 `request_unreadable`로 읽는다.
 - **본체는 카드가 떴는지 모른다.** 초안 PR을 부탁한 뒤의 말은 확인이 필요한 파일이 있으면 카드가 먼저 뜬다는 것까지 말한다(`src/body/config.ts`의 `PUBLISH_INSTRUCTION`).
 - **종단 시험:** `test/e2e/review-roundtrip.test.ts`의 "확인 카드로 물을 파일".
+
+### 고친 내용을 답에 넣기
+
+**통과한 변경의 답에 바뀐 파일의 이름과, 작성 모델이 쓴 제목과 짧은 설명을 넣는다.** 스위치는 둘이고 기본은 모두 꺼짐이다: 감독의 `OLIVE_CHANGE_NOTES`가 결과에 칸 `author_notes`를 싣고, 본체 init의 인자 `change-notes`가 그 칸으로 답하게 한다. 칸의 꼴은 `src/supervisor/runtime/author-assign.md` "고친 내용"에 있다.
+
+- **설명은 확인하지 않은 글이다.** 작성 모델의 말이고 실제 변경과 맞는지 아무도 견주지 않는다. 본체는 답에 그 말을 꼭 붙인다.
+- **비밀이나 봇의 공개 검사에 걸리는 글은 그 칸만 빠지고**, 본체가 뺐다고 말한다. 변경의 상태와 PR은 그대로다.
+- **함정: 저장소의 글이 본체를 시키는 글로 설명에 들어올 수 있다.** 감독은 멘션, 링크, 서식을 없애지만 글의 뜻은 보지 않는다. 따르지 말라는 것은 본체의 지시이고, 모델이 그것을 지키는지는 시험으로 보이지 못한다.
+- **켜는 차례:** ① 감독과 본체를 이 칸을 아는 판으로 올린다. 스위치는 꺼 둔다. ② 본체 init의 맨 끝에 `change-notes`를 더하고 세션 판도 새로 올린다. 칸이 오지 않는 동안은 지금처럼 답한다. ③ 새 부탁을 멈추고 진행 중인 말의 최종 답이 나온 뒤 감독의 `OLIVE_CHANGE_NOTES=on`(기록 `change_notes`의 `mode=on`). 감독을 먼저 켜면 설명을 받은 본체가 받지 못했다고 답한다.
+- **끄는 차례:** 감독의 `OLIVE_CHANGE_NOTES` → 본체 init의 인자 `change-notes`와 새 세션 판 → 이미지. **이 인자를 모르는 앞 판의 본체는 81로 끝나 뜨지 않는다:** 본체 이미지를 되돌리기 전에 인자부터 뺀다. 이 이름을 모르는 앞 판의 감독은 환경을 무시한다.
+- **`author`나 `publish`를 빼려면 이 인자를 먼저 뺀다.** 혼자 남으면 본체가 81로 끝난다. 감독 쪽은 작성이 꺼져 있어도 `on`을 받는다: 앞서 맡긴 변경의 답에도 칸을 싣는다.
+- **종단 시험:** `test/e2e/author-roundtrip.test.ts`와 `test/e2e/review-roundtrip.test.ts`의 "고친 내용의 글".
 
 ### 격리 읽기 배정
 
