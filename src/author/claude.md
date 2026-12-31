@@ -20,13 +20,15 @@
 |---|---|---|
 | `not_started` | 띄우기 전에 거절했다. 까닭은 `NotStarted` | 아니다 |
 | `finished` | 모델이 출력까지 냈다 | 떴다 |
-| `limited` | 사용 한도(`rate_limit`)나 결제(`billing`). `resetsAt`은 모르면 `null` | 떴다 |
+| `limited` | 사용 한도(`rate_limit`)나 결제(`billing`). `resetsAt`은 거절된 창이 모두 풀리는 때(unix 초)이고 모르면 `null` | 떴다 |
 | `login_failed`, `refused` | 자격이 거절됐다, 모델이 거절했다 | 떴다 |
 | `mismatch` | 도구, 권한 방식, 샌드박스, 판, 모델 따위가 정한 것과 다르다. 자리는 `Mismatch` | 떴다 |
 | `timed_out`, `cancelled` | 우리가 끝냈다 | 떴다 |
 | `failed` | 그 밖의 실패. 까닭은 `Failure` | 떴다 |
 
 **403에 `request_forbidden`이 함께 오면 `login_failed`가 아니라 `failed`의 `api_error`다.** 정책 거절이 이 꼴이고, 모델 중계가 거절했는지 그 뒤의 API가 거절했는지는 이 두 칸으로 가르지 못한다. 자격을 바꾸기 전에 중계의 허용 모델부터 본다.
+
+**`resetsAt`은 마지막 거절 줄에서 거절된 창 가운데 가장 늦은 때다.** 5시간 창과 주간 창이 함께 막히면 이른 때에 다시 부탁해도 또 멈춘다. 거절된 창 하나라도 때를 모르면 `null`이다. 규칙은 감독의 계정 판정과 함께 쓴다(`src/claude/limit-reset.ts`). 뒤에 허용 줄(`allowed`, `allowed_warning`)이 와도 지우지 않는다: 다른 창의 허용일 수 있고, 거절된 창이 다시 허용된 줄은 아직 재지 못했다.
 
 **계정의 추가 과금이 켜져 있으면 `failed`의 `usage_credits`다.** 출력이 다 온 뒤에 알아도 버린다. 보는 칸과 출처는 [src/claude/ask.md](../claude/ask.md) "추가 과금"에 있다.
 

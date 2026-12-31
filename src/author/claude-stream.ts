@@ -1,6 +1,7 @@
 // Claude Code의 stream-json을 읽어 작성 실행의 끝을 닫힌 값으로 판정한다. 첫 줄(init)이 정한 것과 다르면 곧바로 멈출 까닭을 낸다.
 // 구조화된 칸만 본다. 오류의 글, 모델의 글, 도구의 입력과 출력은 읽지 않는다: 자격이나 남이 쓴 글이 섞일 수 있고, 글의 "401"은 근거가 아니다.
 // 줄의 꼴은 잰 판(claude.ts의 CLAUDE_VERSION)에 묶인다. 판을 올리면 다시 잰다(claude.md).
+import { latestResetSeconds } from "../claude/limit-reset.ts";
 import { type RoleUsage, sumCounts } from "../claude/role-usage.ts";
 import { failedByApi, isCompleted, sameModel } from "../claude/stream-lines.ts";
 import { creditsOn } from "../claude/usage-credits.ts";
@@ -72,7 +73,7 @@ export interface AuthorOutput {
 export type StreamEnd =
   // 모델이 출력까지 내고 스스로 끝냈다. 일을 해냈는지는 output.status가 말한다.
   | { readonly kind: "finished"; readonly output: AuthorOutput }
-  // billing은 사람이 결제를 풀어야 한다. resetsAt은 풀리는 시각(unix 초)이고 모르면 null이다.
+  // billing은 사람이 결제를 풀어야 한다. resetsAt은 거절된 창이 모두 풀리는 시각(unix 초)이고 모르면 null이다.
   | { readonly kind: "limited"; readonly cause: "rate_limit" | "billing"; readonly resetsAt: number | null }
   | { readonly kind: "login_failed" }
   | { readonly kind: "refused" }
@@ -252,9 +253,9 @@ export class AuthorStream {
       this.result = event;
     } else if (type === "rate_limit_event") {
       if (creditsOn(event)) return this.fail("usage_credits");
-      const { status, resetsAt } = record(event.rate_limit_info);
       // 마지막 거절의 것만 남긴다. 앞의 거절은 다른 한도의 것일 수 있다.
-      if (status === "rejected") this.resetsAt = Number.isSafeInteger(resetsAt) && (resetsAt as number) > 0 ? (resetsAt as number) : null;
+      // 뒤에 온 허용 줄로 지우지 않는다: 다른 창의 허용일 수 있고, 거절된 창이 다시 허용된 줄의 꼴은 잰 적이 없다.
+      if (record(event.rate_limit_info).status === "rejected") this.resetsAt = latestResetSeconds(event);
     }
   }
 

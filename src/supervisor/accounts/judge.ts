@@ -2,6 +2,7 @@
 // - 표본을 본 모양과 설계가 처리를 정한 훅 이름만 아는 까닭이 된다. 나머지는 모두 미상이고, 미상은 잠그지 않는다(표본의 출처는 account-judge.md).
 // - 정한 칸만 읽는다. 오류의 글은 지출 한도 문구의 접두어와 그 뒤의 날짜만 보고 판정에 싣지 않는다.
 // - 신호가 어느 턴의 것인지는 부르는 쪽이 이미 확인한 것이어야 한다.
+import { latestResetSeconds } from "../../claude/limit-reset.ts";
 import { STOP_FAILURE_ERRORS } from "../../contract/v1/index.ts";
 import type { AuthMethod } from "../roles/policy.ts";
 
@@ -120,7 +121,7 @@ function judgeHeadless(method: AuthMethod, signal: Extract<FailureSignal, { tool
   const assistant = lineOf("assistant", signal.assistant);
   const authFailed = assistant.error === "authentication_failed" && status === 401;
   if (method === "subscription") {
-    if (assistant.error === "rate_limit" && last.api_error === "usage_limit_reached") return verdict("usage_limit_reached", latestReset(signal.rateLimit));
+    if (assistant.error === "rate_limit" && last.api_error === "usage_limit_reached") return verdict("usage_limit_reached", latestResetMs(signal.rateLimit));
     if (authFailed) return verdict("subscription_auth_failed");
     // 같은 이름이 훅으로도 온다. 어느 쪽으로 와도 그 역할이 기다린다.
     const cause = hookCause(assistant.error);
@@ -164,13 +165,9 @@ function judgeSpendText(text: unknown, lead: string): Verdict | null {
   return verdict("workspace_spend_limit", real ? at : null);
 }
 
-// 거절된 창이 모두 풀리는 가장 늦은 시각(ms). 그 가운데 하나라도 모르면 모른다. 도구의 값은 unix 초다.
-function latestReset(event: unknown): number | null {
-  const info = record(lineOf("rate_limit_event", event).rate_limit_info);
-  if (info.status !== "rejected") return null;
-  const windows = Object.values(record(info.unifiedWindows)).map(record);
-  const resets = [info, ...windows.filter(({ status }) => status === "rejected")].map(({ resetsAt }) => (isTime(resetsAt) ? resetsAt * 1000 : Number.NaN));
-  return resets.every(isTime) ? Math.max(...resets) : null;
+function latestResetMs(event: unknown): number | null {
+  const seconds = latestResetSeconds(record(event));
+  return seconds === null ? null : seconds * 1000;
 }
 
 function parseJson(text: unknown): unknown {
