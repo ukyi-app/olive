@@ -252,6 +252,8 @@ export interface SupervisorSettings {
   // 확인 카드로 물을 보호 파일(src/author/protected-paths.json의 card_files와 publication-judge.ts의 REPOSITORY_PROTECTED)을 고친 변경을 현관까지 내는가.
   // 없으면 보호 파일을 모두 거절한다. 현관이 카드를 띄울 수 있을 때만 켠다.
   readonly cardPaths?: boolean;
+  // 통과한 변경의 답에 파일 이름과 작성 모델의 설명을 싣는가(scheduler/author-notes.ts). 없으면 상태만 준다. 이 칸을 아는 본체를 먼저 켠다.
+  readonly changeNotes?: boolean;
 }
 
 export type LogFields = Readonly<Record<string, string | number | boolean | null>>;
@@ -1607,6 +1609,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
           random: deps.random,
           ...(artifacts === undefined ? {} : { artifacts }),
           cardPaths,
+          changeNotes: settings.changeNotes === true,
           cancel: { links: wire.links, clock: shared, signer: signing.signer, sink: wire.sink, observe: (note) => log("worker_cancel", cancelSummary(note)) },
         });
         const reviewing = review === null ? {} : { review: reviewPort(ledger, storedBrief, assignPolicy) };

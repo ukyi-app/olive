@@ -5,7 +5,7 @@ import { constants, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as net from "node:net";
 import { join } from "node:path";
 import * as tls from "node:tls";
-import { BODY_FORGET, BODY_KNOWLEDGE, BODY_MEMORY, BODY_MEMOS, BODY_PULLS, BODY_READING, BODY_REMEMBER, BODY_STARTS, type BodySwitches } from "../../src/body/config.ts";
+import { BODY_FORGET, BODY_KNOWLEDGE, BODY_MEMORY, BODY_MEMOS, BODY_NOTES, BODY_PULLS, BODY_READING, BODY_REMEMBER, BODY_STARTS, type BodySwitches } from "../../src/body/config.ts";
 import { rawPublicKey } from "../../src/contract/v1/index.ts";
 import { assembleCandidate, type CandidateChunkReply, type Envelope, FRONTDOOR_CONTRACT } from "../../src/contract/v2/index.ts";
 import { openLedger, RestoreStepError } from "../../src/ledger/index.ts";
@@ -199,7 +199,7 @@ export function sessionExecutor(w: World, port: number) {
 }
 
 export function bodyInit(w: World, preload?: string) {
-  const proc = Bun.spawn([process.execPath, ...(preload === undefined ? [] : ["--preload", preload]), BODY_ENTRY, w.dirs.relay, w.dirs.body, w.model.path, String(ME), ...(w.switches.changes === undefined ? [] : [w.switches.changes]), ...(w.switches.reading === true ? [BODY_READING] : []), ...(w.switches.pulls === true ? [BODY_PULLS] : []), ...(w.switches.memory === true ? [BODY_MEMORY] : []), ...(w.switches.memos === true ? [BODY_MEMOS] : []), ...(w.switches.knowledge === true ? [BODY_KNOWLEDGE] : []), ...(w.switches.starts === true ? [BODY_STARTS] : []), ...(w.switches.remember === true ? [BODY_REMEMBER] : []), ...(w.switches.forget === true ? [BODY_FORGET] : [])], {
+  const proc = Bun.spawn([process.execPath, ...(preload === undefined ? [] : ["--preload", preload]), BODY_ENTRY, w.dirs.relay, w.dirs.body, w.model.path, String(ME), ...(w.switches.changes === undefined ? [] : [w.switches.changes]), ...(w.switches.reading === true ? [BODY_READING] : []), ...(w.switches.pulls === true ? [BODY_PULLS] : []), ...(w.switches.memory === true ? [BODY_MEMORY] : []), ...(w.switches.memos === true ? [BODY_MEMOS] : []), ...(w.switches.knowledge === true ? [BODY_KNOWLEDGE] : []), ...(w.switches.starts === true ? [BODY_STARTS] : []), ...(w.switches.remember === true ? [BODY_REMEMBER] : []), ...(w.switches.forget === true ? [BODY_FORGET] : []), ...(w.switches.notes === true ? [BODY_NOTES] : [])], {
     stdout: "pipe",
     stderr: "pipe",
     env: { PATH: process.env.PATH ?? "", HTTPS_PROXY: CHART_PROXY, ...BODY_DECOYS },
@@ -299,7 +299,7 @@ export interface ResultDisk {
   readonly probeEveryMs?: number;
 }
 
-export async function supervisor(w: World, storeId: string, diagnosis?: DiagnosisOptions, disk?: ResultDisk, time = loopbackTime(), over: Pick<SupervisorSettings, "accountRecord" | "accountSwitching" | "memoKeep" | "searchMemory" | "knowledge" | "replyStart" | "cardPaths"> = {}, accountRegistry?: object) {
+export async function supervisor(w: World, storeId: string, diagnosis?: DiagnosisOptions, disk?: ResultDisk, time = loopbackTime(), over: Pick<SupervisorSettings, "accountRecord" | "accountSwitching" | "memoKeep" | "searchMemory" | "knowledge" | "replyStart" | "cardPaths" | "changeNotes"> = {}, accountRegistry?: object) {
   const keyFiles = new Map([
     ["/k/front-door.pub", pemOf.pub(w.keys.front)],
     ["/k/supervisor-v2.key", pemOf.priv(w.keys.v2)],

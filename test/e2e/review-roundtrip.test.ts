@@ -3,7 +3,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { gitTreeSha } from "../../src/author/git-object.ts";
 import { TARGETS } from "../../src/author/request.ts";
-import { BASE } from "./fake-author.ts";
+import { BASE, ORDERS } from "./fake-author.ts";
 import { bodyInit, cleanUp, firstBoot, modelResults, proxy, running, SECRET, sessionExecutor, sha256, supervisor, textOf, until, world } from "./session-world.ts";
 import { AUTHORING, identity, PROFILE, REVIEWING, workerExecutor } from "./worker-world.ts";
 
@@ -20,15 +20,16 @@ const RESULT = ["worker_result", { ref: "$ref" }, ["result_not_ready", "result_c
 const SAY = ["request_reply", { text: "답: $said" }];
 
 // reviews: on은 환경과 실행기가 다 있는 감독, registered는 실행기만 등록되고 환경이 없는 감독, none은 둘 다 없는 감독이다.
-async function scene({ reviews = "on", changes, cardPaths }: { readonly reviews?: "on" | "registered" | "none"; readonly changes?: "publish"; readonly cardPaths?: true } = {}) {
-  const w = world(undefined, changes === undefined ? {} : { changes });
+// notes는 고친 내용의 글을 감독과 본체에 함께 켠다.
+async function scene({ reviews = "on", changes, cardPaths, notes }: { readonly reviews?: "on" | "registered" | "none"; readonly changes?: "publish"; readonly cardPaths?: true; readonly notes?: true } = {}) {
+  const w = world(undefined, { ...(changes === undefined ? {} : { changes }), ...(notes === undefined ? {} : { notes }) });
   w.repositories[SMOKE.repository] = PINNED;
   const storeId = await firstBoot(w);
   const [diagnosis, author, reviewer] = [await identity(), await identity(), await identity()];
   const row = (who: typeof author) => ({ storeId: who.store.storageId, publicKeyRaw: who.key.raw });
   const relay = proxy();
   const port = await relay.listening;
-  const sup = await supervisor(w, storeId, { settings: DIAGNOSIS, worker: row(diagnosis), author: { settings: AUTHOR, worker: row(author) }, ...(reviews === "none" ? {} : { review: { ...(reviews === "on" ? { settings: REVIEW } : {}), worker: row(reviewer) } }) }, undefined, undefined, cardPaths === undefined ? {} : { cardPaths });
+  const sup = await supervisor(w, storeId, { settings: DIAGNOSIS, worker: row(diagnosis), author: { settings: AUTHOR, worker: row(author) }, ...(reviews === "none" ? {} : { review: { ...(reviews === "on" ? { settings: REVIEW } : {}), worker: row(reviewer) } }) }, undefined, undefined, { ...(cardPaths === undefined ? {} : { cardPaths }), ...(notes === undefined ? {} : { changeNotes: notes }) });
   relay.target.port = sup.port;
   const [writing, reviewing] = [workerExecutor(w, port, author, AUTHORING), workerExecutor(w, port, reviewer, REVIEWING)];
   bodyInit(w);
@@ -156,6 +157,21 @@ test("확인 카드로 물을 파일이 든 변경: 켠 감독은 두 실행기�
   expect(off.answers("worker_result").at(-1)).toMatchObject({ change: { state: "unverified", reason: "bundle_rejected" } });
   expect([off.answers("request_publication"), off.published()]).toMatchObject([[{ outcome: "refused", reason: "protected_path", detail: "agents.md" }], []]);
 }, 180_000);
+
+test("고친 내용의 글을 켜도 자체 리뷰의 부탁은 칸과 값이 그대로이고 게시 후보는 묶음 그대로이며, 본체를 시키는 글은 작성 결과의 답 하나에만 있다", async () => {
+  const s = await scene({ changes: "publish", notes: true });
+  const brief = "통과할 설명 글";
+  const input = await s.sup.front.submit([ask(brief), RESULT, ASK_REVIEW, RESULT, PUBLISH, SAY]);
+  expect(await s.said(input.jobId)).toBe("답: ok");
+  const bundle = s.writing.file("bundle.bin");
+  expect(JSON.parse(s.reviewing.received())).toEqual({ format: "olive-review-request/v1", kind: "self_review", repository: SMOKE.repository, base_commit: PINNED.commit, base_tree: PINNED.tree, bundle_digest: sha256(bundle), request: brief });
+  expect(s.published().map((e) => e.body)).toEqual([expect.objectContaining({ kind: "pull_request", candidate_digest: sha256(bundle), input_job_id: input.jobId })]);
+  expect(Buffer.compare(await s.sup.front.bytesIn(s.published()[0]!), bundle)).toBe(0);
+  const told = modelResults(s.w).filter((note) => JSON.stringify(note).includes(ORDERS.title)).map(({ name }) => name);
+  const [first, last] = [s.answers("worker_result").find(({ outcome }) => outcome === "ok"), s.answers("worker_result").at(-1)];
+  expect([told, first, last]).toMatchObject([["worker_result"], { change: { state: "changed", author_notes: { title: ORDERS.title } } }, { review: { state: "reviewed", verdict: "pass" } }]);
+  expect(JSON.stringify([s.sup.log.all(), s.published()])).not.toContain(ORDERS.title);
+}, 120_000);
 
 test("감독만 켜고 본체를 켜지 않으면 자체 리뷰의 부탁과 게시 도구를 연결기가 거절하고 리뷰 실행이 생기지 않는다", async () => {
   const s = await scene();
