@@ -1,4 +1,4 @@
-// 거절된 한도 이벤트에서 다시 쓸 수 있는 때를 고르는 규칙. 감독의 계정 판정(src/supervisor/accounts/judge.ts)과 작성의 흐름(src/author/claude-stream.ts)이 함께 쓴다.
+// 거절된 한도 이벤트에서 다시 쓸 수 있는 때를 고르는 규칙. 감독의 계정 판정(src/supervisor/accounts/judge.ts), 작성의 흐름(src/author/claude-stream.ts), 도구 없는 물음(ask-stream.ts)이 함께 쓴다.
 type Json = Readonly<Record<string, unknown>>;
 const record = (value: unknown): Json => (typeof value === "object" && value !== null ? (value as Json) : {});
 // 밀리초로 바꿔 쓰는 쪽이 있어, 바꾼 값까지 안전한 정수여야 한다.

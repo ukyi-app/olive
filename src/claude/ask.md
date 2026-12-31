@@ -18,7 +18,7 @@ const end = await askClaude({ claudeBin, stateDir, auth, relayUrl, model: { name
 - **`stateDir` 은 없는 폴더여야 하고 그 부모는 있어야 한다.** 아니면 `state_dir_failed` 다. 역할이 이미 만든 폴더가 있으면 그 아래의 새 이름을 넘긴다. 여기서 지우지 않는다.
 - **결과의 꼴은 부르는 쪽이 읽는다.** `text` 는 모델이 쓴 글 그대로이고 믿지 않는 글이다. Claude Code의 `--json-schema` 를 쓰지 않는다: 그것은 도구(`StructuredOutput`)로 답하게 해 도구가 없다는 확인과 맞지 않는다.
 - **답에 자격이 들었는지는 보지 않는다. 부르는 쪽이 내보내기 전에 본다.** 어느 단계의 어떤 까닭으로 끝낼지가 역할의 결과에 든다. 읽기는 검사기를 지난 결과에 자격 전체가 있으면 버린다. 조각은 보지 않는다. 리뷰, 작성, 진단은 16자 조각까지 본다(`credential-echo.ts`).
-- **`rate_limit`, `billing`, `usage_credits` 면 다시 부르지 않는다.** `resetsAt` 은 앞의 둘에만 있을 수 있다.
+- **`rate_limit`, `billing`, `usage_credits` 면 다시 부르지 않는다.** `resetsAt` 은 앞의 둘에만 있을 수 있고, 거절된 창이 모두 풀리는 때다(`limit-reset.ts`).
 - **`/etc/claude-code` 를 이미지에 두지 않는다.** 빈 값이 아닌 관리 설정이 있으면 Claude Code가 내장 플러그인(`sec-default`)을 켜고, `mismatch_plugins` 로 멈춘다.
 
 까닭의 이름은 `ask.ts` 의 `NotStarted` 와 `StopReason`, `ask-stream.ts` 의 `Failure` 에 있다. 뜻은 [src/reader/role.md](../reader/role.md)의 `reader` 까닭 표와 같다. **이름을 더하면 읽기와 리뷰의 결과에도 그 이름이 생긴다:** 감독의 두 표(`src/supervisor/scheduler/reader-result.ts` 의 `FAILED_REASONS`, `src/reviewer/pull-reasons.ts`)에 함께 더하고, 감독을 역할 이미지보다 먼저 올린다. 앞 판의 감독은 모르는 이름의 결과를 확인하지 못한 것으로 다룬다.

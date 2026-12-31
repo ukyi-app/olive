@@ -85,7 +85,11 @@ test("입력과 출력의 상한은 꼭 맞는 수까지 받는다", () => {
 
 const FORBIDDEN = { api_error: "request_forbidden", api_error_code: "request_forbidden" };
 const rejected = { type: "rate_limit_event", session_id: S, rate_limit_info: { status: "rejected", resetsAt: 1_800_000_000 } };
+const window = (resetsAt?: number) => ({ status: "rejected", resetsAt });
+const bothRejected = (weekly?: number) => ({ ...rejected, rate_limit_info: { ...rejected.rate_limit_info, unifiedWindows: { five_hour: window(1_800_000_000), seven_day: window(weekly) } } });
 test.each<[string, Failure, number | null, readonly object[]]>([
+  ["창 둘의 한도는 늦게 풀리는 때", "rate_limit", 1_800_400_000, [init(S), bothRejected(1_800_400_000), ...apiError(S, "rate_limit", 429)]],
+  ["창 하나의 때를 모르는 한도", "rate_limit", null, [init(S), bothRejected(), ...apiError(S, "rate_limit", 429)]],
   ["한도", "rate_limit", 1_800_000_000, [init(S), rejected, ...apiError(S, "rate_limit", 429)]],
   ["풀리는 시각을 모르는 한도", "rate_limit", null, [init(S), ...apiError(S, "rate_limit", 429)]],
   ["결제", "billing", null, [init(S), ...apiError(S, "billing_error", 402)]],
