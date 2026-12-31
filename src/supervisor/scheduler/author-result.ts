@@ -28,7 +28,7 @@ export type AuthorChange =
   | { readonly state: "withheld" };
 
 // 본체에 옮기는 이름표. 역할이 내는 path는 저장소의 파일 이름이라 뺀다.
-const DETAILS = ["code", "file", "rule", "cleanup"] as const;
+const DETAILS = ["code", "file", "rule", "why", "cleanup"] as const;
 const NAME = /^[a-z][a-z0-9_]{0,63}$/;
 
 // released는 비밀 검사를 지난 결과여야 한다. request는 저장한 부탁이고 읽을 수 없게 됐으면 null이다. 보관소를 읽지 못했으면 "unknown"이다.

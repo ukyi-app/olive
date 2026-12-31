@@ -47,6 +47,8 @@ async function run(steps: readonly Step[], change: Change = {}, prepare: (at: Im
     prompt: { instruction: "고정 지시", request: "부탁 @/etc/hostname", now: new Date("2026-01-02T03:04:05Z") },
     limits: AUTHOR_LIMITS,
     signal: new AbortController().signal,
+    stopTokens: null,
+    gitNotes: true,
     root: at.root,
     ...(typeof change === "function" ? change(at) : change),
   });
@@ -145,6 +147,22 @@ test("작업 폴더에서 한 번 띄워 끝을 준다. 맡긴 글은 표준 입
   expect(readdirSync(at.state).sort().map((name) => [name, statSync(join(at.state, name)).mode & 0o777])).toEqual([["config", 0o700], ["home", 0o700], ["tmp", 0o700]]);
 });
 
+test("토큰 상한과 git 안내를 끈 것은 서로 기대지 않는다: 상한은 Claude Code에 넘기는 것을 바꾸지 않고, 안내는 설정만 바꾼다", async () => {
+  const seen = async (change: Partial<AuthorOptions>) => {
+    const { at, started } = await run(FINE, change);
+    const { argv, env: { PWD: _, SHLVL: __, _: ___, ...env }, stdin } = started!;
+    const plain = (value: unknown) => JSON.stringify(value).replaceAll(at.root, "ROOT").replaceAll(argv[argv.indexOf("--session-id") + 1]!, "SESSION");
+    const paths = { config: join(at.state, "config"), tmp: join(at.state, "tmp"), hidden: [at.seed] };
+    return { rest: plain([argv.slice(0, -1), env, stdin]), settings: argv.at(-1), noted: authorSettings(paths), bare: authorSettings(paths, false) };
+  };
+  const plain = await seen({});
+  expect(plain.settings).toBe(plain.noted);
+  const capped = await seen({ stopTokens: 1 });
+  expect([capped.rest, capped.settings]).toEqual([plain.rest, capped.noted]);
+  const bare = await seen({ gitNotes: false });
+  expect([bare.rest, bare.settings]).toEqual([plain.rest, bare.bare]);
+});
+
 const auth = (method: string, token = TOKEN) => ({ auth: { method, token } });
 const rejects: readonly [string, string, Change, ((at: Image) => void)?][] = [
   ["API 키 방식", "auth_not_subscription", auth("api_key")],
@@ -233,6 +251,19 @@ for (const hang of ["polite", "stubborn"] as const) {
   test(`시간 초과: ${hang}`, async () => {
     const { end, started } = await run([START, { hang }], { limits: { ...AUTHOR_LIMITS, totalMs: 3_000, graceMs: 100 } });
     expect([end, alive(started!.pid)]).toEqual([{ kind: "timed_out" }, false]);
+  });
+}
+
+for (const hang of ["polite", "stubborn"] as const) {
+  test(`토큰 상한: 넘은 응답이 작업 도구를 부르면 끝내고, 결과 줄이 없어도 센 수를 준다: ${hang}`, async () => {
+    const usage: unknown[] = [];
+    const spent = (id: string, input: number) => {
+      const call = calls(SESSION, "Bash");
+      return line({ ...call, message: { ...call.message, id, usage: { input_tokens: input, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 1 } } });
+    };
+    const { end, started } = await run([START, spent("a", 60), spent("b", 60), { hang }], { stopTokens: 100, limits: { ...AUTHOR_LIMITS, graceMs: 100 }, onUsage: (value) => usage.push(value) });
+    expect([end, alive(started!.pid)]).toEqual([{ kind: "failed", reason: "token_limit" }, false]);
+    expect(usage).toEqual([{ used: 120, responses: 2, output: null, counted: 120 }]);
   });
 }
 

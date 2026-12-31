@@ -29,7 +29,7 @@ import { readText, root as repo } from "../files.ts";
 import { EMAIL, GITHUB_TOKEN } from "../secret-scan/plants.ts";
 import { makePki } from "../transport/certs.ts";
 import { SESSION, type Started, type Step } from "./fake-claude.ts";
-import { calls, init, OUTPUT, result as resultLine } from "./stream-events.ts";
+import { assistant, calls, init, OUTPUT, result as resultLine } from "./stream-events.ts";
 import * as cards from "./card-cases.ts";
 import { file, folder, gz, START } from "./tar.ts";
 
@@ -56,7 +56,7 @@ function optionsOf(change: Partial<RoleOptions> = {}): RoleOptions {
   const [workRoot, out, link] = [fresh(), fresh(), fresh()];
   return {
     input: bytesOf(REQUEST), claudeBin: "/absent/claude", workRoot, bundleFile: join(out, "bundle"), hidden: [link], auth: { method: "subscription", token: TOKEN },
-    relayUrl: "http://203.0.113.7:8080", proxy: "http://127.0.0.1:1", signal: new AbortController().signal, ...change,
+    relayUrl: "http://203.0.113.7:8080", proxy: "http://127.0.0.1:1", signal: new AbortController().signal, stopTokens: null, gitNotes: true, ...change,
   };
 }
 
@@ -549,6 +549,65 @@ test("끝에서 끝까지: 부탁에서 고친 파일, 묶음, 맞는 영수증�
   }
 }, 30_000);
 
+// ---- 토큰 상한 ----
+
+// 작성 단계만 실제 코드이고 Claude Code는 가짜다. 응답 셋이 입력을 60씩 쓰고, 셋째가 출력 도구를 부른다. 상한 없이 끝까지 가면 결과 줄까지 온다.
+async function spending(over: Partial<RoleOptions>, last: Step[] = []) {
+  const image = fresh();
+  mkdirSync(join(image, "usr/bin"), { recursive: true });
+  for (const tool of ["bwrap", "socat", "git", "bash"]) program(join(image, "usr/bin", tool), "exit 0");
+  const [script, notes, claudeBin] = [join(image, "script.json"), join(image, "notes.json"), join(image, "claude")];
+  const spent = (id: string, name: string): Step => ({ line: assistant(SESSION, { id, usage: { input_tokens: 10, cache_creation_input_tokens: 20, cache_read_input_tokens: 30, output_tokens: 1 }, content: [{ type: "tool_use", id, name, input: {} }] }) });
+  const modelUsage = { main: { inputTokens: 30, cacheCreationInputTokens: 60, cacheReadInputTokens: 90, outputTokens: 12 } };
+  const steps: Step[] = [{ line: init(SESSION) }, spent("a", "Read"), { write: "half.txt", text: "고치던 것\n" }, spent("b", "Bash"), ...last, spent("c", "StructuredOutput"), { line: resultLine(SESSION, { modelUsage }) }];
+  writeFileSync(script, JSON.stringify(steps));
+  program(claudeBin, `exec '${process.execPath}' '${join(import.meta.dir, "fake-claude.ts")}' '${script}' '${notes}' "$@"`);
+  const began = Date.now();
+  let wrote = false;
+  const ran = await go({
+    prepare: async ({ folder }) => (mkdirSync(folder), { ok: true, leaves: [], tree: TREE }),
+    author: async (author) => {
+      const end = await runAuthor({ ...author, root: image });
+      wrote = existsSync(join(author.workspace, "half.txt"));
+      return end;
+    },
+  }, { claudeBin, ...over });
+  return { ...ran, wrote, ms: Date.now() - began, settings: (JSON.parse(readFileSync(notes, "utf8")) as Started).argv.at(-1)! };
+}
+const STOPPED_WHY = "정해 둔 토큰 상한에 닿아 멈췄어요. 고치던 것은 남지 않았고 저장소는 그대로예요. 부탁을 더 작게 나눠 새로 부탁해 주세요.";
+
+test("토큰 상한: 넘으면 묶음 없이 멈추고, 까닭의 한 줄과 센 수를 싣고, 고치던 것이 있던 작업 볼륨을 비운다", async () => {
+  const { result, end, work, saved, left, wrote, ms } = await spending({ stopTokens: 100 }, [{ hang: "polite" }]);
+  expect([end, work, saved, left, wrote]).toEqual([["failed", "author", "token_limit"], upTo("author"), null, [], true]);
+  // 멈추지 않으면 가짜가 30분을 버틴다.
+  expect(ms).toBeLessThan(10_000);
+  expect(JSON.stringify(result)).toBe(
+    `{"role":"code_author","outcome":"failed","summary":"author 단계에서 멈췄다(token_limit). 변경 묶음을 내지 않았다.","items":[{"kind":"finding","text":"stage: author"},{"kind":"finding","text":"reason: token_limit"},{"kind":"finding","text":"why: ${STOPPED_WHY}"},{"kind":"finding","text":"역할 사용량: 120 2 -"},{"kind":"finding","text":"역할 입력 셈: 120"}],"refs":[]}`,
+  );
+  // 답에 옮겨도 가려지거나 막히지 않고, 상한의 숫자가 없다.
+  expect([scanText(STOPPED_WHY).verdict, publicRisk(STOPPED_WHY), /\d/.test(STOPPED_WHY)]).toEqual(["clean", null, false]);
+}, 20_000);
+
+test("토큰 상한이 없으면 결과가 바이트까지 그대로이고, 있으면 끝까지 간 실행에 센 수 한 줄만 더해진다", async () => {
+  const { result, end, settings } = await spending({});
+  expect<unknown>(end).toEqual(["completed", "output", undefined]);
+  const plain = JSON.stringify(result);
+  expect(plain).toEndWith(`{"kind":"finding","text":"empty_folders: 2"},{"kind":"finding","text":"역할 사용량: 192 3 12"}],"refs":[]}`);
+  // 넘었지만 출력 도구를 부른 응답이다.
+  const capped = await spending({ stopTokens: 120 });
+  expect(JSON.stringify(capped.result)).toBe(plain.replace(`],"refs":[]}`, `,{"kind":"finding","text":"역할 입력 셈: 180"}],"refs":[]}`));
+  expect([capped.saved, JSON.parse(settings).includeGitInstructions]).toEqual([BUNDLE.toString(), undefined]);
+  // 스위치가 작성 단계를 지나 Claude Code의 설정까지 간다.
+  expect(JSON.parse((await spending({ gitNotes: false })).settings)).toMatchObject({ includeGitInstructions: false, attribution: { commit: "", pr: "" } });
+}, 20_000);
+
+test("토큰을 셀 수 없어 멈춘 것과 상한에 닿은 것만 까닭의 한 줄을 싣는다", async () => {
+  const why = async (reason: "usage_unknown" | "token_limit" | "output_limit" | "usage_credits") => itemsOf((await go({ author: async () => ({ kind: "failed", reason }) })).result, "why");
+  expect(await why("token_limit")).toEqual([STOPPED_WHY]);
+  expect(await why("usage_unknown")).toEqual(["쓴 토큰을 셀 수 없어 멈췄어요. 고치던 것은 남지 않았고 저장소는 그대로예요."]);
+  expect([await why("output_limit"), await why("usage_credits")]).toEqual([[], []]);
+});
+
 // ---- 진입점 ----
 
 const ENV = { OLIVE_AUTHOR_AUTH: "subscription", OLIVE_MODEL_RELAY_URL: "http://203.0.113.7:8080", CLAUDE_CODE_OAUTH_TOKEN: TOKEN, HTTPS_PROXY: "http://203.0.113.9:3128" };
@@ -564,6 +623,7 @@ async function enter(env: Record<string, string | undefined> = {}, args: readonl
 test("진입점: 틀린 부탁에도 계약의 결과 하나를 표준 출력에 내고 0으로 끝난다", async () => {
   const { stdout, stderr, code } = await enter();
   expect([code, stderr]).toEqual([0, ""]);
+  for (const env of [{ OLIVE_AUTHOR_STOP_TOKENS: "", OLIVE_AUTHOR_GIT_NOTES: "" }, { OLIVE_AUTHOR_STOP_TOKENS: "1", OLIVE_AUTHOR_GIT_NOTES: "off" }]) expect(await enter(env)).toEqual({ stdout, stderr, code });
   const result = parseResult(JSON.parse(stdout), "result");
   expect(itemsOf(result, "reason")).toEqual(["repository_refused"]);
 });
@@ -580,6 +640,9 @@ test("진입점: 인자나 환경이 틀리면 130으로 끝나고, 까닭에 �
     [{ HTTPS_PROXY: undefined }, undefined, "환경 HTTPS_PROXY이(가) 없거나 틀렸다"],
     [{ NO_PROXY: "" }, undefined, "환경 NO_PROXY가 있다"],
     [{ no_proxy: "github.com" }, undefined, "환경 NO_PROXY가 있다"],
+    [{ OLIVE_AUTHOR_STOP_TOKENS: "0" }, undefined, "환경 OLIVE_AUTHOR_STOP_TOKENS이(가) 틀렸다"],
+    [{ OLIVE_AUTHOR_STOP_TOKENS: "1e5" }, undefined, "환경 OLIVE_AUTHOR_STOP_TOKENS이(가) 틀렸다"],
+    [{ OLIVE_AUTHOR_GIT_NOTES: "false" }, undefined, "환경 OLIVE_AUTHOR_GIT_NOTES이(가) 틀렸다"],
   ];
   const ends = await Promise.all(cases.map(([env, args]) => enter(env, args)));
   expect(ends).toEqual(cases.map(([, , reason]) => ({ stdout: "", stderr: `olive author: ${reason}\n`, code: 130 })));
@@ -607,7 +670,8 @@ test("진입점: 표준 입력을 기다리는 동안 끝내라는 신호가 오
 test("author.md의 프로필 표: 표의 칸만으로 만든 프로필을 실행기가 받는다", async () => {
   const values: Record<string, unknown> = {
     role: "code_author", revision: "author-r1", program: "/opt/olive/olive-author", argv: ["/opt/claude/claude", "/work", "/olive/link"], cwd: "/tmp",
-    env: { OLIVE_AUTHOR_AUTH: "subscription" }, credentialEnv: "CLAUDE_CODE_OAUTH_TOKEN", stdin: "brief", artifact: "bytes",
+    // homelab은 끈 스위치도 빈 글로 싣는다.
+    env: { OLIVE_AUTHOR_AUTH: "subscription", OLIVE_AUTHOR_STOP_TOKENS: "", OLIVE_AUTHOR_GIT_NOTES: "on" }, credentialEnv: "CLAUDE_CODE_OAUTH_TOKEN", stdin: "brief", artifact: "bytes",
   };
   const table = (await readText("src/author/author.md")).split("| 프로필의 칸 | 값 |")[1]!.split("\n\n")[0]!;
   const names = [...table.matchAll(/^\| `(\w+)` \|/gm)].map((match) => match[1]!);

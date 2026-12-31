@@ -45,6 +45,10 @@ export type Failure =
   | "output_limit"
   // 계정의 추가 과금이 켜져 있다.
   | "usage_credits"
+  // 흐름에서 센 입력이 정해 둔 상한을 넘었다.
+  | "token_limit"
+  // 상한이 있는데 응답의 입력을 셀 수 없다. 세지 못한 채 두면 상한이 듣지 않는다.
+  | "usage_unknown"
   // 모델의 출력에 자격이 들어 있다.
   | "credential_in_output";
 
@@ -208,6 +212,12 @@ export class AuthorStream {
   private answered = false;
   // 한 응답의 도구 부름마다 같은 ID로 assistant 줄이 온다. ID가 빠지면 응답 수만 모른다.
   private responseIds: Set<string> | null = new Set();
+  // 응답마다 한 번 더한 입력, 캐시 쓰기, 캐시 읽기. 하나라도 세지 못하면 null이다.
+  // 출력은 세지 못한다: 이 줄의 output_tokens는 응답이 시작될 때 자리만 채운 값이다. 도우미 모델과 대화 압축의 요청은 줄이 오지 않는다.
+  private counted: number | null = 0;
+  // 출력 도구를 부른 마지막 응답과, 그 부름의 ID.
+  private finishing: string | null = null;
+  private readonly outputCalls = new Set<unknown>();
   private result: Json | null = null;
   // 마지막 assistant 줄의 오류와 끝난 까닭. result에 없는 칸을 여기서 채운다.
   private error: Json = {};
@@ -216,7 +226,8 @@ export class AuthorStream {
   private refusal = false;
   private resetsAt: number | null = null;
 
-  constructor(private readonly expected: Expected) {}
+  // stopTokens가 null이면 어떤 줄이 와도 토큰 때문에 멈추지 않는다.
+  constructor(private readonly expected: Expected, private readonly stopTokens: number | null = null) {}
 
   push(line: string): void {
     if (this.halt !== null || line.trim() === "") return;
@@ -235,6 +246,7 @@ export class AuthorStream {
     // result는 턴의 마지막 줄이다. 뒤에 턴이 이어지면 앞의 result는 끝이 아니고, 그 줄의 모델은 앞의 출력을 쓴 모델이 아니다.
     if (this.result !== null && (type === "assistant" || type === "user")) return this.fail("invalid_stream");
     if (type === "assistant") this.pushAssistant(event);
+    else if (type === "user") this.pushUser(event);
     else if (type === "result") {
       if (this.result !== null) return this.fail("invalid_stream");
       this.result = event;
@@ -247,11 +259,17 @@ export class AuthorStream {
   }
 
   // usage는 주 모델의 턴만 센다. 새 세션 하나로 끝나는 작성은 modelUsage에 도우미 모델까지 누적된다.
+  // 상한이 있으면 흐름에서 센 입력을 함께 준다. 결과의 입력(used에서 output을 뺀 값)과 다르면 세는 법이 어긋난 것이다.
   usage(): RoleUsage | null {
-    if (this.result === null || this.result.session_id !== this.expected.sessionId || (this.halt?.kind === "failed" && this.halt.reason === "invalid_stream")) return null;
+    if (this.halt?.kind === "failed" && this.halt.reason === "invalid_stream") return null;
     const responses = this.responseIds?.size || null;
+    const counted = this.stopTokens === null ? {} : { counted: this.counted };
+    if (this.result === null || this.result.session_id !== this.expected.sessionId) {
+      // 우리가 끝내면 마지막 결과가 오지 않는다. 흐름에서 센 입력만 알고 출력은 모른다.
+      return this.stopTokens === null || responses === null ? null : { used: this.counted, responses, output: null, ...counted };
+    }
     const models = Object.values(record(this.result.modelUsage));
-    if (models.length === 0) return { used: null, responses, output: null };
+    if (models.length === 0) return { used: null, responses, output: null, ...counted };
     let used: number | null = 0;
     let output: number | null = 0;
     for (const model of models) {
@@ -259,7 +277,7 @@ export class AuthorStream {
       used = sumCounts(used, row.inputTokens, row.cacheCreationInputTokens, row.cacheReadInputTokens, row.outputTokens);
       output = sumCounts(output, row.outputTokens);
     }
-    return { used, responses, output };
+    return { used, responses, output, ...counted };
   }
 
   // 출력이 모두 오고 프로세스가 끝난 뒤에 부른다. ok는 0으로 끝났다는 뜻이다.
@@ -338,19 +356,47 @@ export class AuthorStream {
   private pushAssistant(event: Json): void {
     const message = record(event.message);
     const content: readonly unknown[] = Array.isArray(message.content) ? message.content : [];
+    let works = false;
+    let outputs = false;
     for (const block of content) {
       // server_tool_use, mcp_tool_use처럼 tool_use로 끝나는 것은 모두 도구 부름이다.
       if (!isRecord(block) || typeof block.type !== "string" || !block.type.endsWith("tool_use")) continue;
       if (block.name !== OUTPUT_TOOL && !(TOOLS as readonly unknown[]).includes(block.name)) return this.stop("tool_use");
+      if (block.name === OUTPUT_TOOL) {
+        outputs = true;
+        this.outputCalls.add(block.id);
+      } else works = true;
     }
+    const id = typeof message.id === "string" && message.id !== "" ? message.id : null;
     // 지어낸 오류 줄은 까닭을 읽으려고 지나 보내되 모델의 답으로 치지 않는다.
     if (sameModel(message.model, this.expected.model)) {
       this.answered = true;
-      if (typeof message.id !== "string" || message.id.length === 0) this.responseIds = null;
-      else this.responseIds?.add(message.id);
+      if (id === null) this.counted = this.responseIds = null;
+      else if (this.responseIds !== null && !this.responseIds.has(id)) {
+        this.responseIds.add(id);
+        const { input_tokens, cache_creation_input_tokens, cache_read_input_tokens } = record(message.usage);
+        this.counted = sumCounts(this.counted, input_tokens, cache_creation_input_tokens, cache_read_input_tokens);
+      }
     } else if (message.model !== SYNTHETIC_MODEL) return this.stop("model");
     if (event.error !== undefined) this.error = event;
     if (["api_error", "api_error_status", "api_error_code"].some((key) => event[key] !== undefined && event[key] !== null)) this.detail = event;
     if (message.stop_reason !== undefined && message.stop_reason !== null) this.stopReason = message.stop_reason;
+    if (outputs) this.finishing = id;
+    // 함정: 도구의 결과를 기다렸다 멈추면 늦다. Claude Code는 응답이 다 오기 전에도 도구를 돌리고, 마지막 결과를 적자마자 다음 요청을 보낸다.
+    // 그래서 작업 도구를 먼저 부르고 출력 도구를 나중에 부르는 응답은 출력을 보기 전에 멈춘다. 이 흐름에는 응답이 끝났다는 줄이 없다.
+    if (works && !(outputs || (id !== null && id === this.finishing))) this.checkLimit();
+  }
+
+  // 출력 도구가 거절되면 Claude Code가 응답을 새로 연다. 끝낸 일이 아니므로 넘었으면 여기서 멈춘다.
+  private pushUser(event: Json): void {
+    const { content } = record(event.message);
+    if (!Array.isArray(content)) return;
+    if (content.some((block) => isRecord(block) && block.type === "tool_result" && block.is_error === true && this.outputCalls.has(block.tool_use_id))) this.checkLimit();
+  }
+
+  private checkLimit(): void {
+    if (this.stopTokens === null) return;
+    if (this.counted === null) this.fail("usage_unknown");
+    else if (this.counted > this.stopTokens) this.fail("token_limit");
   }
 }

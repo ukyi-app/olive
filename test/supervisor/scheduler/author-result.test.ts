@@ -135,6 +135,7 @@ test("바꿀 것 없음, 되물음, 실패는 묶음을 읽지 않고, 실패는
     [{ outcome: "completed", stage: "collect", reason: "no_changes" }, { state: "no_changes" }],
     [{ outcome: "needs_input", stage: "author", reason: "needs_input", words: ["어느 파일인가?", "README"] }, { state: "needs_input", words: ["어느 파일인가?", "README"] }],
     [{ outcome: "failed", stage: "collect", reason: "protected_path", file: 2, rule: ".github/**" }, { state: "failed", stage: "collect", reason: "protected_path", details: { file: "2", rule: ".github/**" }, words: [] }],
+    [{ outcome: "failed", stage: "author", reason: "token_limit", why: "정해 둔 토큰 상한에 닿아 멈췄어요." }, { state: "failed", stage: "author", reason: "token_limit", details: { why: "정해 둔 토큰 상한에 닿아 멈췄어요." }, words: [] }],
     [{ outcome: "failed", stage: "author", reason: "cannot_do", words: ["권한이 없다"] }, { state: "failed", stage: "author", reason: "cannot_do", details: {}, words: ["권한이 없다"] }],
   ];
   for (const [ending, expected] of ends) expect(change({ ending, claimed: null })).toEqual({ answer: expected as never, asked: [] });

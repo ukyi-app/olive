@@ -42,7 +42,8 @@ export const BUILTIN_PLUGINS = [
 // 함정: 막은 폴더 아래의 허용은 듣지 않는다. 작업 폴더와 TMPDIR은 이 폴더들 밖에 둔다.
 export const LOOSE_DIRS = ["/home", "/root", "/tmp", "/var", "/opt", "/run", "/mnt"] as const;
 
-export function authorSettings(paths: SettingsPaths): string {
+// gitNotes가 거짓이면 Claude Code가 저절로 붙이는 git 안내와 커밋 표시 안내를 뺀다. 작업 폴더는 git 저장소가 아니고 커밋은 이 실행의 일이 아니다.
+export function authorSettings(paths: SettingsPaths, gitNotes = true): string {
   // join이 '..'을 접으므로 받은 그대로도 본다.
   assertRulePaths([paths.tmp]);
   const hidden = [paths.config, messagingSocketDir(paths.tmp), ...paths.hidden];
@@ -66,5 +67,6 @@ export function authorSettings(paths: SettingsPaths): string {
       blockReadsOutsideWorkingDirectories: true,
       deny: hidden.flatMap((path) => [`Read(/${path}/**)`, `Edit(/${path}/**)`]),
     },
+    ...(gitNotes ? {} : { includeGitInstructions: false, attribution: { commit: "", pr: "" } }),
   });
 }

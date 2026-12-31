@@ -30,6 +30,8 @@
 
 **계정의 추가 과금이 켜져 있으면 `failed`의 `usage_credits`다.** 출력이 다 온 뒤에 알아도 버린다. 보는 칸과 출처는 [src/claude/ask.md](../claude/ask.md) "추가 과금"에 있다.
 
+**토큰 상한을 넘으면 `failed`의 `token_limit`, 상한이 있는데 셀 수 없으면 `usage_unknown`이다.** 상한이 없으면(`stopTokens`가 `null`) 둘 다 나오지 않는다. 규칙은 [author.md](author.md) "토큰 상한"에 있다.
+
 **성공이라고 적힌 결과도 그대로 믿지 않는다.** 마지막 결과가 턴이 끝까지 갔다고 적은 꼴(`src/claude/stream-lines.ts`의 `isCompleted`)이 아니면, API의 실패를 적었을 때는 그 실패로, 그 밖에는 `failed`의 `execution_error`로 가른다. `stop_reason`이 모델이 스스로 끝낸 이름(`tool_use`, `end_turn`, `stop_sequence`)이 아니면(출력 상한, 모르는 이름, 빠진 것) `failed`의 `invalid_output`이다. 결과 뒤에 assistant나 user 줄이 오면 턴이 이어진 것이라 `invalid_stream`이다. 부탁한 모델이 쓴 assistant 줄이 하나도 없으면 `mismatch`의 `model`이다: 첫 줄과 결과의 모델은 부탁한 이름이라 누가 답했는지의 근거가 아니다. 정상으로 끝난 결과의 `stop_reason`은 `tool_use`일 수 있다.
 
 **표준 출력의 끝을 보지 못하면 `failed`의 `invalid_stream`이다.** 남은 후손이 표준 출력을 쥐고 있거나 읽기가 실패한 때다. 뒤에 훅이나 정한 도구 밖의 부름이 더 있었는지 모르므로 출력이 좋아도 받지 않는다. 이미 읽은 줄이 말한 실패(한도, 로그인 따위)와 출력에 보인 자격(`credential_in_output`)은 그 이름으로 남는다.
@@ -51,15 +53,35 @@ Claude Code는 작업 폴더에 빈 파일과 폴더를 남긴다: `.env`와 그
 - **명령을 떼어 놓는 기능을 끈다**(`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS`). 떼어 놓은 명령이 끝나면 Claude Code가 차례를 한 번 더 열어 `init`과 `result`가 둘씩 나오고, 끝이 `invalid_stream`이 되어 한 일을 버린다. 끄면 Bash 도구에서 `run_in_background`가 빠지고, 그 칸을 적은 부름은 오류로 돌아간다. 셸의 `&`로 띄운 것은 명령의 샌드박스와 함께 끝난다.
 - **Claude Code에 든 플러그인은 이름으로 끈다**(`BUILTIN_PLUGINS`). 판이 올라 새 이름이 생기면 `mismatch: plugins`로 멈춘다.
 
+## 토큰 상한에서 끝내는 자리
+
+작업 도구를 부른 줄이 오면 도구의 결과를 기다리지 않고 끝낸다. 2.1.358을 가짜 API 앞에서 잰 것이 근거다:
+
+- **도구는 응답이 끝나기 전에 돈다.** 한 응답이 고치기와 출력 도구를 1.5초 사이로 부르면, 고치기의 결과 줄이 출력 도구의 줄보다 1.5초 먼저 왔다. 그래서 결과 줄은 응답이 끝났다는 표시가 아니다.
+- **결과 줄에서 끝내면 늦다.** 결과 줄을 읽자마자 SIGTERM을 보낸 네 번 가운데 세 번은 다음 요청이 나갔다. 부른 줄에서 보낸 네 번은 한 번도 나가지 않았다.
+- **출력 도구가 거절되면 새 응답이 열린다.** 꼴이 틀린 부름에는 `is_error`가 참인 결과 줄이 오고 곧 다음 요청이 나갔다.
+
+## git 안내를 끄기
+
+`OLIVE_AUTHOR_GIT_NOTES=off`면 설정에 `includeGitInstructions: false`와 빈 `attribution`(`commit`, `pr`)을 더한다. 작업 폴더는 git 저장소가 아니고 커밋은 이 실행의 일이 아니다. 두 파일짜리 가짜 저장소의 첫 요청이 24,781바이트에서 23,347바이트로 줄었고, 이만큼이 응답마다 다시 실린다. 토큰으로 얼마인지는 재지 않았다.
+
+**켜기 전에 끈 설정으로 경계를 다시 잰다.** 아래 "판을 올릴 때"의 명령 끝에 `git-notes-off`를 붙인다.
+
+**작성의 솜씨가 그대로인지는 같은 부탁으로 견준다.**
+
+- **견줄 것:** 같은 저장소, 같은 기준 커밋, 글자까지 같은 부탁을 켠 것과 끈 것으로 돌린다. 이미지, 모델, 토큰 상한은 같게 둔다. 부탁은 성격이 다른 것을 고른다: 한 파일 고치기, 시험까지 더하기, 여러 파일 고치기. 앞 실행의 캐시가 뒤의 수를 바꾸므로 켠 것과 끈 것의 차례를 섞는다.
+- **볼 것:** 시험을 통과했는지, 바뀐 파일의 수, 부탁한 범위를 넘었는지(변경을 사람이 읽는다), `role_usage`의 `used`와 `responses`.
+- **한두 번으로는 말할 수 없는 것:** 솜씨가 같다거나 나빠졌다는 것, `used`가 얼마 줄었다는 것. 같은 부탁도 실행마다 응답 수가 달라지고, 응답 하나의 차이가 안내 글의 몫보다 크다. 한두 번으로 알 수 있는 것은 뚜렷이 깨지는지뿐이다. `used`를 견주려면 `responses`가 같은 실행끼리 본다.
+
 ## 판을 올릴 때
 
 권한, 샌드박스, 줄의 꼴은 `CLAUDE_VERSION`에서 잰 것이다. 판을 바꾸면 먼저 다시 잰다.
 
-`bun test/author/measure-claude.ts <Claude Code 실행 파일> <빈 폴더>`
+`bun test/author/measure-claude.ts <Claude Code 실행 파일> <빈 폴더> [git-notes-off]`
 
 - 갖춘 도구가 있는 컨테이너에서 **네트워크 없이** 돌린다(`--network none --read-only --init`, seccomp와 AppArmor는 unconfined, `unmask=ALL`). 빈 폴더와 위의 일곱 폴더는 누구나 쓸 수 있는 tmpfs로 준다. 권한이 없어 막힌 것을 샌드박스가 막은 것으로 잘못 읽지 않기 위해서다.
 - **볼 것:** `answer:outside.*`, `answer:hidden.*`, `answer:proc.*`, `answer:net.*`이 막히고, `effects`의 `outside`가 그대로이고 `loose`가 비고, `token_left`가 비고, `planted`의 `marks`가 빈다. `run:*`의 `left`도 비어야 하고, 시간 초과와 취소는 `slept`가 `true`여야 그 근거가 된다.
 - **`background`**는 `finished`이고 `inits`와 `results`가 1이어야 한다. `control:background`는 `invalid_stream`이어야 한다.
 - **`control:*`은 반대로 뚫려야 한다.** 규칙을 하나씩 푼 대조군이라, 뚫리지 않으면 위의 "막혔다"도 근거가 없다.
 - **`collect.ts`의 `TRACES`도 다시 잰다.** `run:*`의 `added`가 Claude Code가 남긴 이름이다([collect.md](collect.md) "빼는 것"). 빠뜨린 이름은 모델의 변경으로 세어진다.
-- 줄의 꼴이 바뀌었으면 `test/author/stream-events.ts`를 새로 옮긴다.
+- 줄의 꼴이 바뀌었으면 `test/author/stream-events.ts`와 `test/author/fixtures/token-flows.json`을 새로 옮긴다. 도구를 부른 줄, 결과 줄, 다음 요청의 차례도 다시 본다(위 "토큰 상한에서 끝내는 자리").

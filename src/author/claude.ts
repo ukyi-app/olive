@@ -10,6 +10,7 @@ import { relayUrlFrom } from "../diagnosis/settings.ts";
 import { authorSettings, LOOSE_DIRS, rulePathOk, writeRule } from "./claude-settings.ts";
 import { AuthorStream, OUTPUT_SCHEMA, type StreamEnd, TOOLS } from "./claude-stream.ts";
 import { AUTHOR_MODEL } from "./model.ts";
+import type { AuthorSwitches } from "./switches.ts";
 
 // 권한, 샌드박스, 줄의 꼴을 이 판에서 쟀다. 바꾸면 다시 잰다(claude.md).
 export const CLAUDE_VERSION = "2.1.358";
@@ -26,7 +27,7 @@ export interface AuthorLimits {
 
 export const AUTHOR_LIMITS: AuthorLimits = { totalMs: 30 * 60_000, graceMs: 3_000, lineBytes: 1024 * 1024, outputBytes: 16 * 1024 * 1024 };
 
-export interface AuthorOptions {
+export interface AuthorOptions extends AuthorSwitches {
   readonly claudeBin: string;
   // 원본을 푼 폴더. 모델이 쓸 수 있는 곳은 여기뿐이다.
   readonly workspace: string;
@@ -203,7 +204,7 @@ export async function runAuthor(options: AuthorOptions): Promise<AuthorEnd> {
     return notStarted("state_dir_failed");
   }
   const sessionId = crypto.randomUUID();
-  const argv = authorArgv({ workspace, sessionId, settings: authorSettings({ config, tmp, hidden: options.hidden }) });
+  const argv = authorArgv({ workspace, sessionId, settings: authorSettings({ config, tmp, hidden: options.hidden }, options.gitNotes) });
   const env = authorEnv({ home, config, tmp, token: auth.token, relayUrl });
   const input = `${options.prompt.instruction}\n${questionInput(options.prompt.request, options.prompt.now)}`;
   const others = Object.entries(env).flatMap(([name, value]) => (name === CREDENTIAL_ENV ? [] : [value]));
@@ -232,7 +233,7 @@ export async function runAuthor(options: AuthorOptions): Promise<AuthorEnd> {
   const abort = () => stop({ kind: "cancelled" });
   signal.addEventListener("abort", abort, { once: true });
 
-  const stream = new AuthorStream({ model: AUTHOR_MODEL, version: CLAUDE_VERSION, sessionId });
+  const stream = new AuthorStream({ model: AUTHOR_MODEL, version: CLAUDE_VERSION, sessionId }, options.stopTokens);
   const reader = child.stdout.getReader();
   const read = readLines(reader, limits, (line) => {
     // 멈추기로 한 뒤의 줄은 판정을 바꾸지 않는다.
