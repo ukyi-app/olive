@@ -4,9 +4,10 @@ import { fetchRelay } from "../../src/diagnosis/relay-client.ts";
 import { adviceFor, buildQuery, COUNT_VALUES_MAX, failureKey, KUBE_PATHS, LOG_PIPES_MAX, LONG_STEP_SECONDS, LONG_WINDOW_SECONDS, meaningOf, METRICS_QUERY_MAX_BYTES, MIN_STEP_SECONDS, PHRASE_TOOL, QUERY_MAX_BYTES, readAnswer, REPEAT_SIZE_MAX, ROUTE_NAMES, type RouteName, ROUTES, toMaterial, TOOLS, WITHHELD_MARK } from "../../src/diagnosis/relay-routes.ts";
 import { SYSTEM_PROMPT } from "../../src/diagnosis/prompt.ts";
 import { relayUrlFrom } from "../../src/diagnosis/settings.ts";
-import { WITHHELD_MARK as RELAY_WITHHELD_MARK } from "../../src/observation/facts.ts";
+import { createFactsView, WITHHELD_MARK as RELAY_WITHHELD_MARK } from "../../src/observation/facts.ts";
 import { imageText } from "../../src/observation/image-tag.ts";
 import * as relayLimits from "../../src/observation/metricsql.ts";
+import { redact } from "../../src/observation/redact.ts";
 import type { Failure as RelayFailure } from "../../src/observation/relay.ts";
 import { parseRequest, QUERY_MAX_BYTES as RELAY_QUERY_MAX_BYTES, type Refusal } from "../../src/observation/request.ts";
 import { apiVersionOf, RESOURCES } from "../../src/observation/resources.ts";
@@ -235,6 +236,21 @@ test("지시문이 알리는 태그의 표시는 중계가 내는 꼴이다", ()
   // 중계가 다시 뜨면 같은 태그도 표시가 달라지고, 태그의 표시도 texts에 든다.
   expect(SYSTEM_PROMPT).toMatch(/^- 이미지의 \[tag-withheld:값\].*달라도 배포가 바뀌었다고 확정하지 말고 digest가 있으면 함께 본다/m);
   expect(SYSTEM_PROMPT).toContain("texts는 [withheld]와 [tag-withheld]로 바꾼 글의 수");
+});
+
+test("지시문이 알리는 디스크 묶음의 질의는 homelab이 내는 지표를 묻고, 중계는 그 질의를 받고 묶음의 이름을 남긴다", () => {
+  // homelab 저장소의 host/disk-monitor/collect.py가 내는 이름의 사본. 그쪽 이름이 바뀌어도 이 시험은 모른다.
+  const emitted = ["bytes", "measured_timestamp_seconds", "present", "success", "duration_seconds"].map((name) => `homelab_disk_group_${name}`);
+  // 한글 사이에 낀 ASCII 덩어리가 질의다.
+  const queries = (SYSTEM_PROMPT.match(/[\x21-\x7e][\x20-\x7e]*/g) ?? []).filter((text) => text.includes("homelab_disk")).map((text) => text.trim());
+  const named = queries.flatMap((query) => query.match(/homelab_disk\w*/g) ?? []);
+  expect(named.filter((name) => !emitted.includes(name))).toEqual([]);
+  expect(named).toEqual(expect.arrayContaining(["homelab_disk_group_bytes", "homelab_disk_group_success"]));
+  expect(queries.filter((query) => query.includes("offset 1d"))).not.toEqual([]);
+  for (const name of ["metrics_query", "metrics_query_range"] as const) for (const query of queries) expect([name, query, asked(name, { query }, false).key]).toEqual([name, query, "ok"]);
+
+  const labels = { __name__: "homelab_disk_group_bytes", name: "home" };
+  expect(createFactsView(redact, "metrics").mask(labels, "Signal").value).toEqual(labels);
 });
 
 test("로그 조회의 설명과 줄이라는 안내는 _time을 함께 고르게 한다", () => {
