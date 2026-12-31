@@ -25,6 +25,7 @@ import { parseResult } from "../../src/contract/v1/result.ts";
 import { parseProfile } from "../../src/executor/runtime.ts";
 import { scanText } from "../../src/secret-scan/scan.ts";
 import { publicRisk } from "../../src/supervisor/frontdoor/public-check.ts";
+import { authorChange } from "../../src/supervisor/scheduler/author-result.ts";
 import { readText, root as repo } from "../files.ts";
 import { EMAIL, GITHUB_TOKEN } from "../secret-scan/plants.ts";
 import { makePki } from "../transport/certs.ts";
@@ -295,12 +296,17 @@ test("남은 자식: 잠깐 남았다가 끝나면 기다렸다가 잇는다", a
   expect<unknown>((await go({ leftover: async () => (++looks <= 3 ? 1 : 0) })).end).toEqual(["completed", "output", undefined]);
 });
 
+const STOPPED_WHY = "정해 둔 토큰 상한에 닿아 멈췄어요. 변경은 만들지 않았고 저장소는 그대로예요. 부탁을 더 작게 나눠 새로 부탁해 주세요.";
+const UNCOUNTED_WHY = "쓴 토큰을 셀 수 없어 멈췄어요. 변경은 만들지 않았고 저장소는 그대로예요.";
+
 // 끝나는 길마다 마지막 단계가 지난 뒤에만 프로세스나 파일이 남는다.
 const PATHS: readonly [string, "author" | "collect" | "verify", Partial<Steps>, string[]][] = [
   ["통과", "verify", {}, ["completed", "output"]],
   ["바뀐 것 없음", "collect", { collect: async () => ({ state: "no_changes", skipped: SKIPPED }) }, ["completed", "collect", "no_changes"]],
   ["되묻기", "author", { author: finished({ status: "needs_input", question: "어느 쪽?", options: ["가", "나"] }) }, ["needs_input", "author", "needs_input"]],
   ["시간 초과", "author", { author: async () => ({ kind: "timed_out" }) }, ["failed", "author", "timed_out"]],
+  ["토큰 상한", "author", { author: async () => ({ kind: "failed", reason: "token_limit" }) }, ["failed", "author", "token_limit"]],
+  ["세지 못한 토큰", "author", { author: async () => ({ kind: "failed", reason: "usage_unknown" }) }, ["failed", "author", "usage_unknown"]],
 ];
 const DIRTY: readonly [string, Partial<Record<"leftover" | "clear", () => Promise<never>>>, string, string][] = [
   ["남은 프로세스", { leftover: async () => 1 as never }, "processes", "author_running"],
@@ -322,6 +328,11 @@ test.each(PATHS.flatMap(([path, last, change, end]) => DIRTY.map(([name, broken,
     const failed = before[0] === "failed";
     expect([end, saved, left]).toEqual([failed ? before : ["failed", stage, reason], null, ["state"]]);
     expect([itemsOf(result, "cleanup"), itemsOf(result, "model")]).toEqual([failed ? [reason] : [], []]);
+    // 본체가 받는 답에는 두 칸이 나란히 간다. 치우지 못했다는 cleanup 옆에서 why가 남은 것이 없다고 하면 거짓이다.
+    const why = { token_limit: STOPPED_WHY, usage_unknown: UNCOUNTED_WHY }[before[2]!];
+    const { details } = authorChange(result, "run", null, { read: () => ({ status: "unknown" }) as never }) as { details: Record<string, string> };
+    expect(details).toEqual(failed ? ({ why, cleanup: reason } as never) : {});
+    expect(details.why ?? "").not.toMatch(/남지|남은|비웠|지웠|버렸/);
   },
   10_000,
 );
@@ -574,7 +585,6 @@ async function spending(over: Partial<RoleOptions>, last: Step[] = []) {
   }, { claudeBin, ...over });
   return { ...ran, wrote, ms: Date.now() - began, settings: (JSON.parse(readFileSync(notes, "utf8")) as Started).argv.at(-1)! };
 }
-const STOPPED_WHY = "정해 둔 토큰 상한에 닿아 멈췄어요. 고치던 것은 남지 않았고 저장소는 그대로예요. 부탁을 더 작게 나눠 새로 부탁해 주세요.";
 
 test("토큰 상한: 넘으면 묶음 없이 멈추고, 까닭의 한 줄과 센 수를 싣고, 고치던 것이 있던 작업 볼륨을 비운다", async () => {
   const { result, end, work, saved, left, wrote, ms } = await spending({ stopTokens: 100 }, [{ hang: "polite" }]);
@@ -604,7 +614,7 @@ test("토큰 상한이 없으면 결과가 바이트까지 그대로이고, 있�
 test("토큰을 셀 수 없어 멈춘 것과 상한에 닿은 것만 까닭의 한 줄을 싣는다", async () => {
   const why = async (reason: "usage_unknown" | "token_limit" | "output_limit" | "usage_credits") => itemsOf((await go({ author: async () => ({ kind: "failed", reason }) })).result, "why");
   expect(await why("token_limit")).toEqual([STOPPED_WHY]);
-  expect(await why("usage_unknown")).toEqual(["쓴 토큰을 셀 수 없어 멈췄어요. 고치던 것은 남지 않았고 저장소는 그대로예요."]);
+  expect(await why("usage_unknown")).toEqual([UNCOUNTED_WHY]);
   expect([await why("output_limit"), await why("usage_credits")]).toEqual([[], []]);
 });
 

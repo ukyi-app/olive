@@ -209,9 +209,10 @@ async function source({ repository, base_commit, base_tree }: AuthorRequest, fol
 }
 
 // 이름만으로는 무엇을 하면 되는지 모르는 끝의 한 줄. 상한의 숫자는 적지 않는다: 관리자가 정하는 값이고 답에 나갈 것이 아니다.
+// 고치던 것이 지워졌다고 말하지 않는다: 정리보다 먼저 정하는 글이고, 정리에 실패한 끝에도 그대로 실린다.
 const WHY: Partial<Record<Failure, string>> = {
-  token_limit: "정해 둔 토큰 상한에 닿아 멈췄어요. 고치던 것은 남지 않았고 저장소는 그대로예요. 부탁을 더 작게 나눠 새로 부탁해 주세요.",
-  usage_unknown: "쓴 토큰을 셀 수 없어 멈췄어요. 고치던 것은 남지 않았고 저장소는 그대로예요.",
+  token_limit: "정해 둔 토큰 상한에 닿아 멈췄어요. 변경은 만들지 않았고 저장소는 그대로예요. 부탁을 더 작게 나눠 새로 부탁해 주세요.",
+  usage_unknown: "쓴 토큰을 셀 수 없어 멈췄어요. 변경은 만들지 않았고 저장소는 그대로예요.",
 };
 
 function authored(end: AuthorEnd): AuthorOutput {

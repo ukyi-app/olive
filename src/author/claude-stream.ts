@@ -215,8 +215,8 @@ export class AuthorStream {
   // 응답마다 한 번 더한 입력, 캐시 쓰기, 캐시 읽기. 하나라도 세지 못하면 null이다.
   // 출력은 세지 못한다: 이 줄의 output_tokens는 응답이 시작될 때 자리만 채운 값이다. 도우미 모델과 대화 압축의 요청은 줄이 오지 않는다.
   private counted: number | null = 0;
-  // 출력 도구를 부른 마지막 응답과, 그 부름의 ID.
-  private finishing: string | null = null;
+  // 출력 도구를 부른 응답들과, 그 부름의 ID.
+  private readonly finishing = new Set<string | null>();
   private readonly outputCalls = new Set<unknown>();
   private result: Json | null = null;
   // 마지막 assistant 줄의 오류와 끝난 까닭. result에 없는 칸을 여기서 채운다.
@@ -381,10 +381,10 @@ export class AuthorStream {
     if (event.error !== undefined) this.error = event;
     if (["api_error", "api_error_status", "api_error_code"].some((key) => event[key] !== undefined && event[key] !== null)) this.detail = event;
     if (message.stop_reason !== undefined && message.stop_reason !== null) this.stopReason = message.stop_reason;
-    if (outputs) this.finishing = id;
+    if (outputs) this.finishing.add(id);
     // 함정: 도구의 결과를 기다렸다 멈추면 늦다. Claude Code는 응답이 다 오기 전에도 도구를 돌리고, 마지막 결과를 적자마자 다음 요청을 보낸다.
     // 그래서 작업 도구를 먼저 부르고 출력 도구를 나중에 부르는 응답은 출력을 보기 전에 멈춘다. 이 흐름에는 응답이 끝났다는 줄이 없다.
-    if (works && !(outputs || (id !== null && id === this.finishing))) this.checkLimit();
+    if (works && !(outputs || (id !== null && this.finishing.has(id)))) this.checkLimit();
   }
 
   // 출력 도구가 거절되면 Claude Code가 응답을 새로 연다. 끝낸 일이 아니므로 넘었으면 여기서 멈춘다.

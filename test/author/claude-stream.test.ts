@@ -206,10 +206,11 @@ test("출력: 칸이 틀리면 받지 않고, 선택지 밖에서 길이와 개�
 
 // 진짜 Claude Code 2.1.358이 가짜 API 앞에서 낸 흐름에서 판정에 쓰는 줄과 칸만 남겼다. 수는 가짜 API가 지어낸 것이다. 판을 올리면 다시 옮긴다.
 type Flow = keyof typeof FLOWS;
+const linesOf = (events: readonly object[]) => events.map((event) => JSON.stringify(event).replaceAll(SESSION, S).replaceAll("{MODEL}", AUTHOR_MODEL));
 // 상한 아래에서 줄을 멈출 때까지 넣는다. at은 멈춘 줄의 차례이고 끝까지 갔으면 null이다.
 function flow(name: Flow, stopTokens: number | null) {
   const stream = new AuthorStream({ model: AUTHOR_MODEL, version: "2.1.358", sessionId: S }, stopTokens);
-  const lines = FLOWS[name].map((event) => JSON.stringify(event).replaceAll(SESSION, S).replaceAll("{MODEL}", AUTHOR_MODEL));
+  const lines = linesOf(FLOWS[name]);
   const at = lines.findIndex((line) => (stream.push(line), stream.halt !== null));
   return { at: at < 0 ? null : at, halt: stream.halt, usage: stream.usage(), end: stream.finish(true) };
 }
@@ -222,7 +223,25 @@ test("도는 동안 센 입력이 마지막 결과의 입력과 같다: 보통 �
     { used: 58_441, responses: 5, output: 3_885, counted: 54_556 },
     { used: 83_177, responses: 7, output: 5_439, counted: 77_738 },
   ]);
-  for (const usage of seen) expect(usage!.counted).toBe(usage!.used! - usage!.output!);
+});
+
+// 마지막 결과의 입력을 more만큼 늘린 흐름. before는 그 줄을 넣기 직전에 센 입력이고, gap은 결과의 입력에서 센 입력을 뺀 값이다.
+function tally(name: Flow, more: number) {
+  const events = structuredClone(FLOWS[name]) as object[];
+  const { modelUsage } = events.at(-1) as { modelUsage: Record<string, { inputTokens: number }> };
+  modelUsage["{MODEL}"]!.inputTokens += more;
+  const stream = new AuthorStream({ model: AUTHOR_MODEL, version: "2.1.358", sessionId: S }, HUGE);
+  const lines = linesOf(events);
+  for (const line of lines.slice(0, -1)) stream.push(line);
+  const before = stream.usage()!.counted!;
+  stream.push(lines.at(-1)!);
+  const { used, output, counted } = stream.usage()!;
+  return { before, counted, gap: used! - output! - before };
+}
+
+test.each([["plain", 77_738], ["parallel", 54_556], ["output_last", 77_738]] as const)("센 입력은 마지막 결과를 보기 전에 정해지고, 결과의 입력이 다르면 그 차이가 드러난다: %s", (name, before) => {
+  expect(tally(name, 0)).toEqual({ before, counted: before, gap: 0 });
+  expect(tally(name, 1)).toEqual({ before, counted: before, gap: 1 });
 });
 
 test("상한이 없으면 얼마를 쓰든 멈추지 않고, 센 수를 싣지 않는다", () => {
@@ -252,6 +271,7 @@ const HALTS: readonly [string, readonly object[], number, string | null][] = [
   ["글만 있는 줄에서는 멈추지 않고 같은 응답의 도구에서 멈춘다", [spent("a", null), spent("a", "Edit")], 2, "token_limit"],
   ["출력 도구 뒤에 같은 응답이 작업 도구를 불러도 둔다", [spent("a", "StructuredOutput"), spent("a", "Edit")], -1, null],
   ["작업 도구가 먼저면 출력 도구를 보기 전에 멈춘다", [spent("a", "Edit"), spent("a", "StructuredOutput")], 1, "token_limit"],
+  ["출력한 응답이 둘이어도 앞 응답의 작업 도구를 둔다", [spent("a", "StructuredOutput"), spent("b", "StructuredOutput"), spent("a", "Edit")], -1, null],
   ["출력 뒤에 말만 더한 응답은 둔다", [spent("a", "StructuredOutput"), answered("a-StructuredOutput"), spent("b", null)], -1, null],
   ["출력 도구가 거절되면 새 응답을 열기 전에 멈춘다", [spent("a", "StructuredOutput"), answered("a-StructuredOutput", true)], 2, "token_limit"],
   ["넘은 뒤에 다시 일하면 멈춘다", [spent("a", "StructuredOutput"), answered("a-StructuredOutput"), spent("b", "Bash")], 3, "token_limit"],
