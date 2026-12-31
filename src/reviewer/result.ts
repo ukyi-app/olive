@@ -24,7 +24,7 @@ export interface Ending<R = Reviewed> {
   readonly file?: number | null;
   // 걸린 보호 목록의 글자.
   readonly rule?: string | null;
-  // 파일 시스템의 오류 코드, HTTP 상태, 비밀의 종류.
+  // 파일 시스템의 오류 코드, HTTP 상태, 비밀의 종류, 사용 한도가 풀리는 때(unix 초).
   readonly code?: string | null;
   // 리뷰어를 부른 뒤에만 있다.
   readonly reviewer?: Reviewer;

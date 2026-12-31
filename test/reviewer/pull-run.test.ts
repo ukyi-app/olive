@@ -353,7 +353,7 @@ test("결과 읽기: 다른 PR이나 다른 커밋의 결과, 앞뒤가 어긋�
 
 test("리뷰어의 실패와 취소: 까닭을 가르고 판정을 내지 않는다", async () => {
   for (const [review, end] of [
-    [async () => ({ kind: "stopped", reason: "rate_limit" }), ["failed", "reviewer", "rate_limit"]],
+    [async () => ({ kind: "stopped", reason: "rate_limit", resetsAt: null }), ["failed", "reviewer", "rate_limit"]],
     [async () => ({ kind: "answered", answer: encode(answerOf("0".repeat(64), "pass")) }), ["failed", "review", "other_bundle"]],
     [answers("pass", [finding({ from_line: 10, to_line: 10 })]), ["failed", "review", "pass_with_serious"]],
   ] satisfies [Steps["review"], string[]][]) expect((await go({ steps: { review } })).end).toEqual(end);

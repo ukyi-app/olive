@@ -23,14 +23,14 @@ export interface ReviewOptions extends Omit<AskOptions, "model" | "system" | "ma
   readonly material: Uint8Array;
 }
 export type ReviewStop = StopReason | "credential_in_answer";
-export type ReviewEnd = { readonly kind: "answered"; readonly answer: Uint8Array } | { readonly kind: "stopped"; readonly reason: ReviewStop };
+export type ReviewEnd = { readonly kind: "answered"; readonly answer: Uint8Array } | { readonly kind: "stopped"; readonly reason: ReviewStop; readonly resetsAt: number | null };
 
 export async function runReview({ material, ...options }: ReviewOptions): Promise<ReviewEnd> {
   // 자료는 늘 온전한 UTF-8이라 글로 바꿔도 표준 입력에는 같은 바이트가 간다. 영수증의 material_digest가 그 바이트를 가리킨다.
   const end = await askClaude({ ...options, model: REVIEW_MODEL, system: SYSTEM_PROMPT, material: Buffer.from(material).toString("utf8"), limits: REVIEW_LIMITS });
-  if (end.kind === "stopped") return { kind: "stopped", reason: end.reason };
+  if (end.kind === "stopped") return end;
   // 조각을 JSON의 이스케이프로 적거나 두 칸에 나눠 적으면 적힌 글에서는 보이지 않는다.
-  if ([[end.text], stringsIn(end.text)].some((texts) => echoesCredential(texts, options.auth.token))) return { kind: "stopped", reason: "credential_in_answer" };
+  if ([[end.text], stringsIn(end.text)].some((texts) => echoesCredential(texts, options.auth.token))) return { kind: "stopped", reason: "credential_in_answer", resetsAt: null };
   return { kind: "answered", answer: new TextEncoder().encode(end.text) };
 }
 

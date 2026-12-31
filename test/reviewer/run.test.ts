@@ -46,7 +46,7 @@ function optionsOf(over: Partial<RoleOptions> = {}, input: MaterialInput = INPUT
   };
 }
 
-const stops = (reason: ReviewStop): Steps["review"] => async () => ({ kind: "stopped", reason });
+const stops = (reason: ReviewStop): Steps["review"] => async () => ({ kind: "stopped", reason, resetsAt: null });
 const answers = (value: unknown): Steps["review"] => async () => ({ kind: "answered", answer: encode(value) });
 const verdict = (name: string, findings: readonly object[] = [], digest = INPUT.bundle_digest) => answers(selfAnswerOf(digest, name, findings));
 

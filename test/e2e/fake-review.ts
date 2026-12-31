@@ -1,5 +1,5 @@
 // 자체 리뷰 프로그램 대신 도는 고정 프로그램(종단 시험용). stdin의 부탁과 작업 폴더의 묶음을 읽어 그 묶음의 영수증을 낸다. 부탁의 글이 "통과"로 시작하면
-// 통과, "다른"으로 시작하면 다른 묶음의 지문을 적은 통과, "한도"로 시작하면 한도, 그 밖에는 지적 하나다. 묶음 파일은 시험의 띄우기가 대리 대신 써 둔다.
+// 통과, "다른"으로 시작하면 다른 묶음의 지문을 적은 통과, "한도"로 시작하면 한 시간 뒤에 풀리는 한도, 그 밖에는 지적 하나다. 묶음 파일은 시험의 띄우기가 대리 대신 써 둔다.
 // 공개 PR 리뷰의 부탁이면 실제 역할의 차례를 돌린다(fake-pull-review.ts).
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -38,7 +38,7 @@ const receipt = {
 const finding = { path: "README.md", side: "new", from_line: 1, to_line: 1, severity: "P1", title: "인사말이 틀렸다", detail: "DETAIL-TEXT", fix: "FIX-TEXT" } as const;
 const result = resultOf(
   request.request.startsWith("한도")
-    ? { outcome: "failed", stage: "reviewer", reason: "rate_limit" }
+    ? { outcome: "failed", stage: "reviewer", reason: "rate_limit", code: String(Math.floor(Date.now() / 1000) + 3_600) }
     : { outcome: "completed", stage: "output", reason: pass ? null : "changes_requested", reviewed: { receipt, bytes: new Uint8Array(Buffer.from(canonicalJson(receipt))), findings: pass ? [] : [finding], paths: ["README.md"] } },
 );
 process.stdout.write(JSON.stringify(withRoleUsage(result, { used: 9051, responses: 1, output: 840 })));
