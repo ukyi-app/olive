@@ -66,6 +66,7 @@ import { ROLE_POLICIES } from "../roles/policy.ts";
 import { type Answer, type AttachedWorkers, AUTHOR_ROLE, READER_ROLE, REVIEW_ROLE, type ToolConfig, type ToolPolicyPort, type ToolPorts } from "../scheduler/tools.ts";
 import { scanText } from "../../secret-scan/scan.ts";
 import { ledgerAnswers, ledgerPublicationRequests } from "../frontdoor/answers.ts";
+import { readPublicationAsk } from "../frontdoor/asked-publication.ts";
 import { type BlockedNotice, createBlockedNotice } from "../frontdoor/blocked-notice.ts";
 import { ledgerCandidates } from "../frontdoor/candidates.ts";
 import { readAskedPull } from "../frontdoor/pull-request.ts";
@@ -1639,6 +1640,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
             ledger,
             work: pullReview === null ? changeWork : pullPublicationWork(pullReviewReader(ledger, backend.backend), ledgerClock, changeWork),
             ...(changes ? { artifacts } : {}),
+            asked: (inputJobId, waitMs) => readPublicationAsk(source, inputJobId, waitMs),
             cardPaths,
             outputs: { ledger, gate: intake, current: currentLink, now: ledgerClock, random: deps.random },
             replyWaitMs: frontReplyWaitMs,

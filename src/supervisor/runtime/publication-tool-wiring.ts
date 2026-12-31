@@ -15,10 +15,10 @@ const NOT_OWN_INPUT: PublicationAnswer = Object.freeze({ outcome: "refused", too
 export function createPublicationWiring({ ledger, ...ports }: PublicationWiringDeps): Readonly<Record<typeof REQUEST_PUBLICATION, ToolHandler>> {
   const issued = new WeakSet<ToolCallFacts>();
   const tool = createPublicationTool({ ...ports, session: sessionPort(ledger, issued), stop: stopPort(ledger) });
-  const handler: ToolHandler = async (facts, args, waitedMs) => {
+  const handler: ToolHandler = async (facts, args, waitedMs, connected) => {
     if (facts.inputJobId === null) return NOT_OWN_INPUT;
     issued.add(facts);
-    return tool.call(facts, args, waitedMs);
+    return tool.call(facts, args, waitedMs, connected);
   };
   return Object.freeze({ [REQUEST_PUBLICATION]: handler });
 }

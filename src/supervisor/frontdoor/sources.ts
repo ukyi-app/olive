@@ -5,8 +5,8 @@
 // 부르는 쪽이 넘기는 것은 입력 ID와 취소·시한뿐이다. 참조·digest·세션·받는 콜백을 바깥에서 지정하는 길을 두지 않는다: 무엇을 물을지는
 // 장부의 근거(frontDoorInputSource)가 정한다.
 //
-// 운영 호출처는 둘이고 둘 다 조립(runtime/boot.ts)이 만든 요청기를 받는다. 세션 입력 송신기는 세션에 넣기 직전에, 공개 PR 리뷰의 접수
-// (pull-request.ts의 readAskedPull)는 관리자의 말과 도구의 인자를 견줄 때 부른다.
+// 운영 호출처는 셋이고 모두 조립(runtime/boot.ts)이 만든 요청기를 받는다. 세션 입력 송신기는 세션에 넣기 직전에, 공개 PR 리뷰의 접수
+// (pull-request.ts의 readAskedPull)는 관리자의 말과 도구의 인자를 견줄 때, 게시 도구(asked-publication.ts의 readPublicationAsk)는 새 PR 후보를 내기 직전에 부른다.
 // 부르는 쪽은 인증된 지금 세션과 입력 한 건을 묶고 전달 직전에 만료·잊음·세션 교체를 다시 본다. 기동·복원·입력 접수에서 부르지 않는다
 // (test/supervisor/frontdoor/sources.test.ts가 지킨다).
 import { isInputContent, limits, type SourceFetch, sourceDigestOf } from "../../contract/v2/index.ts";

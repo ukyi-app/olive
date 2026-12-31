@@ -107,6 +107,8 @@ test("환경이 없는 감독은 리뷰 실행기가 등록돼 있어도 답의 
 }, 240_000);
 
 const PUBLISH = ["request_publication", { ref: "$first" }];
+// 관리자가 이 말에서 PR을 부탁했다. 이 글이 없으면 통과한 변경도 나가지 않는다.
+const ASKED = "인사말을 고쳐서 PR로 올려 줘";
 const linked = (s: Awaited<ReturnType<typeof scene>>) => s.sup.log.all().filter((e) => e.event === "publication_tool").map((e) => e.fields);
 
 test("두 영수증이 같은 묶음에 있는 변경만 후보 하나로 나가고, 같은 부름을 다시 해도 하나다. 리뷰가 없거나 통과가 아니거나 다른 묶음의 것이거나 검증이 없으면 까닭만 돌아온다", async () => {
@@ -126,7 +128,11 @@ test("두 영수증이 같은 묶음에 있는 변경만 후보 하나로 나가
   expect(await refused([ask("다른 묶음의 영수증"), RESULT, ASK_REVIEW, RESULT, PUBLISH])).toMatchObject({ outcome: "refused", reason: "review_rejected" });
   expect(await refused([ask("실패하는 부탁"), RESULT, PUBLISH])).toMatchObject({ outcome: "refused", reason: "not_changed" });
 
-  const input = await s.sup.front.submit([ask("통과할 인사말"), RESULT, ASK_REVIEW, RESULT, PUBLISH, PUBLISH, SAY]);
+  // 모든 것이 통과했지만 관리자의 말에 PR 부탁이 없다. 까닭은 기록에서 이름으로 셀 수 있다.
+  expect(await refused([ask("통과할 인사말"), RESULT, ASK_REVIEW, RESULT, PUBLISH])).toEqual({ ...no("pr_not_asked"), detail: null });
+  expect(s.sup.log.all().filter((e) => e.event === "tool_call" && e.fields.answer === "refused:pr_not_asked")).toMatchObject([{ fields: { kind: "answer", tool: "request_publication", outcome: "written" } }]);
+
+  const input = await s.sup.front.submit([ask("통과할 인사말"), RESULT, ASK_REVIEW, RESULT, PUBLISH, PUBLISH, SAY], ASKED);
   expect(await s.said(input.jobId)).toBe("답: ok");
   const bundle = s.writing.file("bundle.bin");
   const ours = s.runs().filter((run) => run.role === "code_author");
@@ -135,12 +141,13 @@ test("두 영수증이 같은 묶음에 있는 변경만 후보 하나로 나가
   expect(Buffer.compare(await s.sup.front.bytesIn(s.published()[0]!), bundle)).toBe(0);
   expect(Buffer.from(bundle).toString("utf8")).not.toContain("역할 사용량:");
   expect(JSON.stringify([s.published(), modelResults(s.w)])).not.toContain("역할 사용량:");
+  expect(JSON.stringify(s.sup.log.all())).not.toContain("올려 줘");
 }, 180_000);
 
 test("확인 카드로 물을 파일이 든 변경: 켠 감독은 두 실행기에 표시를 싣고 그 묶음 그대로 후보를 낸다. 끈 감독은 실행기가 그런 묶음을 내도 변경으로 받지 않고 후보도 내지 않는다", async () => {
   const calls = [ask("통과할 규칙 글"), RESULT, ASK_REVIEW, RESULT, PUBLISH, SAY];
   const on = await scene({ changes: "publish", cardPaths: true });
-  const input = await on.sup.front.submit(calls);
+  const input = await on.sup.front.submit(calls, ASKED);
   expect(await on.said(input.jobId)).toBe("답: ok");
   expect([on.writing, on.reviewing].map((role) => JSON.parse(role.received()).card_paths)).toEqual(["on", "on"]);
   const bundle = on.writing.file("bundle.bin");
@@ -161,7 +168,7 @@ test("확인 카드로 물을 파일이 든 변경: 켠 감독은 두 실행기�
 test("고친 내용의 글을 켜도 자체 리뷰의 부탁은 칸과 값이 그대로이고 게시 후보는 묶음 그대로이며, 본체를 시키는 글은 작성 결과의 답 하나에만 있다", async () => {
   const s = await scene({ changes: "publish", notes: true });
   const brief = "통과할 설명 글";
-  const input = await s.sup.front.submit([ask(brief), RESULT, ASK_REVIEW, RESULT, PUBLISH, SAY]);
+  const input = await s.sup.front.submit([ask(brief), RESULT, ASK_REVIEW, RESULT, PUBLISH, SAY], ASKED);
   expect(await s.said(input.jobId)).toBe("답: ok");
   const bundle = s.writing.file("bundle.bin");
   expect(JSON.parse(s.reviewing.received())).toEqual({ format: "olive-review-request/v1", kind: "self_review", repository: SMOKE.repository, base_commit: PINNED.commit, base_tree: PINNED.tree, bundle_digest: sha256(bundle), request: brief });

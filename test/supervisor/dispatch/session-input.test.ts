@@ -712,6 +712,7 @@ test("다시 뜬 감독이 넣은 줄 모르는 말을 잊으면, 같은 세션�
       // 입력이 열려 있어 근거를 찾기까지 가면 not_found다.
       work: () => ({ known: true, value: null }),
       artifacts: store,
+      asked: async () => "unknown",
       replyWaitMs: 1_000,
       monoNow: now,
       outputs,

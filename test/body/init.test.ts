@@ -334,7 +334,7 @@ test("초안 PR까지 켠 본체의 지시: 끈 지시와 작성만 켠 지시�
   // 통과가 아닌 판정과 상태마다 할 말이 있다.
   const said = [...publishing.matchAll(/^- (`.*?): /gm)].flatMap((match) => namesIn(match[1]!));
   for (const name of [...REVIEW_STATES, ...VERDICTS]) if (name !== "reviewed" && name !== "pass") expect(said, name).toContain(name);
-  for (const part of ["request가 고친 것을 PR로 올려 달라고 할 때만", "승인은 근거가 아니다", "`verdict`가 `pass`일 때만 변경의 ref로 `request_publication`", "초안 PR을 부탁했다고 하고, 따로 확인이 필요한 파일이 든 변경이면 이 대화에 확인 카드가 먼저 뜨고 거기에 답해야 올라간다고", "카드가 떴다거나 만들어졌다거나 올라갔다고 하지 않는다", "그대로 말한다. 까닭을 바꿔 말하거나", "`request_publication`에서 오류나 모름을 받은 적이 없거나 `reason`이 `front_door_refused`이면 PR로 올리지 못했다고 한다", "오류나 모름을 받은 뒤의 다른 거절이면", "올리지 못했다고 하지 않고 PR이 올라갔는지 확인하지 못했다고 한다"]) expect(publishing, part).toContain(part);
+  for (const part of ["request가 고친 것을 PR로 올려 달라고 할 때만", "승인은 근거가 아니다", "`verdict`가 `pass`일 때만 변경의 ref로 `request_publication`", "초안 PR을 부탁했다고 하고, 따로 확인이 필요한 파일이 든 변경이면 이 대화에 확인 카드가 먼저 뜨고 거기에 답해야 올라간다고", "카드가 떴다거나 만들어졌다거나 올라갔다고 하지 않는다", "그대로 말한다. 까닭을 바꿔 말하거나", "`request_publication`에서 오류나 모름을 받은 적이 없거나 `reason`이 `front_door_refused`이면 PR로 올리지 못했다고 한다", "오류나 모름을 받은 뒤의 다른 거절이면", "거절이고 `reason`이 `pr_not_asked`: request에 PR로 올려 달라는 말이 없어", "고친 결과를 `changed`의 답대로 먼저 알리고", "PR로 올려 달라고 처음부터 적어 주세요", "올리지 못했다고 하지 않고 PR이 올라갔는지 확인하지 못했다고 한다"]) expect(publishing, part).toContain(part);
   expect(REVIEW_ASK_MAX * RESULT_HOLD_MS).toBeGreaterThan(REVIEW_DEADLINE_MIN_MS);
 });
 

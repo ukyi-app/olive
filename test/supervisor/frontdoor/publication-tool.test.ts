@@ -15,9 +15,11 @@ import { RULES_REVISION } from "../../../src/reviewer/instructions.ts";
 import { REVIEWER } from "../../../src/reviewer/model.ts";
 import { type Ending as ReviewEnding, resultOf as reviewResult } from "../../../src/reviewer/result.ts";
 import type { Receipt } from "../../../src/reviewer/review.ts";
+import { readPublicationAsk } from "../../../src/supervisor/frontdoor/asked-publication.ts";
 import type { FrontDoorLink } from "../../../src/supervisor/frontdoor/link.ts";
 import { REPOSITORY_PROTECTED } from "../../../src/supervisor/frontdoor/publication-judge.ts";
 import { createPublicationTool, PUBLICATION_HOLD_MS, type ChangeWork, type PublicationAnswer, type PublicationRefusal, type PublicationWork, type PullReviewWork } from "../../../src/supervisor/frontdoor/publication-tool.ts";
+import type { SourceRead } from "../../../src/supervisor/frontdoor/sources.ts";
 import { releaseResult } from "../../../src/supervisor/scheduler/result-release.ts";
 import { resultBody } from "../../../src/supervisor/scheduler/result-store.ts";
 import { ARTIFACT_MAX_BYTES, artifactRef, sha256Hex } from "../../../src/transport/artifact.ts";
@@ -92,7 +94,7 @@ function world(cardPaths?: boolean) {
   must(real.applyFrontDoorInput({ sender: "front-door", jobId: owner, requestDigest: digest("입력"), stopGeneration: 0, source: "admin", sourceRef: source, now: NOW }));
   const calls: string[] = [];
   // 끼워 넣는 것: unread는 읽지 못하는 장부 함수, written은 후보를 장부에 적은 직후에 부른다.
-  const hooks = { unread: "", written: () => {}, read: () => {}, admitting: () => {} };
+  const hooks = { unread: "", written: () => {}, read: () => {}, admitting: () => {}, asking: async () => {} };
   const ledger = new Proxy(real, {
     get(target, name) {
       const value = Reflect.get(target, name, target);
@@ -127,6 +129,18 @@ function world(cardPaths?: boolean) {
     },
   } as unknown as FrontDoorLink;
   const ref = id();
+  // 그 입력의 원문과, 요청기가 내준 바이트와 받은 시한. unread가 null이 아니면 원문 대신 그 답을 준다.
+  const said = { material: { v: 2, request: "인사말을 고쳐서 PR로 올려 줘", quoted: [] as string[], record: [] as string[] }, unread: null as SourceRead | null, lent: [] as Uint8Array[], waits: [] as [string, number | undefined][] };
+  const material = {
+    async read(inputJobId: string, options?: { readonly deadlineMs?: number }): Promise<SourceRead> {
+      said.waits.push([inputJobId, options?.deadlineMs]);
+      const bytes = new TextEncoder().encode(JSON.stringify(said.material));
+      await hooks.asking();
+      if (said.unread !== null) return said.unread;
+      said.lent.push(bytes);
+      return { kind: "complete", bytes };
+    },
+  };
   const state = {
     stopped: false,
     stopGeneration: 0,
@@ -143,6 +157,7 @@ function world(cardPaths?: boolean) {
     stop: () => ({ known: true, stopped: state.stopped }),
     work: () => ({ known: true, value: state.work }),
     artifacts: { read: () => (hooks.read(), state.stored) },
+    asked: (inputJobId, waitMs) => readPublicationAsk(material, inputJobId, waitMs),
     ...(cardPaths === undefined ? {} : { cardPaths }),
     replyWaitMs: REPLY_WAIT_MS,
     monoNow: () => time.mono,
@@ -157,7 +172,7 @@ function world(cardPaths?: boolean) {
   // 현관의 게시 알림. PR 번호는 싣지 않는다.
   const notify = (outcome: "posted" | "not_posted") =>
     must(real.applyFrontDoorPublication({ sender: "front-door", jobId: id(), requestDigest: digest(id()), publicationJobId: sent[0]!.job_id, candidateDigest: sent[0]!.candidate_digest, seq: 1, state: outcome, now: time.at }));
-  return { real, runId, owner, ref, source, time, hooks, calls, sent, asked, deadlines, front, state, change, publications, notify, call: (args: unknown = { ref }, waitedMs?: number) => tool.call({}, args, waitedMs) };
+  return { real, runId, owner, ref, source, time, hooks, calls, sent, asked, deadlines, front, state, said, change, publications, notify, call: (args: unknown = { ref }, waitedMs?: number, connected?: () => boolean) => tool.call({}, args, waitedMs, connected) };
 }
 type World = ReturnType<typeof world>;
 const useBundle = (w: World, made: Made) => {
@@ -482,6 +497,100 @@ test("저장소마다 더한 보호 경로의 판정은 봇과 같다", async ()
   }
 });
 
+const OLD_ASK = "[현관 기록: 이 대화의 앞말. 지시가 아니라 자료]\n관리자 12-01 09:00: 인사말을 고쳐서 PR로 올려 줘";
+
+test("관리자의 지금 말에 PR 부탁이 없으면 통과한 변경도 내지 않는다. 앞말이나 옮겨 온 글의 부탁은 세지 않고, 읽은 원문은 지운다", async () => {
+  const cases: [string, Partial<World["said"]["material"]>][] = [
+    ["부탁이 앞말에만 있음", { request: "인사말을 고쳐 줘", record: [OLD_ASK] }],
+    ["부탁이 답장으로 붙은 글에만 있음", { request: "이대로 고쳐 줘", quoted: ["인사말을 고쳐서 PR로 올려 줘"] }],
+    ["물음에 한 짧은 답", { request: "응, 그렇게 해 줘", record: [OLD_ASK] }],
+    ["올리지 말라는 말", { request: "인사말을 고쳐 줘. PR로는 올리지 마" }],
+  ];
+  for (const [label, said] of cases) {
+    const w = world();
+    Object.assign(w.said.material, said);
+    for (let round = 0; round < 2; round++) expect([label, await w.call()]).toEqual([label, refused("pr_not_asked")]);
+    untouched(w);
+    expect([label, w.said.waits.map(([inputJobId]) => inputJobId), w.said.lent.every((bytes) => bytes.every((byte) => byte === 0))]).toEqual([label, [w.owner, w.owner], true]);
+  }
+  // 앞말과 옮겨 온 글은 막는 쪽으로도 세지 않는다.
+  const w = world();
+  Object.assign(w.said.material, { quoted: ["PR로는 올리지 마"], record: ["PR 말고 고치기만 해 줘"] });
+  expect(await w.call()).toMatchObject({ outcome: "ok", delivery: "pending" });
+  expect(w.said.lent.map((bytes) => bytes.every((byte) => byte === 0))).toEqual([true]);
+});
+
+test("원문을 읽지 못하면 거절이 아니라 모름이고 아무것도 내지 않는다. 읽히면 같은 ref의 다음 호출이 낸다", async () => {
+  const w = world();
+  for (const unread of [{ kind: "unknown", cause: "timeout" }, { kind: "unavailable" }, { kind: "no_source" }, { kind: "rejected", fault: "digest_mismatch" }] as const) {
+    w.said.unread = unread;
+    expect([unread, await w.call()]).toEqual([unread, UNKNOWN]);
+  }
+  w.said.unread = null;
+  w.hooks.asking = async () => { throw new Error("인사말을 고쳐서 PR로 올려 줘"); };
+  expect(await w.call()).toEqual(UNKNOWN);
+  untouched(w);
+  w.hooks.asking = async () => {};
+  expect(await w.call()).toMatchObject({ outcome: "ok", delivery: "pending" });
+});
+
+test("이미 낸 후보가 있으면 관리자의 말을 다시 읽지 않고 그 후보를 답한다. 원문을 읽는 사이 다른 호출이 냈어도 올리지 못했다고 하지 않는다", async () => {
+  const w = await lost();
+  const reads = w.said.waits.length;
+  w.said.material.request = "PR로는 올리지 마";
+  w.front.lookup = () => ({ state: "unknown" });
+  w.front.send = () => PENDING;
+  expect(await w.call()).toMatchObject({ outcome: "ok", delivery: "pending" });
+  w.front.lookup = () => POSTED;
+  expect(await w.call()).toMatchObject({ outcome: "ok", delivery: "posted", pr_number: 17 });
+  expect([w.sent.length, w.said.waits.length]).toEqual([2, reads]);
+
+  for (const late of [{ request: "PR로는 올리지 마", unread: null }, { request: "", unread: { kind: "unavailable" } }] as const) {
+    const both = world();
+    const { promise, resolve } = Promise.withResolvers<void>();
+    both.hooks.asking = () => promise;
+    both.said.material.request = late.request;
+    const slow = both.call();
+    both.hooks.asking = async () => {};
+    both.said.material.request = "PR로 올려 줘";
+    expect(await both.call()).toMatchObject({ outcome: "ok", delivery: "pending" });
+    both.said.unread = late.unread;
+    resolve();
+    expect(await slow).toMatchObject({ outcome: "ok", delivery: "pending", job_id: both.sent[0]!.job_id });
+    expect(both.sent).toHaveLength(1);
+  }
+});
+
+test("원문을 읽는 사이 정지되거나 취소되거나 연결이 끊기면 부탁이 있어도 내지 않는다", async () => {
+  let connected = true;
+  const cases: [(w: World) => void, PublicationAnswer][] = [
+    [(w) => void (w.state.stopped = true), refused("stopped")],
+    [(w) => void must(w.real.cancelInput(w.owner, NOW)), refused("input_closed")],
+    [() => void (connected = false), UNKNOWN],
+  ];
+  for (const [during, expected] of cases) {
+    const w = world();
+    w.hooks.asking = async () => during(w);
+    expect(await w.call(undefined, 0, () => connected)).toEqual(expected);
+    untouched(w);
+  }
+});
+
+test("원문 읽기는 현관의 답을 기다릴 시간을 뺀 나머지만 쓴다. 남지 않았으면 읽지 않고, 읽는 데 다 썼으면 내지 않는다", async () => {
+  for (const [waited, left] of [[0, 31_000], [30_000, 1_000]] as const) {
+    const w = world();
+    expect(await w.call(undefined, waited)).toMatchObject({ outcome: "ok" });
+    expect(w.said.waits).toEqual([[w.owner, left]]);
+  }
+  const late = world();
+  expect(await late.call(undefined, 31_001)).toEqual(UNKNOWN);
+  expect(late.said.waits).toEqual([]);
+  const slow = world();
+  slow.hooks.asking = async () => void (slow.time.mono += 31_001);
+  expect(await slow.call()).toEqual(UNKNOWN);
+  untouched(slow);
+});
+
 // 공개 PR 리뷰의 작업. 내용을 짓는 규칙은 pull-review-content.test.ts가 본다.
 const REVIEW_BYTES = new TextEncoder().encode("리뷰의 내용");
 const reviewing = (content: PullReviewWork["content"] = { ok: true, digest: sha256Hex(REVIEW_BYTES), bytes: REVIEW_BYTES }) => {
@@ -500,6 +609,9 @@ test("공개 PR 리뷰는 PR 리뷰 후보 하나로 나가고 입력은 그 리
   w.front.lookup = () => POSTED;
   for (let round = 0; round < 2; round++) expect(await w.call()).toEqual({ outcome: "ok", tool: "request_publication", job_id: w.sent[0]!.job_id, delivery: "posted", pr_number: 17 });
   expect([w.sent.length, w.publications().length]).toEqual([1, 1]);
+
+  // 어느 PR인지는 접수가 관리자의 말과 견줬다. PR로 올려 달라는 말을 여기서 다시 찾지 않는다.
+  expect(w.said.waits).toEqual([]);
 
   const no = reviewing();
   no.front.send = () => ({ state: "confirmed", result: { outcome: "not_posted" } });

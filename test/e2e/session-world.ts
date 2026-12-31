@@ -476,10 +476,10 @@ async function frontDoor(w: World, port: number) {
   };
   // 관리자가 겪는 답의 글.
   const textIn = async (output: Envelope): Promise<string> => (JSON.parse(new TextDecoder().decode(await bytesIn(output))) as { text: string }).text;
-  // said는 관리자가 말로 적은 글이다. 가짜 모델은 읽지 않는다.
+  // said는 관리자가 말로 적은 글이다. 가짜 모델이 읽지 않게 계획의 다음 줄에 둔다: 계획의 JSON 안에 넣으면 따옴표 속의 글이 되어 부탁으로 세지 않는다.
   const submit = async (calls: unknown[][], said?: string) => {
     const jobId = randomUUID();
-    const bytes = new TextEncoder().encode(JSON.stringify({ v: 1, request: JSON.stringify({ calls, said }), quoted: [] }));
+    const bytes = new TextEncoder().encode(JSON.stringify({ v: 1, request: [JSON.stringify({ calls }), ...(said === undefined ? [] : [said])].join("\n"), quoted: [] }));
     sources.set(jobId, bytes);
     const body = { job_id: jobId, stop_generation: w.stop.generation, source: "admin", source_ref: { ref: `originals/${jobId}`, digest: sha256(bytes), expires_at: Date.now() + 86_400_000 } };
     submitted.set(jobId, body);
