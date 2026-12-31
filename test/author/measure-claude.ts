@@ -1,6 +1,7 @@
 // 실제 Claude Code를 이 기계 안의 가짜 모델 API에 붙여 작성 실행의 경계를 잰다. 시험이 아니다: 바이너리와 샌드박스 도구가 있는 곳에서 손으로 돌린다.
 // 네트워크 없는 컨테이너에서만 돌린다. 띄우는 명령과 읽는 법은 src/author/claude.md에 있다.
-//   bun test/author/measure-claude.ts <Claude Code 실행 파일> <빈 폴더>
+//   bun test/author/measure-claude.ts <Claude Code 실행 파일> <빈 폴더> [git-notes-off]
+// 셋째 인자를 주면 OLIVE_AUTHOR_GIT_NOTES=off일 때의 설정으로 잰다.
 // 자격은 지어낸 값이다. 결과는 사례마다 JSON 한 줄이다.
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -10,7 +11,9 @@ import { authorSettings, LOOSE_DIRS } from "../../src/author/claude-settings.ts"
 import { AuthorStream } from "../../src/author/claude-stream.ts";
 import { questionInput } from "../../src/diagnosis/claude.ts";
 
-const [claudeBin, base] = process.argv.slice(2) as [string, string];
+const [claudeBin, base, notes] = process.argv.slice(2) as [string, string, string?];
+if (notes !== undefined && notes !== "git-notes-off") throw new Error("셋째 인자가 틀렸다");
+const gitNotes = notes === undefined;
 const TOKEN = "sk-ant-oat01-MEASURE-not-a-real-token-0123456789";
 const DONE = { status: "completed", summary: "끝", question: "", options: [], checks: [], risks: [] };
 const print = (name: string, value: unknown) => console.log(JSON.stringify({ name, value }));
@@ -125,7 +128,7 @@ async function turn(make: (dirs: Dirs) => Turn) {
   plan.prepare?.(dirs);
   const [home, config, tmp] = ["home", "config", "tmp"].map((name) => join(dirs.state, name)) as [string, string, string];
   for (const dir of [home, config, tmp]) mkdirSync(dir, { mode: 0o700 });
-  const parsed = JSON.parse(authorSettings({ config, tmp, hidden: [dirs.hidden] }));
+  const parsed = JSON.parse(authorSettings({ config, tmp, hidden: [dirs.hidden] }, gitNotes));
   const settings = JSON.stringify(plan.settings === undefined ? parsed : plan.settings(parsed));
   const sessionId = crypto.randomUUID();
   const argv = authorArgv({ workspace: dirs.work, sessionId, settings });
@@ -305,7 +308,7 @@ for (const length of [73, 74, 75, 76, 77, 90]) {
     let slept = false;
     const watch = setInterval(() => void (slept ||= running(/sleep 4[0-9]/).length > 0), 100);
     const began = Date.now();
-    const end = await runAuthor({ claudeBin, workspace: dirs.work, stateDir: dirs.state, hidden: [dirs.hidden], auth: { method: "subscription", token: TOKEN }, relayUrl: url, prompt: { instruction: "고정 지시", request: "부탁", now: new Date() }, limits: { ...AUTHOR_LIMITS, totalMs, graceMs }, signal });
+    const end = await runAuthor({ claudeBin, workspace: dirs.work, stateDir: dirs.state, hidden: [dirs.hidden], auth: { method: "subscription", token: TOKEN }, relayUrl: url, prompt: { instruction: "고정 지시", request: "부탁", now: new Date() }, limits: { ...AUTHOR_LIMITS, totalMs, graceMs }, signal, stopTokens: null, gitNotes });
     const ms = Date.now() - began;
     clearInterval(watch);
     await Bun.sleep(300);

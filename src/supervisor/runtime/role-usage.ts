@@ -28,5 +28,7 @@ export function roleUsage(forward: ForwardInput["forward"], outcome: ReceiptOutc
   if (end === null || (end.role !== "code_author" && end.role !== "pr_review")) return null;
   const { runId, role } = end;
   const usage = "result" in end && end.result.role === role ? roleUsageOf(end.result) : null;
-  return { runId, role, used: usage?.used ?? "unknown", responses: usage?.responses ?? "unknown", output: usage?.output ?? "unknown" };
+  // 흐름에서 센 입력은 토큰 상한을 켠 작성만 싣는다. 없으면 칸도 없다.
+  const counted: Readonly<Record<string, number | string>> = usage?.counted === undefined ? {} : { counted: usage.counted ?? "unknown" };
+  return { runId, role, used: usage?.used ?? "unknown", responses: usage?.responses ?? "unknown", output: usage?.output ?? "unknown", ...counted };
 }

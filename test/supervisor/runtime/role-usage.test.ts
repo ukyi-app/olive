@@ -55,6 +55,27 @@ test("이름표가 겹치거나 수가 틀리면 한 칸도 로그에 옮기지 
   }
 });
 
+test("흐름에서 센 입력은 있을 때만 줄의 끝에 붙고, 모르면 모름이고, 본체에 주기 전에 함께 빠진다", () => {
+  const head = `olive supervisor: role_usage runId=${RUN} role=code_author `;
+  const seen = (usage: Parameters<typeof withRoleUsage>[1]) => {
+    const carried = withRoleUsage(plain, usage);
+    expect([parseResult(carried, "result"), withoutRoleUsage(carried), roleUsageOf(carried)]).toEqual([carried, plain, usage]);
+    expect(releaseResult(Buffer.from(canonicalJson(carried)))).toEqual({ status: "ok", result: carried });
+    return line(sent("code_author", "report_result", { result: carried }));
+  };
+  expect(seen({ used: 120, responses: 2, output: null, counted: 120 })).toBe(head + "used=120 responses=2 output=unknown counted=120");
+  expect(seen({ ...counts, counted: null })).toBe(head + "used=184230 responses=9 output=4120 counted=unknown");
+  const usage = { kind: "finding" as const, text: "역할 사용량: 1 2 3" };
+  for (const texts of [["역할 입력 셈: 01"], ["역할 입력 셈: 1 2"], ["역할 입력 셈: 1", "역할 입력 셈: 1"], ["역할 입력 셈: 경로"]]) {
+    const result = { ...plain, items: [...plain.items, usage, ...texts.map((text) => ({ kind: "finding" as const, text }))] };
+    expect(line(sent("code_author", "report_result", { result }))).toBe(head + unknown);
+    expect(withoutRoleUsage(result)).toEqual(plain);
+  }
+  // 앞의 세 수를 실은 항목은 센 수의 자리가 없어도 남는다.
+  const full = { ...plain, items: Array(limits.RESULT_MAX_ITEMS - 1).fill(plain.items[0]) };
+  expect(roleUsageOf(withRoleUsage(full, { ...counts, counted: 1 }))).toEqual(counts);
+});
+
 test("앞 글의 끝과 이어져 비밀로 읽히면 수를 버리고, 감독이 내주는 결과는 사용량이 없을 때와 같다", () => {
   for (const role of ["code_author", "pr_review"] as const) for (const end of ["--token", "--password", "DB_PASSWORD="]) {
     const base = { ...plain, role, items: [{ kind: "finding" as const, text: "도움말에 빠진 것: " + end }] };

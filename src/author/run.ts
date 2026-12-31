@@ -9,17 +9,18 @@ import { QUESTION_MAX_BYTES } from "../diagnosis/settings.ts";
 import { rootWorkspace } from "../executor/workspace.ts";
 import { type ArchiveFile, readArchive } from "./archive.ts";
 import { AUTHOR_LIMITS, type AuthorEnd, runAuthor } from "./claude.ts";
-import type { AuthorOutput } from "./claude-stream.ts";
+import type { AuthorOutput, Failure } from "./claude-stream.ts";
 import { collectBundle } from "./collect.ts";
 import { fetchArchive } from "./fetch.ts";
 import type { TreeLeaf } from "./git-object.ts";
 import { CARD_INSTRUCTION, INSTRUCTION, publication } from "./prompt.ts";
 import { type AuthorRequest, readRequest, type Target, targetOf } from "./request.ts";
 import { type Ending, resultOf, type Stage } from "./result.ts";
+import type { AuthorSwitches } from "./switches.ts";
 import { leftoverProcesses, verifyBundle } from "./verify.ts";
 import { writeWorkspace } from "./workspace.ts";
 
-export interface RoleOptions {
+export interface RoleOptions extends AuthorSwitches {
   // 표준 입력으로 받은 바이트.
   readonly input: Uint8Array;
   readonly claudeBin: string;
@@ -166,7 +167,7 @@ async function change(request: AuthorRequest, target: Target, options: RoleOptio
   mkdirSync(stateDir, { mode: 0o700 });
   const output = authored(
     await steps.author({
-      claudeBin: options.claudeBin, workspace, stateDir, hidden: options.hidden, auth, relayUrl: options.relayUrl, limits: AUTHOR_LIMITS, signal, onUsage,
+      claudeBin: options.claudeBin, workspace, stateDir, hidden: options.hidden, auth, relayUrl: options.relayUrl, limits: AUTHOR_LIMITS, signal, onUsage, stopTokens: options.stopTokens, gitNotes: options.gitNotes,
       prompt: { instruction: cardPaths ? CARD_INSTRUCTION : INSTRUCTION, request: request.request, now: new Date() },
     }),
   );
@@ -207,6 +208,13 @@ async function source({ repository, base_commit, base_tree }: AuthorRequest, fol
   return { files: archive.files, leaves: wrote.leaves };
 }
 
+// 이름만으로는 무엇을 하면 되는지 모르는 끝의 한 줄. 상한의 숫자는 적지 않는다: 관리자가 정하는 값이고 답에 나갈 것이 아니다.
+// 고치던 것이 지워졌다고 말하지 않는다: 정리보다 먼저 정하는 글이고, 정리에 실패한 끝에도 그대로 실린다.
+const WHY: Partial<Record<Failure, string>> = {
+  token_limit: "정해 둔 토큰 상한에 닿아 멈췄어요. 변경은 만들지 않았고 저장소는 그대로예요. 부탁을 더 작게 나눠 새로 부탁해 주세요.",
+  usage_unknown: "쓴 토큰을 셀 수 없어 멈췄어요. 변경은 만들지 않았고 저장소는 그대로예요.",
+};
+
 function authored(end: AuthorEnd): AuthorOutput {
   switch (end.kind) {
     case "finished": {
@@ -216,8 +224,9 @@ function authored(end: AuthorEnd): AuthorOutput {
       return end.output;
     }
     case "not_started":
-    case "failed":
       return stop("author", end.reason);
+    case "failed":
+      return stop("author", end.reason, { why: WHY[end.reason] });
     case "limited":
       return stop("author", end.cause, { code: end.resetsAt === null ? null : String(end.resetsAt) });
     case "mismatch":

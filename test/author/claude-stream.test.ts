@@ -3,6 +3,8 @@ import { AuthorStream, parseOutput, type StreamEnd } from "../../src/author/clau
 import { AUTHOR_MODEL } from "../../src/author/model.ts";
 import { ModelStream } from "../../src/diagnosis/model-stream.ts";
 import { CREDITS_OFF, CREDITS_ON, limitEvent, placed } from "../claude/limit-infos.ts";
+import { SESSION } from "./fake-claude.ts";
+import FLOWS from "./fixtures/token-flows.json";
 import { apiError, assistant, calls, init, OUTPUT, result } from "./stream-events.ts";
 
 const S = "11111111-1111-4111-8111-111111111111";
@@ -200,6 +202,99 @@ test("출력: 칸이 틀리면 받지 않고, 선택지 밖에서 길이와 개�
   const note = { text: "나".repeat(400), path: "a", line: -1 };
   const cut = parseOutput({ ...OUTPUT, summary: "😀".repeat(1_600), checks: [{ ...note, text: " " }, ...Array(12).fill(note)] })!;
   expect([[...cut.summary].length, cut.summary.isWellFormed(), cut.checks.length, cut.checks[0]!.text.length, cut.checks[0]!.line]).toEqual([1_500, true, 10, 300, 0]);
+});
+
+// 진짜 Claude Code 2.1.358이 가짜 API 앞에서 낸 흐름에서 판정에 쓰는 줄과 칸만 남겼다. 수는 가짜 API가 지어낸 것이다. 판을 올리면 다시 옮긴다.
+type Flow = keyof typeof FLOWS;
+const linesOf = (events: readonly object[]) => events.map((event) => JSON.stringify(event).replaceAll(SESSION, S).replaceAll("{MODEL}", AUTHOR_MODEL));
+// 상한 아래에서 줄을 멈출 때까지 넣는다. at은 멈춘 줄의 차례이고 끝까지 갔으면 null이다.
+function flow(name: Flow, stopTokens: number | null) {
+  const stream = new AuthorStream({ model: AUTHOR_MODEL, version: "2.1.358", sessionId: S }, stopTokens);
+  const lines = linesOf(FLOWS[name]);
+  const at = lines.findIndex((line) => (stream.push(line), stream.halt !== null));
+  return { at: at < 0 ? null : at, halt: stream.halt, usage: stream.usage(), end: stream.finish(true) };
+}
+const HUGE = Number.MAX_SAFE_INTEGER;
+
+test("도는 동안 센 입력이 마지막 결과의 입력과 같다: 보통 흐름, 한 응답에서 도구 둘을 부른 흐름, 출력 도구의 부름에서 끝난 흐름", () => {
+  const seen = (["plain", "parallel", "output_last"] as const).map((name) => flow(name, HUGE).usage);
+  expect(seen).toEqual([
+    { used: 83_177, responses: 7, output: 5_439, counted: 77_738 },
+    { used: 58_441, responses: 5, output: 3_885, counted: 54_556 },
+    { used: 83_177, responses: 7, output: 5_439, counted: 77_738 },
+  ]);
+});
+
+// 마지막 결과의 입력을 more만큼 늘린 흐름. before는 그 줄을 넣기 직전에 센 입력이고, gap은 결과의 입력에서 센 입력을 뺀 값이다.
+function tally(name: Flow, more: number) {
+  const events = structuredClone(FLOWS[name]) as object[];
+  const { modelUsage } = events.at(-1) as { modelUsage: Record<string, { inputTokens: number }> };
+  modelUsage["{MODEL}"]!.inputTokens += more;
+  const stream = new AuthorStream({ model: AUTHOR_MODEL, version: "2.1.358", sessionId: S }, HUGE);
+  const lines = linesOf(events);
+  for (const line of lines.slice(0, -1)) stream.push(line);
+  const before = stream.usage()!.counted!;
+  stream.push(lines.at(-1)!);
+  const { used, output, counted } = stream.usage()!;
+  return { before, counted, gap: used! - output! - before };
+}
+
+test.each([["plain", 77_738], ["parallel", 54_556], ["output_last", 77_738]] as const)("센 입력은 마지막 결과를 보기 전에 정해지고, 결과의 입력이 다르면 그 차이가 드러난다: %s", (name, before) => {
+  expect(tally(name, 0)).toEqual({ before, counted: before, gap: 0 });
+  expect(tally(name, 1)).toEqual({ before, counted: before, gap: 1 });
+});
+
+test("상한이 없으면 얼마를 쓰든 멈추지 않고, 센 수를 싣지 않는다", () => {
+  expect(flow("parallel", null)).toMatchObject({ at: null, halt: null, end: { kind: "finished" } });
+  expect(flow("parallel", null).usage).toEqual({ used: 58_441, responses: 5, output: 3_885 });
+});
+
+test("넘은 응답이 작업 도구를 부른 줄에서 멈춘다. 같으면 멈추지 않고, 출력 도구를 부른 응답은 넘어도 끝까지 둔다", () => {
+  const stopped = (at: number, counted: number, responses: number) => ({ at, halt: failed("token_limit"), usage: { used: counted, responses, output: null, counted }, end: failed("token_limit") }) as never;
+  // 응답마다의 누적: 8765, 17666, 29665, 42038, 54556. 마지막이 출력 도구다.
+  expect(flow("parallel", 1)).toEqual(stopped(1, 8_765, 1));
+  expect(flow("parallel", 8_764)).toEqual(stopped(1, 8_765, 1));
+  expect(flow("parallel", 8_765)).toEqual(stopped(4, 17_666, 2));
+  expect(flow("parallel", 42_037)).toEqual(stopped(12, 42_038, 4));
+  expect(flow("parallel", 42_038)).toMatchObject({ at: null, usage: { counted: 54_556 }, end: { kind: "finished" } });
+});
+
+const spent = (id: string | undefined, name: string | null, usage: unknown = { input_tokens: 30, cache_creation_input_tokens: 20, cache_read_input_tokens: 10, output_tokens: 1 }) =>
+  assistant(S, { id, usage, ...(name === null ? {} : { content: [{ type: "tool_use", id: `${id}-${name}`, name, input: {} }] }) });
+const answered = (id: string, is_error?: boolean) => ({ type: "user", session_id: S, message: { content: [{ type: "tool_result", tool_use_id: id, is_error }] } });
+function limited(stopTokens: number | null, events: readonly object[]) {
+  const stream = new AuthorStream({ model: AUTHOR_MODEL, version: "2.1.358", sessionId: S }, stopTokens);
+  const at = [init(S), ...events].findIndex((event) => (stream.push(JSON.stringify(event)), stream.halt !== null));
+  return [at, stream.halt === null ? null : (stream.halt as { reason?: string }).reason];
+}
+const HALTS: readonly [string, readonly object[], number, string | null][] = [
+  ["글만 있는 줄에서는 멈추지 않고 같은 응답의 도구에서 멈춘다", [spent("a", null), spent("a", "Edit")], 2, "token_limit"],
+  ["출력 도구 뒤에 같은 응답이 작업 도구를 불러도 둔다", [spent("a", "StructuredOutput"), spent("a", "Edit")], -1, null],
+  ["작업 도구가 먼저면 출력 도구를 보기 전에 멈춘다", [spent("a", "Edit"), spent("a", "StructuredOutput")], 1, "token_limit"],
+  ["출력한 응답이 둘이어도 앞 응답의 작업 도구를 둔다", [spent("a", "StructuredOutput"), spent("b", "StructuredOutput"), spent("a", "Edit")], -1, null],
+  ["출력 뒤에 말만 더한 응답은 둔다", [spent("a", "StructuredOutput"), answered("a-StructuredOutput"), spent("b", null)], -1, null],
+  ["출력 도구가 거절되면 새 응답을 열기 전에 멈춘다", [spent("a", "StructuredOutput"), answered("a-StructuredOutput", true)], 2, "token_limit"],
+  ["넘은 뒤에 다시 일하면 멈춘다", [spent("a", "StructuredOutput"), answered("a-StructuredOutput"), spent("b", "Bash")], 3, "token_limit"],
+];
+test.each(HALTS)("토큰 상한: %s", (_, events, at, reason) => {
+  expect(limited(50, events)).toEqual([at, reason]);
+  expect(limited(null, events)).toEqual([-1, null]);
+});
+
+test("넘지 않았으면 실패한 작업 도구와 거절된 출력 도구에서 멈추지 않는다", () => {
+  expect(limited(180, [spent("a", "Bash"), answered("a-Bash", true), spent("b", "StructuredOutput"), answered("b-StructuredOutput", true), spent("c", "StructuredOutput")])).toEqual([-1, null]);
+});
+
+test("입력을 셀 수 없는 응답이 작업 도구를 부르면 상한이 있을 때만 멈추고, 출력 도구를 불렀으면 둔다", () => {
+  const good = { input_tokens: 1, cache_creation_input_tokens: 1, cache_read_input_tokens: 1 };
+  for (const usage of [undefined, null, [], {}, { ...good, input_tokens: "1" }, { ...good, cache_creation_input_tokens: -1 }, { ...good, cache_read_input_tokens: undefined }, { ...good, cache_read_input_tokens: 0.5 }]) {
+    const line = (name: string) => spent("a", name, usage ?? null);
+    expect([usage, limited(HUGE, [line("Bash")])]).toEqual([usage, [1, "usage_unknown"]]);
+    expect([usage, limited(HUGE, [line("StructuredOutput")]), limited(null, [line("Bash")])]).toEqual([usage, [-1, null], [-1, null]]);
+  }
+  expect(limited(HUGE, [spent(undefined, "Bash")])).toEqual([1, "usage_unknown"]);
+  // 뒤의 응답을 세더라도 앞의 것을 모르면 합도 모른다.
+  expect(limited(HUGE, [spent("a", null, {}), spent("b", "Bash")])).toEqual([2, "usage_unknown"]);
 });
 
 const WORKED = [init(S), calls(S, "Edit"), assistant(S), result(S)];
