@@ -303,28 +303,25 @@ test("남은 자식: 잠깐 남았다가 끝나면 기다렸다가 잇는다", a
 const OPENS = 1_800_000_000;
 const DAY_MS = 86_400_000;
 const LIMIT_WHY = "구독의 사용 한도에 걸려 멈췄어요. 변경은 만들지 않았고 저장소는 그대로예요. 한도는 2027-01-15 17:00(한국 시간)쯤 풀려요. 그 뒤에 새로 부탁해 주세요.";
-const BILLING_WHY = "구독의 결제 문제로 멈췄어요. 변경은 만들지 않았고 저장소는 그대로예요. 사용 한도는 2027-01-15 17:00(한국 시간)쯤 풀리지만, 결제 문제를 풀지 않으면 그 뒤에도 멈춰요.";
+const BILLING_WHY = "구독의 결제 문제로 멈췄어요. 변경은 만들지 않았고 저장소는 그대로예요. 결제 문제를 풀기 전에는 다시 부탁해도 멈춰요.";
 
 test("풀리는 때: 한국 시간의 글과 받은 초를 함께 싣고, 날과 해를 넘기고, 분 아래는 올린다", () => {
   const now = OPENS * 1000 - DAY_MS;
-  expect(opensAgain("rate_limit", OPENS, now)).toEqual({ code: "1800000000", why: LIMIT_WHY });
-  expect(opensAgain("billing", OPENS, now)).toEqual({ code: "1800000000", why: BILLING_WHY });
+  expect(opensAgain(OPENS, now)).toEqual({ code: "1800000000", why: LIMIT_WHY });
   for (const why of [LIMIT_WHY, BILLING_WHY]) expect([scanText(why).verdict, publicRisk(why)]).toEqual(["clean", null]);
-  const said = (utc: string) => /한도는 (.+?)쯤/.exec(opensAgain("rate_limit", Date.parse(utc) / 1000, Date.parse(utc) - DAY_MS).why ?? "")?.[1];
+  const said = (utc: string) => /한도는 (.+?)쯤/.exec(opensAgain(Date.parse(utc) / 1000, Date.parse(utc) - DAY_MS).why ?? "")?.[1];
   expect([said("2026-12-31T14:59:00Z"), said("2026-12-31T14:59:01Z"), said("2026-12-31T15:00:00Z")]).toEqual(["2026-12-31 23:59(한국 시간)", "2027-01-01 00:00(한국 시간)", "2027-01-01 00:00(한국 시간)"]);
 });
 
 test("풀리는 때: 모르거나 지났거나 너무 멀면 수도 글도 싣지 않는다. 믿는 범위는 감독이 계정을 다시 볼 때의 범위와 같다", () => {
   const now = OPENS * 1000;
-  for (const cause of ["rate_limit", "billing"] as const) {
-    for (const at of [null, OPENS - 1, OPENS, OPENS + 366 * 86_400, OPENS * 1000, Number.MAX_SAFE_INTEGER]) expect([at, opensAgain(cause, at, now)]).toEqual([at, {}]);
-  }
+  for (const at of [null, OPENS - 1, OPENS, OPENS + 366 * 86_400, OPENS * 1000, Number.MAX_SAFE_INTEGER]) expect([at, opensAgain(at, now)]).toEqual([at, {}]);
   const guess = recheckAt("limited", { failedAt: now, opensAt: null, grant: null });
-  const trusted = [1, 7 * 86_400, 32 * 86_400, 32 * 86_400 + 1].map((after) => [opensAgain("rate_limit", OPENS + after, now).why !== undefined, recheckAt("limited", { failedAt: now, opensAt: (OPENS + after) * 1000, grant: null }) !== guess]);
+  const trusted = [1, 7 * 86_400, 32 * 86_400, 32 * 86_400 + 1].map((after) => [opensAgain(OPENS + after, now).why !== undefined, recheckAt("limited", { failedAt: now, opensAt: (OPENS + after) * 1000, grant: null }) !== guess]);
   expect(trusted).toEqual([[true, true], [true, true], [true, true], [false, false]]);
 });
 
-test("사용 한도와 결제로 멈춘 결과: 본체가 받는 답의 why에 풀리는 때가 있고, 모르거나 지났으면 까닭의 이름만 간다", async () => {
+test("사용 한도와 결제로 멈춘 결과: 본체가 받는 답의 why에 한도는 풀리는 때가 있고 모르거나 지났으면 까닭의 이름만 가며, 결제는 때를 받았어도 말하지 않는다", async () => {
   setSystemTime(new Date(OPENS * 1000 - DAY_MS));
   try {
     const answer = async (cause: "rate_limit" | "billing", resetsAt: number | null) => {
@@ -335,7 +332,7 @@ test("사용 한도와 결제로 멈춘 결과: 본체가 받는 답의 why에 �
     };
     const failed = (reason: string, details: Record<string, string>) => ({ state: "failed", stage: "author", reason, details, words: [] }) as never;
     expect(await answer("rate_limit", OPENS)).toEqual(failed("rate_limit", { code: "1800000000", why: LIMIT_WHY }));
-    expect(await answer("billing", OPENS)).toEqual(failed("billing", { code: "1800000000", why: BILLING_WHY }));
+    for (const resetsAt of [null, OPENS]) expect(await answer("billing", resetsAt)).toEqual(failed("billing", { why: BILLING_WHY }));
     for (const resetsAt of [null, OPENS - 2 * 86_400]) expect(await answer("rate_limit", resetsAt)).toEqual(failed("rate_limit", {}));
   } finally {
     setSystemTime();
