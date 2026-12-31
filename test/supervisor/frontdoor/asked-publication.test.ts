@@ -5,11 +5,13 @@ import { SOURCE_MAX_BYTES } from "../../../src/contract/v2/limits.ts";
 import { asksForPull } from "../../../src/supervisor/frontdoor/asked-publication.ts";
 import { readText } from "../../files.ts";
 
-const samples = JSON.parse(await readText("test/fixtures/asked-publication.json")) as Record<"asked" | "not_asked", string[]>;
+const samples = JSON.parse(await readText("test/fixtures/asked-publication.json")) as Record<"asked" | "not_asked" | "let_through", string[]>;
 
 test("표본의 말마다 PR 부탁인지가 정한 대로다", () => {
   expect(samples.asked.filter((request) => !asksForPull(request))).toEqual([]);
   expect(samples.not_asked.filter(asksForPull)).toEqual([]);
+  // 부탁이 아닌데도 지나가는 것을 아는 말이다. 본체가 부탁으로 읽지 않아야 PR이 생기지 않는다(publication-tool.md "막지 못하는 것").
+  expect(samples.let_through.filter((request) => !asksForPull(request))).toEqual([]);
 });
 
 // 두 조각을 바이트로 반씩 되풀이해, 직렬화한 원문이 bytes에 꼭 맞는 말을 짓는다. 남는 바이트는 빈칸이다.
@@ -29,7 +31,7 @@ const fastest = (request: string) => Math.min(...Array.from({ length: 5 }, () =>
 
 test("원문이 상한까지 길어도 걸리는 시간은 길이를 따라 는다", () => {
   // U+FDFA는 정규화하면 열여덟 자가 된다.
-  const pieces: [string, string][] = [["「", "\uFDFA"], ["'", "\uFDFA"], ["\"", "\uFDFA"], ["` ", "\uFDFA"], ["~~", "\uFDFA"], ["~~ ", "a"], ["pr ", "\uFDFA"], ["pr로 초안 ", "pr로 초안 "], ["피알", "a"], ["pr ", "a"], ["pr 올리고 ", "링크 "], ["main에 ", "올리"], ["*", "_"], ["https://", "\uFDFA"], ["\n", " "]];
+  const pieces: [string, string][] = [["「", "\uFDFA"], ["'", "\uFDFA"], ["\"", "\uFDFA"], ["` ", "\uFDFA"], ["~~", "\uFDFA"], ["~~ ", "a"], ["pr ", "\uFDFA"], ["pr로 초안 ", "pr로 초안 "], ["피알", "a"], ["pr ", "a"], ["pr 올리고 ", "링크 "], ["main에 ", "올리"], ["*", "_"], ["https://", "\uFDFA"], ["\n", " "], ["pr ", "다른 올리지 "], ["[x", "✅"]];
   for (const pair of pieces) {
     const [half, full] = [SOURCE_MAX_BYTES / 2, SOURCE_MAX_BYTES].map((bytes) => fastest(requestOf(bytes, pair))) as [number, number];
     // 두 배의 글에 네 배가 걸리면 되풀이해 읽는 것이다. 20ms는 짧은 측정의 흔들림이다: 그 안에 끝나면 감독을 막지 않는다.
