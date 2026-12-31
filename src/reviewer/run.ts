@@ -216,7 +216,10 @@ const pullReviewed = (request: PullRequest, options: RunOptions, steps: Steps): 
 async function ask(material: Uint8Array, { claudeBin, stateDir, auth, relayUrl, signal, onUsage }: RunOptions, steps: Steps) {
   // 실행 틀은 없는 폴더만 받아 스스로 만든다. stateDir은 makeState가 이미 만들었다.
   const end = await steps.review({ claudeBin, material, stateDir: join(stateDir, "claude"), auth, relayUrl, signal, onUsage });
-  return end.kind === "answered" ? { answer: end.answer, reviewer: REVIEWER } : stop("reviewer", end.reason, { reviewer: REVIEWER });
+  if (end.kind === "answered") return { answer: end.answer, reviewer: REVIEWER };
+  // 결제에는 때를 싣지 않는다: 결제는 사람이 풀어야 하고, 함께 받은 때는 앞서 거절된 사용 한도의 것이다.
+  const resetsAt = end.reason === "rate_limit" ? end.resetsAt : null;
+  return stop("reviewer", end.reason, { reviewer: REVIEWER, code: resetsAt === null ? null : String(resetsAt) });
 }
 
 // 원본과 묶음의 바이트를 이 함수 안에만 둔다: 리뷰어가 도는 동안 메모리에 남지 않는다.

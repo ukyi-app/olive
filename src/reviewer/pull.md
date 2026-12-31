@@ -34,7 +34,7 @@
 
 ## 결과 (`pull-result.ts`)
 
-계약 v1의 결과(`pr_review`)다. 읽는 쪽은 `readPullResult(result, request)` 를 쓴다. 다른 PR이나 다른 커밋의 결과이거나 앞뒤가 어긋나면 null이다: 빠진 것이나 P0, P1이 있는 `pass`, 지적이 없는 `changes_requested`, 선언한 수보다 많이 실린 지적이 그렇다. **판정이 없는 실패도 null이므로 까닭은 `stage:` 와 `reason:` 에서 읽는다.** 낼 수 있는 이름의 전부는 `pull-reasons.ts` 에 있다.
+계약 v1의 결과(`pr_review`)다. 읽는 쪽은 `readPullResult(result, request)` 를 쓴다. 다른 PR이나 다른 커밋의 결과이거나 앞뒤가 어긋나면 null이다: 빠진 것이나 P0, P1이 있는 `pass`, 지적이 없는 `changes_requested`, 선언한 수보다 많이 실린 지적이 그렇다. **판정이 없는 실패도 null이므로 까닭은 `stage:` 와 `reason:` 에서 읽는다.** 낼 수 있는 이름의 전부는 `pull-reasons.ts` 에 있다. `rate_limit` 의 `code:`(한도가 풀리는 때, [role.md](role.md) "결과")는 감독이 읽지 않아 본체에 가지 않는다.
 
 ```text
 stage: output

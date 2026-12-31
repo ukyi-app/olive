@@ -20,6 +20,8 @@ import { readPullResult } from "../../src/reviewer/pull-result.ts";
 import { type RoleOptions, runRole, type Steps, STEPS } from "../../src/reviewer/run.ts";
 import { judgePublication } from "../../src/supervisor/frontdoor/publication-judge.ts";
 import { pullReviewOutcome } from "../../src/supervisor/scheduler/pull-review-result.ts";
+import { releaseResult } from "../../src/supervisor/scheduler/result-release.ts";
+import { reviewOutcome } from "../../src/supervisor/scheduler/review-result.ts";
 import { ARTIFACT_MAX_BYTES, artifactRef } from "../../src/transport/artifact.ts";
 import { DIGEST, SESSION, type Step } from "../author/fake-claude.ts";
 import { limitEvent } from "../claude/limit-infos.ts";
@@ -147,6 +149,27 @@ test("리뷰하지 못한 끝: 두 종류 모두 한 번만 띄우고, 까닭의
     expect([name, pullReviewOutcome(pull.result, PULL)]).toEqual([name, { state: "failed", stage, reason } as never]);
   }
 }, 60_000);
+
+test("한도가 풀리는 때: 두 종류의 결과에 가장 늦은 때를 싣고, 모르거나 결제면 싣지 않는다. 자체 리뷰의 답에만 나가고 공개 PR 리뷰의 답은 때가 없을 때와 같다", async () => {
+  // 2027-01-15 17:00 한국 시간. 주간 창은 다음 날 같은 때에 풀린다.
+  const [FIVE_HOUR, WEEKLY] = [1_800_000_000, 1_800_086_400];
+  const window = (resetsAt?: number) => ({ status: "rejected", resetsAt });
+  const limited = (error: string, status: number, weekly?: number) =>
+    linesOf([init(SESSION), limitEvent({ ...window(FIVE_HOUR), unifiedWindows: { five_hour: window(FIVE_HOUR), seven_day: window(weekly) } }, SESSION), ...apiError(SESSION, error, status)]);
+  for (const [name, lines, reason, code, opens] of [
+    ["두 창의 한도", limited("rate_limit", 429, WEEKLY), "rate_limit", String(WEEKLY), { limit_opens: "2027-01-16 17:00(한국 시간)쯤" }],
+    ["한 창의 때를 모르는 한도", limited("rate_limit", 429), "rate_limit", undefined, {}],
+    ["한도 뒤의 결제", limited("billing_error", 402, WEEKLY), "billing", undefined, {}],
+  ] as const) {
+    const [self, pull] = await Promise.all([review("self_review", lines), review("pull_review", lines)]);
+    expect([name, itemOf(self.result, "code"), itemOf(pull.result, "code")]).toEqual([name, code, code]);
+    // 본체가 읽는 것은 비밀 검사를 지난 결과다.
+    const released = releaseResult(encode(self.result));
+    if (released.status !== "ok") throw new Error(released.status);
+    expect([name, reviewOutcome(released.result, "run", null, { read: () => ({ status: "absent" }) as never }, FIVE_HOUR * 1000)]).toEqual([name, { state: "failed", stage: "reviewer", reason, ...opens } as never]);
+    expect([name, pullReviewOutcome(pull.result, PULL)]).toEqual([name, { state: "failed", stage: "reviewer", reason } as never]);
+  }
+}, 30_000);
 
 test("같은 모델: 두 종류 모두 아무것도 받거나 띄우지 않고 끝나고, 게시는 거절된다", async () => {
   for (const kind of ["self_review", "pull_review"] as const) {

@@ -80,12 +80,16 @@ start_worker {role: "pr_review", ref: 작성 작업의 ref}
 | `state` | 뜻 |
 |---|---|
 | `reviewed` | 영수증이 보관한 묶음의 것이다. `verdict`(`pass`, `changes_requested`, `cannot_review`), 지적의 수 `findings`, 심각도마다의 수 `severities`(`P0`, `P1`, `P2`, `P3`) |
-| `failed` | 리뷰하지 못했다. `stage`와 `reason`은 역할이 낸 이름이다(`src/reviewer/role.md`). 한도와 결제는 `rate_limit`, `billing`, 켜진 추가 과금은 `usage_credits`다 |
+| `failed` | 리뷰하지 못했다. `stage`와 `reason`은 역할이 낼 수 있는 이름이다(뜻은 `src/reviewer/role.md`, 표는 아래). 역할이 결과를 내지 못했으면 둘 다 `null`이다. 한도와 결제는 `rate_limit`, `billing`, 켜진 추가 과금은 `usage_credits`다. `rate_limit`이고 풀리는 때를 알면 `limit_opens`가 있다(아래) |
 | `bundle_lost` | 견줄 묶음이 보관소에 없다 |
 | `unverified` | 영수증이 없거나 이 묶음의 것이 아니거나, 다른 판의 리뷰 이미지가 냈거나(`receipt_shape`, `rules_changed`), 통과인데 반례를 적은 파일의 수가 묶음의 바뀐 파일 수와 다르거나(`receipt_inconsistent`), 심각도마다의 수가 없거나 영수증의 수와 다르거나(`counts_mismatch`), 실행의 끝이 판정과 다르다. 판정이 `pass`나 `changes_requested`면 `completed`, `cannot_review`면 `failed`로 끝나야 한다 |
 | `withheld` | 비밀로 보이는 글이 있어 결과 전체를 막았다 |
 
 **통과는 `verdict`가 `pass`인 것 하나뿐이다.** 지적이 0개여도 다른 판정이면 통과가 아니다.
+
+**실패의 이름은 `src/reviewer/pull-reasons.ts`의 `SELF_FAILURES`에 있는 것만 준다.** 모르는 단계면 둘 다, 모르는 까닭이거나 그 단계가 내지 않는 까닭(`source`의 `rate_limit`)이면 `reason`만 `null`이다. 역할에 이름을 더할 때는 감독을 리뷰 이미지보다 먼저 올린다: 표에 없는 새 이름은 `null`이 되어 관리자가 까닭을 듣지 못한다.
+
+**`limit_opens`는 감독이 지은 글이다**(예: `2027-01-15 17:00(한국 시간)쯤`). 역할은 믿지 못할 코드를 읽는 모델과 같은 파드에서 돌므로 결과의 `code:`에서 unix 초를 적은 숫자 하나만 받는다. 숫자가 아니거나, 둘 이상이거나, 본체가 묻는 때에 이미 지났거나, 32일보다 멀면 칸이 없고 나머지 답은 같다. 글과 범위의 규칙은 작성과 함께 쓴다(`src/claude/limit-reset.ts`의 `opensWhen`). 감독과 리뷰 이미지의 판이 섞이면 칸만 없다.
 
 **지적의 제목은 주지 않는다.** 믿지 못할 코드를 읽은 모델이 쓴 글이라 파일 이름이나 지시가 옮겨 올 수 있고, 걸러도 다른 표기로 남는다. 본체는 무엇이 문제인지 모르고 심각도마다의 수만 안다.
 

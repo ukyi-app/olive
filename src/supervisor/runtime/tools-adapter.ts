@@ -422,7 +422,7 @@ function readResult(ledger: ToolLedger, results: ResultBackend, artifacts?: Pick
       const authorRunId = typeof dedupeKey === "string" ? reviewedRunOf({ owner, retryKey: dedupeKey, role }) : null;
       if (authorRunId === null) return UNKNOWN;
       const request = brief.status === "ok" ? readReviewRequest(brief.bytes) : null;
-      const review = reviewOutcome(released, authorRunId, request?.ok === true ? request : null, artifacts, cardPaths);
+      const review = reviewOutcome(released, authorRunId, request?.ok === true ? request : null, artifacts, now, cardPaths);
       return review === "unknown" ? UNKNOWN : settled({ result: released, review });
     }
     const change = authorChange(released, runId, brief.status === "ok" ? readRequest(brief.bytes) : null, artifacts, cardPaths, changeNotes && notesOpen(ledger, owner));

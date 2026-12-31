@@ -37,6 +37,7 @@ import { READER_DEADLINE_MIN_MS } from "../../src/supervisor/runtime/reader-assi
 import { REVIEW_DEADLINE_MIN_MS } from "../../src/supervisor/runtime/review-assign.ts";
 import { PULL_UNAVAILABLE_REASONS } from "../../src/contract/v2/index.ts";
 import { PULL_LIMITS } from "../../src/reviewer/pull-limits.ts";
+import type { ReviewStop } from "../../src/reviewer/claude.ts";
 import { PULL_REVIEW_STATES, type PullReviewOutcome } from "../../src/supervisor/scheduler/pull-review-result.ts";
 import { type Reading, READING_STATES } from "../../src/supervisor/scheduler/reader-result.ts";
 import { REVIEW_STATES } from "../../src/supervisor/scheduler/review-result.ts";
@@ -329,7 +330,7 @@ test("초안 PR까지 켠 본체의 지시: 끈 지시와 작성만 켠 지시�
 
   const [changing, publishing] = PUBLISH_INSTRUCTION.split("\n## 변경\n")[1]!.split("\n## PR\n") as [string, string];
   expect(REVIEW.role).toBe(REVIEW_ROLE);
-  const names: readonly string[] = [...TOOL_NAMES, ...TOOL_REFUSALS, ...CHANGE_STATES, ...REVIEW_STATES, ...VERDICTS, REQUEST_PUBLICATION, ...PUBLICATION_TOOL_REFUSALS, "verdict", "severities", "delivery", "pending", "posted", "pr_number", "waiting", "another_worker", "ref", "words", "stage", "reason", "details", "detail", "changed_files", "bundle_digest", "field", ...LINK_NAMES];
+  const names: readonly string[] = [...TOOL_NAMES, ...TOOL_REFUSALS, ...CHANGE_STATES, ...REVIEW_STATES, ...VERDICTS, REQUEST_PUBLICATION, ...PUBLICATION_TOOL_REFUSALS, "verdict", "severities", "delivery", "pending", "posted", "pr_number", "waiting", "another_worker", "ref", "words", "stage", "reason", "details", "detail", "changed_files", "bundle_digest", "field", "limit_opens", "rate_limit" satisfies ReviewStop, ...LINK_NAMES];
   expect(namesIn(changing + publishing).filter((name) => !names.includes(name))).toEqual([]);
   // 통과가 아닌 판정과 상태마다 할 말이 있다.
   const said = [...publishing.matchAll(/^- (`.*?): /gm)].flatMap((match) => namesIn(match[1]!));
@@ -339,6 +340,11 @@ test("초안 PR까지 켠 본체의 지시: 끈 지시와 작성만 켠 지시�
   const notAsked = publishing.split("\n").filter((line) => line.startsWith("- 거절이고 `reason`이 `pr_not_asked`: "));
   expect(notAsked).toHaveLength(1);
   for (const part of ["고친 결과를 `changed`의 답대로 먼저 알리고", "PR은 올리지 않았고 저장소는 그대로라고 한다", "PR로 올려 달라고 처음부터 적어 주세요"]) expect(notAsked[0], part).toContain(part);
+  // 한도의 때는 한 항목에서만 말하고, 받은 글만 옮기고, 없으면 짐작하지 않는다. 공개 PR 리뷰의 답에는 이 칸이 없다.
+  const limited = publishing.split("\n").filter((line) => line.includes("limit_opens"));
+  expect(limited).toHaveLength(1);
+  for (const part of ["- `failed`이고 `reason`이 `rate_limit`: ", "`limit_opens`가 있으면 한도가 풀리는 때이니 그 글을 그대로 말하고", "이 변경은 나중 말에서 올릴 수 없으니", "고칠 내용과 함께 PR로 올려 달라는 말을 처음부터 따옴표 없이 적어", "`limit_opens`가 없으면 언제 풀리는지는 모른다고 하고 짐작하지 않는다"]) expect(limited[0], part).toContain(part);
+  for (const on of [{}, { changes: "author" }, { pulls: true }, { changes: "author", reading: true, pulls: true, memory: true, notes: true }] as const) expect(instructionFor(on)).not.toContain("limit_opens");
   expect(REVIEW_ASK_MAX * RESULT_HOLD_MS).toBeGreaterThan(REVIEW_DEADLINE_MIN_MS);
 });
 

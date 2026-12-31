@@ -1,13 +1,17 @@
-// 공개 PR 리뷰가 판정 없이 끝났을 때 낼 수 있는 단계와 까닭의 이름 전부. 결과를 읽는 감독이 이 표로 역할이 낼 수 없는 이름을 가린다.
+// 두 리뷰가 판정 없이 끝났을 때 낼 수 있는 단계와 까닭의 이름 전부. 결과를 읽는 감독이 이 표로 역할이 낼 수 없는 이름을 가린다.
 // 이름은 단계마다의 타입에만 있다. Record라 역할이 이름을 더하거나 빼면 타입 검사가 여기서 실패한다. 뜻은 role.md와 pull.md의 표에 있다.
+// 역할이 글자로 적어 타입이 잇지 못하는 이름(run.ts의 stop)은 test/reviewer/run.test.ts가 자체 리뷰의 표와 견준다.
 import type { ArchiveRejection } from "../author/archive.ts";
+import type { BundleRejection } from "../author/bundle.ts";
 import type { FetchRejection } from "../author/fetch.ts";
 import type { AuthProblem } from "../claude/ask.ts";
+import type { readBundleFile } from "../executor/bundle-file.ts";
 import type { ReviewStop } from "./claude.ts";
+import type { MaterialRejection } from "./material.ts";
 import type { OutgoingSecret } from "./outgoing.ts";
 import type { PullMaterialRejection } from "./pull-material.ts";
 import type { Stage } from "./result.ts";
-import type { ResultReason } from "./review.ts";
+import type { ResultReason, SelfReason } from "./review.ts";
 
 type Names<R extends string> = Readonly<Record<R, true>>;
 
@@ -48,3 +52,25 @@ export const PULL_FAILURES: {
   output: { state_not_cleared: true, cancelled: true },
 };
 export type PullStage = keyof typeof PULL_FAILURES & Stage;
+
+type BundleFileProblem = Exclude<ReturnType<typeof readBundleFile>, Uint8Array | "none">;
+// 묶음은 bundle 단계에서 읽고 자료를 만들 때 다시 읽는다.
+const BUNDLE: Names<BundleRejection | "bundle_digest_mismatch" | "base_commit_mismatch"> = {
+  bundle_digest_mismatch: true, base_commit_mismatch: true, base_tree_mismatch: true, base_special_mode: true, base_entry_mismatch: true, result_tree_mismatch: true,
+  protected_rule_invalid: true, bundle_too_large: true, bundle_truncated: true, trailing_bytes: true,
+  head_unreadable: true, head_not_canonical: true, format_unknown: true, head_shape: true, repository_mismatch: true, title_invalid: true, body_invalid: true,
+  no_changes: true, too_many_changes: true, entry_shape: true, entry_mode: true, entry_order: true, entry_duplicate: true,
+  path_invalid: true, path_noncanonical: true, path_git_alias: true, path_windows: true, file_directory_conflict: true, path_collision: true, protected_path: true,
+  content_mismatch: true, content_binary: true,
+};
+// 자체 리뷰의 표. 같은 코드가 내는 단계는 위의 표를 그대로 쓴다.
+export const SELF_FAILURES = {
+  ...PULL_FAILURES,
+  request: { ...PULL_FAILURES.request, kind_unknown: true, repository_refused: true },
+  bundle: {
+    ...BUNDLE, bundle_missing: true,
+    bundle_not_finished: true, bundle_leftover: true, bundle_stopped: true, bundle_bad_folder: true, bundle_link: true, bundle_unreadable: true, bundle_not_file: true, bundle_not_own: true, bundle_hard_link: true, bundle_empty: true, bundle_too_large: true, bundle_changed: true,
+  } satisfies Names<keyof typeof BUNDLE | "bundle_missing" | `bundle_${BundleFileProblem}`>,
+  material: { ...BUNDLE, request_invalid: true, material_too_large: true } satisfies Names<MaterialRejection>,
+  review: { ...PULL_FAILURES.review, checked_twice: true, pass_unchecked: true } satisfies Names<SelfReason>,
+} satisfies Readonly<Record<Stage, Names<string>>>;
