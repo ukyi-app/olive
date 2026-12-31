@@ -4,7 +4,7 @@
 // - 실제 Claude Code의 관리 훅처럼 턴의 앞뒤로 turn_start와 turn_end(Stop)를 부른다. 계획에 그 두 이름이 있으면 스스로 부르지 않는다: 순서와 오류를
 //   시험이 정한다. 스스로 부른 훅은 results에 남기지 않고, 답 없는 계획을 되돌리지 않게 stop_hook_active를 true로 보낸다.
 //   계획의 마지막 호출이 turn_end(StopFailure)면 done 대신 인증 오류는 blocked, 나머지는 error를 낸다.
-// - 표준 입력(PTY)의 줄 하나가 세션 입력 한 건이다. B-F05 입력 자료(JSON)의 request를 호출 계획 { calls: [[도구, 인자], ...] }으로 읽어
+// - 표준 입력(PTY)의 줄 하나가 세션 입력 한 건이다. B-F05 입력 자료(JSON)의 request의 첫 줄을 호출 계획 { calls: [[도구, 인자], ...] }으로 읽어
 //   tools/call을 차례로 부른다. 인자의 글에 든 $ref는 앞 답의 ref로, $first는 그 계획에서 처음 받은 ref로, $said는 앞 작업자 도구가 준 결과의 글(결과가 없으면 거절 이름이나 단계)로
 //   바꾼다. 호출의 셋째 칸(이름 배열)이 있으면 답의 거절 이름이나 단계가 그 안에 있는 동안 같은 호출을 되풀이한다.
 // - 실제 Claude Code처럼 뜰 때 실제 MCP 연결기(src/main/body-mcp.ts)를 관리 설정의 이름(argv[0])으로 하나 띄워 턴마다 그것을 쓴다. 그 연결기가
@@ -132,7 +132,7 @@ for await (const line of console) {
   note({ source: "input", sha: createHash("sha256").update(line).digest("hex") });
   let calls = [];
   try {
-    calls = JSON.parse(JSON.parse(line).request).calls;
+    calls = JSON.parse(JSON.parse(line).request.split("\\n")[0]).calls;
   } catch {}
   run(calls, "input");
 }

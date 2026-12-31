@@ -130,6 +130,7 @@ test("초안 PR까지 켠 도구 목록: start_worker에 ref 칸이 더 있고 t
     stop: () => ({ known: true, stopped: false }),
     work: () => ({ known: false }),
     artifacts: { read: () => ({ status: "unknown" }) },
+    asked: async () => "unknown",
     outputs: { ledger: {}, gate: {} } as never,
     replyWaitMs: 1,
     monoNow: () => 0,
