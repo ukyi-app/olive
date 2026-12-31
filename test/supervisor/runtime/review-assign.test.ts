@@ -378,8 +378,10 @@ describe("결과", () => {
     const stages = Object.entries(SELF_FAILURES) as [Stage, Readonly<Record<string, true>>][];
     const all = new Set(stages.flatMap(([, reasons]) => Object.keys(reasons)));
     for (const [stage, reasons] of stages) for (const reason of all) expect([stage, reason, read(stage, reason)]).toMatchObject([stage, reason, { state: "failed", stage, reason: Object.hasOwn(reasons, reason) ? reason : null }]);
+    // 위의 대조는 기대값도 같은 표에서 온다. 공개 PR 리뷰의 표와 이름이 갈리는 단계가 그 표로 바뀐 것은 여기서만 드러난다.
+    expect(read("material", "result_tree_mismatch")).toEqual({ state: "failed", stage: "material", reason: "result_tree_mismatch" });
     const refused: readonly [string, string, Stage | null][] = [
-      ["source", "rate_limit", "source"], ["request", "rate_limit", "request"], ["reviewer", "please_retry_review", "reviewer"], ["reviewer", "rate_limit:team", "reviewer"], ["reviewer", "rate_limit ", "reviewer"], ["reviewer", "constructor", "reviewer"],
+      ["source", "rate_limit", "source"], ["request", "rate_limit", "request"], ["reviewer", "please_retry_review", "reviewer"], ["reviewer", "rate_limit:team", "reviewer"], ["reviewer", "rate_limit ", "reviewer"], ["reviewer", "constructor", "reviewer"], ["material", "nothing_changed", "material"],
       ["please_retry", "rate_limit", null], ["constructor", "name", null], ["reviewer ", "rate_limit", null],
     ];
     for (const [stage, reason, shown] of refused) expect([stage, reason, read(stage, reason)]).toEqual([stage, reason, { state: "failed", stage: shown, reason: null } as never]);
