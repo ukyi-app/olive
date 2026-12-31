@@ -172,6 +172,24 @@ test("풀리는 시각은 막혔다는 마지막 줄의 것만 쓴다", () => {
   expect(seen(first, { status: "allowed_warning", resetsAt: 1_900_000_300 })).toEqual({ kind: "limited", cause: "rate_limit", resetsAt: 1_900_000_000 });
 });
 
+test("풀리는 시각은 거절된 창 가운데 가장 늦은 것이고, 하나라도 모르면 모른다", () => {
+  const [EARLY, LATE] = [1_900_000_000, 1_900_400_000];
+  const seen = (...limits: object[]) => {
+    const { end } = judge([init(S), ...limits.map((info) => limitEvent(info, S)), ...apiError(S, "rate_limit", 429)], false);
+    return end.kind === "limited" ? end.resetsAt : end;
+  };
+  const info = (resetsAt: number, five_hour: object, seven_day: object) => ({ status: "rejected", resetsAt, rateLimitType: "five_hour", unifiedWindows: { five_hour, seven_day } });
+  const at = (status: string, resetsAt?: unknown) => ({ status, resetsAt });
+  const both = info(EARLY, at("rejected", EARLY), at("rejected", LATE));
+  expect(seen(both)).toBe(LATE);
+  expect(seen(info(LATE, at("rejected", EARLY), at("rejected", LATE)))).toBe(LATE);
+  for (const status of ["allowed", "allowed_warning"]) expect([status, seen(info(EARLY, at("rejected", EARLY), at(status, LATE)))]).toEqual([status, EARLY]);
+  for (const resetsAt of [undefined, String(LATE), 0]) expect([resetsAt, seen(info(EARLY, at("rejected", EARLY), at("rejected", resetsAt)))]).toEqual([resetsAt, null]);
+  // 뒤의 거절이 앞의 것을 대신하고, 거절이 아닌 줄은 대신하지 않는다.
+  expect(seen(both, info(EARLY, at("rejected", EARLY), at("allowed", LATE)))).toBe(EARLY);
+  for (const status of ["allowed", "allowed_warning"]) expect([status, seen(both, { ...both, status, unifiedWindows: { five_hour: at(status, EARLY + 60) } })]).toEqual([status, LATE]);
+});
+
 // 진단이 같은 상태 코드를 가르는 규칙과 갈라지면 실패한다.
 test("상태 코드의 뜻이 진단의 판정과 같다", () => {
   const same: Record<string, string> = { login_failed: "model_refused", limited: "model_limited", failed: "model_unavailable" };
