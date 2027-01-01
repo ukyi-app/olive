@@ -1,5 +1,5 @@
 // Claude Code를 띄우는 단 한 자리. 실행 파일의 경로 밖의 인자와 환경은 여기서 고정 값으로만 만든다. 질문은 인자와 환경에 싣지 않고 stdin으로만 준다.
-import { CLAUDE_PATH, CREDENTIAL_ENV, PROXY_ENV } from "../body/config.ts";
+import { CLAUDE_PATH, CREDENTIAL_ENV, PROXY_ENV } from "../claude/env.ts";
 import { creditsOn } from "../claude/usage-credits.ts";
 import { koreanMinute } from "./korean-time.ts";
 import { type Limits, MODEL } from "./limits.ts";

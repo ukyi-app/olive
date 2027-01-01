@@ -2,8 +2,8 @@
 // 인자와 환경은 여기서 고정 값으로만 만든다. 맡긴 글은 표준 입력으로만, 자격은 환경 이름 하나로만 준다. 기록을 남기지 않는다.
 import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { CLAUDE_PATH, CREDENTIAL_ENV } from "../body/config.ts";
 import { echoesCredential } from "../claude/credential-echo.ts";
+import { CLAUDE_PATH, CREDENTIAL_ENV } from "../claude/env.ts";
 import type { OnUsage } from "../claude/role-usage.ts";
 import { questionInput } from "../diagnosis/claude.ts";
 import { relayUrlFrom } from "../diagnosis/settings.ts";

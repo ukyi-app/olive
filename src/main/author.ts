@@ -5,7 +5,7 @@
 import { isAbsolute } from "node:path";
 import { runRole } from "../author/run.ts";
 import { switchesFrom } from "../author/switches.ts";
-import { bodyProxyFromEnv, CREDENTIAL_ENV, PROXY_ENV } from "../body/config.ts";
+import { bodyProxyFromEnv, CREDENTIAL_ENV, PROXY_ENV } from "../claude/env.ts";
 import { relayUrlFrom } from "../diagnosis/settings.ts";
 import { BUNDLE_FILE } from "../executor/bundle-file.ts";
 

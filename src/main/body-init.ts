@@ -3,10 +3,11 @@
 // 읽는다(bodyProxyFromEnv). 꼴이 틀리면 81로 끝나고, 없으면 Claude에 넘기지 않고 이어 간다(세션 ns 밖의 시험·로컬).
 // PID 1일 때만 물려받은 고아를 거둔다(src/body/reap.ts). 시험·로컬처럼 PID 1이 아니면 켜지 않는다.
 import { AUTH_WATCH } from "../body/auth-watch.ts";
-import { BODY_TIMING, bodyProxyFromEnv, bodySettingsFromArgv, CONNECTOR_WATCH, PROXY_ENV } from "../body/config.ts";
+import { BODY_TIMING, bodySettingsFromArgv, CONNECTOR_WATCH } from "../body/config.ts";
 import { BODY_EXIT } from "../body/exit.ts";
 import { runBodyInit } from "../body/init.ts";
 import { startReaper } from "../body/reap.ts";
+import { bodyProxyFromEnv, PROXY_ENV } from "../claude/env.ts";
 
 async function main(): Promise<never> {
   const parsed = bodySettingsFromArgv(process.argv.slice(2));

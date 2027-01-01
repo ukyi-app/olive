@@ -9,9 +9,11 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, 
 import { createServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { AUTH_WATCH } from "../../src/body/auth-watch.ts";
-import { ASK_AGAIN_FROM, AUTH_LOG_FILE, AUTHOR, AUTHOR_INSTRUCTION, BODY_INSTRUCTION, BODY_TIMING, type BodyProxy, bodyProxyFromEnv, bodySettingsFromArgv, CHANGE_ASK_MAX, CLAUDE_ARGV, claudeArgvFor, CONNECTOR_WATCH, CREDENTIAL_ENV, DIAGNOSIS, DIAGNOSIS_ANSWER_CHARS, ERASE_REFUSAL, FORGET_BARE, FORGET_FORM, FORGET_GUIDE, FORGET_MISSED, FORGET_SAVED, instructionFor, KNOWLEDGE_MARK, LEARNED_MARKS, NO_RESEND_ERRORS, NO_WORKER, PROXY_ENV, PTY_SIZE, PULL_ASK_MORE, PUBLISH_INSTRUCTION, MEMO_MARK, READING, READING_ASK_MORE, REMEMBER_FORM, REMEMBER_GUIDE, REPLY_SHORTEN_CHARS, RESEND_ERRORS, REVIEW, REVIEW_ASK_MAX, RESULT_ASK_MAX, RESULT_HOLD_SECONDS, RESULT_MARKS, RULES_FOLDER, switchesFromCmdline, UNASSIGNED_PHASE } from "../../src/body/config.ts";
+import { ASK_AGAIN_FROM, AUTH_LOG_FILE, AUTHOR, AUTHOR_INSTRUCTION, BODY_INSTRUCTION, BODY_TIMING, bodySettingsFromArgv, CHANGE_ASK_MAX, CLAUDE_ARGV, claudeArgvFor, CONNECTOR_WATCH, DIAGNOSIS, DIAGNOSIS_ANSWER_CHARS, ERASE_REFUSAL, FORGET_BARE, FORGET_FORM, FORGET_GUIDE, FORGET_MISSED, FORGET_SAVED, instructionFor, KNOWLEDGE_MARK, LEARNED_MARKS, NO_RESEND_ERRORS, NO_WORKER, PTY_SIZE, PULL_ASK_MORE, PUBLISH_INSTRUCTION, MEMO_MARK, READING, READING_ASK_MORE, REMEMBER_FORM, REMEMBER_GUIDE, REPLY_SHORTEN_CHARS, RESEND_ERRORS, REVIEW, REVIEW_ASK_MAX, RESULT_ASK_MAX, RESULT_HOLD_SECONDS, RULES_FOLDER, switchesFromCmdline, UNASSIGNED_PHASE } from "../../src/body/config.ts";
 import { BODY_EXIT } from "../../src/body/exit.ts";
 import { type BodyInitOptions, runBodyInit } from "../../src/body/init.ts";
+import { RESULT_MARKS } from "../../src/body/marks.ts";
+import { type BodyProxy, bodyProxyFromEnv, CREDENTIAL_ENV, PROXY_ENV } from "../../src/claude/env.ts";
 import { isInputContent } from "../../src/contract/v2/sources.ts";
 import { LOG_TEXT_CLOSED, STOPPED } from "../../src/diagnosis/memo.ts";
 import { type HandOff, offerCredential, type PeerOf, peerOfSocket } from "../../src/session/credential-socket.ts";
