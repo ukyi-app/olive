@@ -11,8 +11,8 @@ import { TOOL_WAIT_MS } from "../../../src/session/tools.ts";
 import { KNOWLEDGE_SEARCH_TOOL, SEARCH_TOOL } from "../../../src/session/tool-wire.ts";
 import { RECEIPT_WAIT_MS } from "../../../src/supervisor/dispatch/tool-calls.ts";
 import { frontDoorOriginOf } from "../../../src/supervisor/frontdoor/effects.ts";
-import { createKnowledge, type KnowledgeNote } from "../../../src/supervisor/knowledge/knowledge.ts";
-import { createSearchMemory, type FoundKnowledge, KNOWLEDGE_LABEL, MEMO_LABEL, SEARCH_ANSWER_BY_MS, SEARCH_LIMITS, SEARCH_MEMORY, SEARCH_SCOPES, type SearchAnswer } from "../../../src/supervisor/memory/search-memory.ts";
+import { createKnowledge, KNOWLEDGE_FIRST_WAIT_MS, type KnowledgeNote } from "../../../src/supervisor/knowledge/knowledge.ts";
+import { createSearchMemory, type FoundKnowledge, KNOWLEDGE_LABEL, KNOWLEDGE_RULES, MEMO_LABEL, SEARCH_ANSWER_BY_MS, SEARCH_LIMITS, SEARCH_MEMORY, SEARCH_SCOPES, type SearchAnswer } from "../../../src/supervisor/memory/search-memory.ts";
 import { type MemoFiles, openMemoFiles } from "../../../src/supervisor/memos/files.ts";
 import { createMemoKeeper } from "../../../src/supervisor/memos/memos.ts";
 import { WITHHELD_SUMMARY } from "../../../src/supervisor/scheduler/result-release.ts";
@@ -96,10 +96,10 @@ function world({ kept = true, source = "admin" as "admin" | "alert", path = temp
     return { ...said, runId: run.runId };
   };
   // 지난 일을 묻는 말. 접수 출처만 바꿀 수 있다.
-  const question = () => {
+  const question = (fresh = true) => {
     const owner = id();
     must(ledger.applyFrontDoorInput({ sender: "front-door", jobId: owner, requestDigest: digest(owner), stopGeneration: 0, source, sourceRef: { ref: `source-store/${id()}`, digest: digest("q"), expiresAt: time.now + DAY }, now: time.now }));
-    session = beginSession(ledger, { now: time.now, ...(session === undefined ? {} : { previous: session }) });
+    if (fresh || session === undefined) session = beginSession(ledger, { now: time.now, ...(session === undefined ? {} : { previous: session }) });
     must(ledger.setProcessedSeq({ sessionId: session.sessionId, processedSeq: (seq += 1) }));
     return owner;
   };
@@ -129,7 +129,9 @@ function world({ kept = true, source = "admin" as "admin" | "alert", path = temp
   };
   // 다음 말을 새 세션(다음 세대)에서 묻는다.
   const nextSession = () => void (asked = undefined);
-  return { path, dir, time, fault, live: liveNow, ledger, deps, clock, files: real, hook, seen, tool, done, started, search, memos, incidents, asked: () => asked!, nextSession };
+  // 같은 세션의 다음 말.
+  const nextWord = () => (asked = question(false));
+  return { path, dir, time, fault, live: liveNow, ledger, deps, clock, files: real, hook, seen, tool, done, started, search, memos, incidents, asked: () => asked!, nextSession, nextWord };
 }
 type Refused = Extract<SearchAnswer, { outcome: "refused" }>;
 const REFUSED = (reason: Refused["reason"], field: string | null = null): SearchAnswer => ({ outcome: "refused", tool: SEARCH_MEMORY, reason, field });
@@ -687,6 +689,7 @@ function knowing({ source = "admin" as "admin" | "alert", pages = PAGES, leftOut
   const w = world({ source });
   const main = { commit: FIRST, pages, leftOut, down: false, asks: 0, during: () => {} };
   const notes: KnowledgeNote[] = [];
+  const waits: number[] = [];
   const knowledge = createKnowledge({
     link: () => ({
       fetchKnowledgePiece: async ({ offset }) => {
@@ -698,7 +701,7 @@ function knowing({ source = "admin" as "admin" | "alert", pages = PAGES, leftOut
     }),
     elapsed: () => w.time.mono,
     // 찾기의 시계는 시키는 대로 바로 울린다. 쉬는 것만 넘기고 기다림의 상한은 울리지 않는다.
-    setTimer: (ms, fire) => (ms === 0 ? w.deps.setTimer(ms, fire) : () => {}),
+    setTimer: (ms, fire) => (ms === 0 ? w.deps.setTimer(ms, fire) : (waits.push(ms), () => {})),
     observe: (note) => void notes.push(note),
   });
   const using = createSearchMemory({ ...w.deps, knowledge });
@@ -708,7 +711,7 @@ function knowing({ source = "admin" as "admin" | "alert", pages = PAGES, leftOut
     if (answer.outcome !== "ok") throw new Error(JSON.stringify(answer));
     return answer as Known;
   };
-  return { ...w, main, notes, using, find, known };
+  return { ...w, main, notes, waits, using, find, known };
 }
 const item = (path: string, text: string, commit = FIRST): FoundKnowledge => ({ label: KNOWLEDGE_LABEL, revision: commit.slice(0, 12), path, text });
 
@@ -754,6 +757,54 @@ test("지식 글: 병합된 배운 글(lessons/learned.md)은 어떻게 찾아�
     }
     expect((await w.known()).found).toEqual([item(...index)]);
   }
+});
+
+test("지식 글: 첫 읽기가 실패한 세션도 다음 말에서 규칙 글을 받는다. 다시 하는 첫 읽기는 4초까지만, 지식 글을 직접 찾는 물음은 도구의 남은 시간까지 기다린다", async () => {
+  expect(KNOWLEDGE_RULES).toBe(RULES_FOLDER);
+  const w = knowing({ pages: [["INDEX.md", "# 색인"], [`${RULES_FOLDER}house.md`, "화분에는 아침에 물을 준다."]] });
+  w.main.down = true;
+  expect(await w.find({ words: RULES_FOLDER })).toEqual(UNKNOWN);
+  const inputJobId = w.nextWord();
+  w.using.wordHanded({ session: w.live(), inputJobId });
+  expect([await w.find({ words: RULES_FOLDER }), await w.find({ words: "화분" }), await w.find()]).toEqual([UNKNOWN, UNKNOWN, UNKNOWN]);
+  expect(w.waits).toEqual([KNOWLEDGE_FIRST_WAIT_MS, KNOWLEDGE_FIRST_WAIT_MS, SEARCH_ANSWER_BY_MS, SEARCH_ANSWER_BY_MS]);
+  w.nextSession();
+  expect(await w.find({ words: RULES_FOLDER })).toEqual(UNKNOWN);
+  w.main.down = false;
+  w.using.wordHanded({ inputJobId: w.nextWord(), session: w.live() });
+  expect((await w.known({ words: RULES_FOLDER })).found[0]).toEqual(item(`${RULES_FOLDER}house.md`, "화분에는 아침에 물을 준다."));
+});
+
+test("지식 글: 규칙 글을 읽는 물음은 영수증을 기다린 시간까지 합쳐 4초다. 영수증에 다 썼으면 기다리지 않지만 읽기는 이어진다", async () => {
+  const w = knowing({ pages: [["INDEX.md", "# 색인"], [`${RULES_FOLDER}house.md`, "화분에는 아침에 물을 준다."]] });
+  w.main.down = true;
+  await w.find({ words: RULES_FOLDER });
+  w.nextWord();
+  for (const waited of [1_500, KNOWLEDGE_FIRST_WAIT_MS - 1]) await w.find({ words: RULES_FOLDER }, { waited });
+  // 지식 글을 직접 찾는 물음은 도구의 남은 시간에서만 뺀다.
+  await w.find({ words: "화분" }, { waited: 1_500 });
+  expect(w.waits).toEqual([KNOWLEDGE_FIRST_WAIT_MS, KNOWLEDGE_FIRST_WAIT_MS - 1_500, 1, SEARCH_ANSWER_BY_MS - 1_500]);
+  w.main.down = false;
+  expect(await w.find({ words: RULES_FOLDER }, { waited: RECEIPT_WAIT_MS })).toEqual(UNKNOWN);
+  await Bun.sleep(5);
+  expect([w.notes.at(-1)!.result, (await w.find({ words: RULES_FOLDER }, { waited: RECEIPT_WAIT_MS })).outcome]).toEqual(["ok", "ok"]);
+});
+
+test("지식 글: 말을 넘길 때의 읽기는 판이 없는 동안 말마다 한 번이다. 같은 말을 다시 넘겨도, 판이 생긴 뒤의 말에도 묻지 않는다", async () => {
+  const w = knowing();
+  const handed = async (inputJobId: string) => {
+    for (let i = 0; i < 3; i += 1) {
+      w.using.wordHanded({ session: w.live(), inputJobId });
+      await Bun.sleep(5);
+    }
+    return w.main.asks;
+  };
+  w.main.down = true;
+  const first = w.nextWord();
+  expect([await handed(first), await handed(w.nextWord())]).toEqual([1, 2]);
+  w.main.down = false;
+  expect(await handed(w.nextWord())).toBe(3);
+  expect([await handed(w.nextWord()), (await w.known()).revision, w.main.asks]).toEqual([3, FIRST.slice(0, 12), 3]);
 });
 
 test("지식 글: 한 세션은 main이 바뀌어도 처음 고른 판이고 다음 세대는 새 판이다. 읽지 못한 세대는 앞 판에 fresh가 거짓이고, 앞 판이 없으면 모름이다", async () => {
@@ -855,7 +906,7 @@ test("지식 글: 글에 심은 지시, 도구를 부르는 꼴, 답의 경계�
     expect(rest).toEqual({ outcome: "ok", tool: SEARCH_MEMORY, scope: "knowledge", revision: FIRST.slice(0, 12), fresh: true, stale_reason: null, paths: args.words === undefined ? ["runbooks/a.md"] : [], left_out: [], more: false, unseen: 0 });
   }
   expect([w.ledger.listRuns(), w.ledger.listWaitingToolRequests(), w.ledger.peekMemoCount(), w.seen.commits, w.live()]).toEqual(before);
-  expect([w.main.asks, w.notes]).toEqual([1, [{ result: "ok", files: 2, bytes: expect.any(Number) }]]);
+  expect([w.main.asks, w.notes]).toEqual([1, [{ result: "ok", files: 2, bytes: expect.any(Number), tookMs: 0 }]]);
 });
 
 test("지식 글: 도구의 설명은 글이 근거이지 부탁이나 승인이 아니라고 적는다", () => {

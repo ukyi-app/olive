@@ -161,9 +161,9 @@ export function beginSession(ledger: Ledger, options: { now?: number; previous?:
   }
   const check = { ...ruleCheckInput(marker, permit), checkedAt: now, now };
   must(ledger.applyRuleCheck(check, { sender: SESSION_EXECUTOR }));
-  const sessionId = id();
-  must(ledger.startSession({ runId, requestId: id(), stopGeneration: 0, now, sessionId, generationMarkerDigest: marker, takeoverReceiptId, ruleCheckId: check.reportId, handoffRef: null, handoffDigest: null }));
-  return { sessionId, runId, runGeneration };
+  const [sessionId, requestId] = [id(), id()];
+  must(ledger.startSession({ runId, requestId, stopGeneration: 0, now, sessionId, generationMarkerDigest: marker, takeoverReceiptId, ruleCheckId: check.reportId, handoffRef: null, handoffDigest: null }));
+  return { sessionId, runId, runGeneration, requestId };
 }
 
 export function must<T extends { ok: boolean }>(result: T): Extract<T, { ok: true }> {

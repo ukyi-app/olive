@@ -19,9 +19,9 @@ import type { SessionLoopPorts } from "../../../src/supervisor/dispatch/session-
 import type { SharedClock } from "../../../src/supervisor/runtime/shared-clock.ts";
 import { createToolCalls, type ToolCallPorts, type ToolCalls } from "../../../src/supervisor/dispatch/tool-calls.ts";
 import { valueDigestOf } from "../../../src/contract/session-io/index.ts";
-import { beginSession, grant, must, session } from "../../ledger/helpers.ts";
+import { beginSession, digest, grant, must, SESSION_EXECUTOR, session } from "../../ledger/helpers.ts";
 import { openLearnedFiles } from "../../../src/supervisor/learned/files.ts";
-import { bundleBytes, commitOf, pieceOf } from "../knowledge/bundle.ts";
+import { bundleBytes, commitOf, type Page, pieceOf } from "../knowledge/bundle.ts";
 import { save, SENTENCE, talk } from "../learned/learned-world.ts";
 import { executorKey, FILES, registryDoc, SESSION_TARGET, type World, world } from "./boot-world.ts";
 
@@ -704,6 +704,97 @@ describe("실제 현관과 세션 정책", () => {
     withSession(refused);
     refused.w.settings = { ...refused.w.settings, searchMemory: true, learn: true };
     expect(await refused.w.boot()).toMatchObject({ ok: false, step: "config", reason: "learn:knowledge_off" });
+  });
+
+  // 도는 세션에 말 하나가 실제 송신기로 넘어간 조립. 현관은 지식 글을 물은 지 6초 뒤에 답하고, 본체는 말을 받은 지 2.4초 뒤에 첫 읽기를 부른다.
+  async function firstRead({ source = "admin", knowledge = true }: { source?: "admin" | "alert"; knowledge?: boolean } = {}) {
+    // 현관의 답 기다림(단계 기한 − 5초)이 6초보다 길어야 한다.
+    const f = frontWorld({ restoreStepWaitMs: 30_000 });
+    withSession(f);
+    f.w.files.set(FILES.registry, async () => new TextEncoder().encode(JSON.stringify({ environment: "home", revision: 1, executors: [{ target: SESSION_TARGET.target, role: "session", instance: "0", storage: "store-s", public_key: executorKey().raw, active: true }] })));
+    f.record = { state: "recorded", generation: 0, stopped: false };
+    f.w.settings = { ...f.w.settings, assign: { ...f.w.settings.assign, originOf: frontDoorOriginOf }, searchMemory: true, ...(knowledge ? { knowledge: true } : {}) };
+    let given: ToolCallPorts | null = null;
+    f.w.deps = { ...f.w.deps, createResultBackend: createFileResultBackend, make: { ...f.w.deps.make, toolCalls: (ports) => createToolCalls((given = ports)) } };
+    const main = { commit: commitOf("first"), pages: [["INDEX.md", "# 색인"], ["lessons/always/house.md", "화분에는 아침에 물을 준다."]] as readonly Page[] };
+    const asks: unknown[] = [];
+    const text = JSON.stringify({ v: 1, request: "화분은 언제 돌봐?", quoted: [] });
+    f.hold = ({ header: { action, request_id: in_reply_to }, body }) => {
+      const asked = body as Record<string, unknown>;
+      if (action === "source_fetch") {
+        const { input_job_id, source_ref, source_digest, offset } = asked;
+        queueMicrotask(() => void f.effect("source_chunk", { in_reply_to, input_job_id, source_ref, source_digest, offset, piece: { state: "chunk", total: Buffer.byteLength(text), chunk_b64url: Buffer.from(text).toString("base64url") } }));
+      }
+      if (action === "knowledge_fetch") {
+        asks.push(asked);
+        const piece = pieceOf(main.commit, bundleBytes(main.commit, main.pages), asked.offset as number);
+        f.w.deps.setTimer(6_000, () => void f.effect("knowledge_chunk", { in_reply_to, asked_commit: asked.commit, offset: asked.offset, piece }));
+      }
+      return undefined;
+    };
+    const server = f.w.fake.server as unknown as Record<string, unknown>;
+    const handed: number[] = [];
+    server.recognized = (principal: string) => (principal === SESSION_EXECUTOR ? 1 : null);
+    server.writeFrame = () => (handed.push(f.w.time.monoNow()), { kind: "written" });
+    const occupancy = { executorId: SESSION_EXECUTOR, coverage: "full", runs: [] };
+    server.table = () => ({
+      candidates: () => [{ connection: 1, target: SESSION_TARGET.target, keyId: "key-1", principal: parsePrincipal(SESSION_EXECUTOR), hello: { profile_revision: "", policy_revision: POLICY } }],
+      occupancy: () => [occupancy],
+      greetedCounts: () => new Map([[SESSION_EXECUTOR, 1]]),
+      get: (key: number) => (key === 1 ? { id: 1, phase: "greeted", sync: { principal: SESSION_EXECUTOR, generation: 0 }, greeting: { issued_at: f.w.wall, runs: [] } } : undefined),
+    });
+    const running = await started(f);
+    f.w.fake.options!.deliver({ kind: "occupancy", connection: 1, answer: occupancy, issuedAt: f.w.wall } as never);
+    await untilOpen(f.w);
+    const ledger = f.w.opened!;
+    const { runId, sessionId, runGeneration, requestId } = beginSession(ledger, { now: f.w.wall });
+    for (const receipt of [{ action: "receipt_accepted", instruction: "session_start" }, { action: "receipt_started" }] as const) must(ledger.applyReceipt({ ...receipt, receiptId: randomUUID(), runId, instructionRequestId: requestId, bodyDigest: digest(receipt.action), now: f.w.wall }, { sender: SESSION_EXECUTOR, runGeneration }));
+    const pass = async (ms: number) => {
+      for (let at = 0; at < ms; at += 100) await ((f.w.wall += 100), f.w.time.advance(100));
+    };
+    const inputJobId = randomUUID();
+    const source_ref = { ref: `sources/${randomUUID()}`, digest: createHash("sha256").update(text).digest("hex"), expires_at: f.w.wall + 600_000 };
+    expect(await f.effect("input_submit", { job_id: inputJobId, stop_generation: 0, source, source_ref })).toMatchObject({ status: { result: { outcome: "queued" } } });
+    handed.length = 0;
+    for (let i = 0; i < 20 && handed.length < 2; i += 1) await pass(100);
+    expect(f.w.events.filter((e) => e.event === "session_input" && e.fields.kind === "sent")).toHaveLength(1);
+    const sentAt = handed[1]!;
+    must(ledger.setProcessedSeq({ sessionId, processedSeq: 1 }));
+    const live = ledger.liveSession();
+    if (!live.known || live.value === null) throw new Error("세션 없음");
+    const facts = { runId, session: { id: sessionId, generation: live.value.generation }, inputJobId, receivedAt: f.w.wall };
+    // 답과, 말을 넘긴 때부터 그 답까지의 밀리초.
+    const find = async (words: string) => {
+      let answeredAt: number | null = null;
+      const answer = given!.handlers.search_memory!({ ...facts, callId: randomUUID() }, { scope: "knowledge", words }, 0, () => true).then((got) => ((answeredAt = f.w.time.monoNow()), got));
+      await pass(0);
+      await f.w.time.flush();
+      for (let i = 0; i < 600 && answeredAt === null; i += 1) await pass(100);
+      return { answer: (await answer) as Record<string, unknown>, ms: answeredAt! - sentAt };
+    };
+    await pass(2_400 - (f.w.time.monoNow() - sentAt));
+    return { f, asks, main, find, pass, stop: () => running.stop() };
+  }
+
+  test("새 세션의 첫 읽기: 현관이 6초 뒤에 답해도 말을 넘기는 순간 읽기를 시작해, 2.4초 뒤에 부른 본체가 4초 안에 규칙 글을 받는다. 그 판이 세션의 판이고 현관에는 한 번만 묻는다", async () => {
+    const w = await firstRead();
+    const first = await w.find("lessons/always/");
+    expect(first).toMatchObject({ answer: { outcome: "ok", fresh: true, revision: w.main.commit.slice(0, 12) }, ms: 6_000 });
+    expect((first.answer.found as { text: string }[])[0]!.text).toBe("화분에는 아침에 물을 준다.");
+    Object.assign(w.main, { commit: commitOf("second"), pages: [["INDEX.md", "# 새 색인"]] });
+    expect((await w.find("화분")).answer).toMatchObject({ outcome: "ok", revision: commitOf("first").slice(0, 12) });
+    expect(w.asks).toEqual([{ commit: null, offset: 0 }]);
+    expect(w.f.w.events.filter((e) => e.event === "knowledge_read").map((e) => e.fields)).toEqual([{ result: "ok", files: 2, bytes: expect.any(Number), tookMs: 6_000 }]);
+    expect(await w.stop()).toBe(0);
+  });
+
+  test("경보의 말을 넘기거나 지식 글을 켜지 않은 감독이 말을 넘기면 현관에 지식 글을 묻지 않는다", async () => {
+    for (const over of [{ source: "alert" }, { knowledge: false }] as const) {
+      const w = await firstRead(over);
+      await w.pass(7_000);
+      expect([over, w.asks, w.f.w.events.filter((e) => e.event === "knowledge_read")]).toEqual([over, [], []]);
+      expect(await w.stop()).toBe(0);
+    }
   });
 
   test("지난 일 찾기의 장부 읽기가 어느 것이든 한 번 실패해도 그 찾기만 모름이다: 다음 말이 접수되고 감독은 계속 돌며, 공유 시계의 하한도 오르지 않는다", async () => {

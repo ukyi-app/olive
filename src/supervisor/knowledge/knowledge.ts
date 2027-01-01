@@ -1,6 +1,6 @@
 // 관리자가 병합한 지식 글을 현관에 물어 한 판(커밋 하나의 글 전부)으로 짓고, 세션이 고른 판을 메모리에만 쥔다. 설명은 knowledge.md다.
 //
-// - 글과 경로를 장부, 디스크, 기록, 예외에 두지 않는다. 기록은 결과 이름, 파일 수, 바이트 수뿐이다.
+// - 글과 경로를 장부, 디스크, 기록, 예외에 두지 않는다. 기록에는 KnowledgeNote가 정한 결과 이름과 수치만 남긴다.
 // - 전제: 감독이 다시 뜨면 본체의 세션도 새로 열리고(dispatch/session-loop.md), 부르는 쪽은 복원이 앞 세션을 끝내기 전에 link를 주지 않는다. 어느 하나라도
 //   깨지면 고른 판을 메모리에만 두는 것으로는 한 세션이 두 판을 보게 된다.
 // - 함정: 읽기를 다른 세션과 나누면 안 된다. 앞 세션의 읽기는 지우는 병합보다 먼저 시작했을 수 있어, 새 세션이 그것을 이어받으면 지운 글을 다시 고른다.
@@ -12,8 +12,8 @@ import type { KnowledgeLink } from "../frontdoor/link.ts";
 // 판 하나를 읽는 예산(경과 시간)과, 같은 위치를 묻는 최대 횟수(첫 묻기 포함). 원문 조회(frontdoor/sources.ts)와 같은 식이다.
 export const KNOWLEDGE_BUDGET_MS = 30_000;
 export const KNOWLEDGE_ATTEMPTS_PER_POSITION = 3;
-// 세션이 처음 물을 때 부르는 쪽이 기다리는 상한. 본체는 첫 답을 쓰기 전에 규칙 글을 한 번 읽으므로(src/body/config.ts의 KNOWLEDGE_FIRST) 이만큼 첫 답이 늦어질 수 있다.
-// 5초 안에서 도구의 답이 오가는 몫을 뺀 값이다. 읽기는 이 시간이 지나도 이어지고, 같은 세션의 다음 물음이 그것을 받는다.
+// 세션의 첫 물음과 규칙 글을 읽는 물음이 기다리는 상한. 본체는 첫 답을 쓰기 전에 규칙 글을 읽고, 읽지 못하면 다음 말에서 한 번 더 읽으므로(src/body/config.ts의
+// KNOWLEDGE_FIRST) 그 답들이 이만큼 늦어질 수 있다. 5초 안에서 도구의 답이 오가는 몫을 뺀 값이다. 읽기는 이 시간이 지나도 이어지고, 같은 세션의 다음 물음이 그것을 받는다.
 export const KNOWLEDGE_FIRST_WAIT_MS = 4_000;
 // 묶음의 상한과 색인의 이름. 원천은 src/contract/v2.md "지식 글 조회"이고, 현관도 같은 값으로 만든다.
 export const KNOWLEDGE_FILE_CHARS = 9_000;
@@ -48,6 +48,8 @@ export interface KnowledgeNote {
   readonly result: "ok" | "cancelled" | KnowledgeFailure;
   readonly files: number;
   readonly bytes: number;
+  // 읽기를 시작해 끝날 때까지의 밀리초. 부르는 쪽이 기다린 시간이 아니다.
+  readonly tookMs: number;
 }
 
 export interface KnowledgeDeps {
@@ -58,10 +60,16 @@ export interface KnowledgeDeps {
   readonly setTimer: (ms: number, fire: () => void) => () => void;
   readonly observe?: (note: KnowledgeNote) => void;
 }
+type SessionKey = { readonly id: string; readonly generation: number };
 export interface Knowledge {
+  // 이 세션의 판이 아직 없으면 읽기를 시작하고 바로 돌아온다. 본체가 부르기를 기다리면 첫 물음의 상한 안에 읽기가 끝나지 않는다. 뒤에 온 choose가 이 읽기에 얹힌다.
+  // choose가 오기 전에 실패하면 판을 정하지 않고, 다른 세션의 읽기가 도는 중이면 그것을 끊기만 한다.
+  // 함정: 이 세션에 말이 온 뒤에만 부른다. 처음 읽은 판이 그 세션의 판이라, 먼저 부르면 말이 오기 전에 병합한 글을 그 세션 내내 모른다.
+  start(session: SessionKey): void;
   // 이 세션(ID와 세대)의 판. 처음 부를 때 새로 읽어 정하고 그 세션 동안 바꾸지 않는다. 읽지 못하면 앞 판이고, 앞 판도 없으면 null이다(정해지지 않아
-  // 다음에 다시 읽는다). roomMs는 부르는 쪽이 기다릴 수 있는 시간이다. 세션의 첫 물음은 KNOWLEDGE_FIRST_WAIT_MS까지만 기다리고, 그때까지 읽지 못했으면 읽기를 둔 채 null이다.
-  choose(session: { readonly id: string; readonly generation: number }, roomMs: number): Promise<Chosen | null>;
+  // 다음에 다시 읽는다). roomMs는 부르는 쪽이 기다릴 수 있는 시간이다. briefMs를 주면 그만큼만, 주지 않은 세션의 첫 물음은 KNOWLEDGE_FIRST_WAIT_MS까지만 기다리고,
+  // 그때까지 읽지 못했으면 읽기를 둔 채 null이다. briefMs는 읽기 자체의 예산을 줄이지 않는다.
+  choose(session: SessionKey, roomMs: number, briefMs?: number): Promise<Chosen | null>;
   // 지금의 main을 따로 읽는다. 어느 세션의 판도 아니라서 choose의 답과 앞 판을 바꾸지 않고, 세션의 읽기와 서로 이어받지 않는다. 읽지 못했으면 null이다.
   // 기록은 남기지 않는다: knowledge_read는 세션이 물은 결과다.
   latest(): Promise<Edition | null>;
@@ -206,16 +214,34 @@ export function createKnowledge(deps: KnowledgeDeps): Knowledge {
     return signal.aborted ? "cancelled" : { edition, bytes: got.bytes.length };
   }
 
-  async function read(key: string, end: number, signal: AbortSignal): Promise<Chosen | null> {
-    const result = await fetched(end, signal);
+  async function read(key: string, budgetMs: number, signal: AbortSignal): Promise<Chosen | null> {
+    const from = deps.elapsed();
+    const result = await fetched(from + budgetMs, signal);
     // 읽기가 끝나고 여기서 이어지는 사이에도 새 세션이 이 읽기를 버릴 수 있다.
     const got = signal.aborted ? "cancelled" : result;
-    note(typeof got === "string" ? { result: got, files: 0, bytes: 0 } : { result: "ok", files: got.edition.files.length, bytes: got.bytes });
-    if (got === "cancelled") return null;
+    const tookMs = Math.round(deps.elapsed() - from);
+    note(typeof got === "string" ? { result: got, files: 0, bytes: 0, tookMs } : { result: "ok", files: got.edition.files.length, bytes: got.bytes, tookMs });
+    // 아직 묻지 않은 세션의 실패로 앞 판을 정하면, 첫 물음 전에 현관이 나아져도 지운 글이 그 세션 내내 나온다.
+    if (got === "cancelled" || (typeof got === "string" && asked !== key)) return null;
     if (typeof got !== "string") held = { key, edition: got.edition, stale: null };
     else if (held !== null) held = { key, edition: held.edition, stale: got };
     return held;
   }
+
+  // 이 세션의 읽기. 도는 것이 있으면 그것이고, 다른 세션의 것은 버린다. 거절되지 않는다.
+  const readingFor = (key: string, budgetMs: number): Promise<Chosen | null> => {
+    if (reading?.key === key) return reading.work;
+    reading?.stop.abort();
+    const stop = new AbortController();
+    const work = read(key, budgetMs, stop.signal)
+      .catch(() => null)
+      .finally(() => {
+        if (reading?.stop === stop) reading = null;
+      });
+    reading = { key, work, stop };
+    return work;
+  };
+  const keyOf = ({ id, generation }: SessionKey): string => `${id}/${generation}`;
 
   // 읽기를 waitMs까지만 기다린다. 시간이 다하면 모름(null)이고 읽기는 그대로 둔다.
   const within = (work: Promise<Chosen | null>, waitMs: number): Promise<Chosen | null> =>
@@ -225,23 +251,20 @@ export function createKnowledge(deps: KnowledgeDeps): Knowledge {
     });
 
   return {
-    choose(session, roomMs) {
-      const key = `${session.id}/${session.generation}`;
+    start(session) {
+      const key = keyOf(session);
+      if (ended || held?.key === key) return;
+      // 현관은 지식 글 물음을 한 번에 하나만 처리하고 겹친 물음에는 답하지 않는다. 끊어도 현관의 일은 이어지므로, 바로 물으면 그 물음이 버려진다.
+      if (reading !== null && reading.key !== key) return reading.stop.abort();
+      void readingFor(key, KNOWLEDGE_BUDGET_MS);
+    },
+    choose(session, roomMs, briefMs) {
+      const key = keyOf(session);
       if (ended) return Promise.resolve(null);
       if (held?.key === key) return Promise.resolve(held);
-      const waitMs = asked === key ? roomMs : Math.min(KNOWLEDGE_FIRST_WAIT_MS, roomMs);
+      const waitMs = Math.min(roomMs, briefMs ?? (asked === key ? roomMs : KNOWLEDGE_FIRST_WAIT_MS));
       asked = key;
-      // 먼저 온 호출의 읽기에 얹힌다.
-      if (reading?.key === key) return within(reading.work, waitMs);
-      reading?.stop.abort();
-      const stop = new AbortController();
-      const work = read(key, deps.elapsed() + Math.min(KNOWLEDGE_BUDGET_MS, roomMs), stop.signal)
-        .catch(() => null)
-        .finally(() => {
-          if (reading?.stop === stop) reading = null;
-        });
-      reading = { key, work, stop };
-      return within(work, waitMs);
+      return within(readingFor(key, Math.min(KNOWLEDGE_BUDGET_MS, roomMs)), waitMs);
     },
     async latest() {
       if (ended) return null;

@@ -45,7 +45,7 @@ function rig(respond: Respond) {
   return { state, asked, waits, notes, timers, knowledge };
 }
 
-test("상한 바로 안의 묶음(파일 64개, 262,144바이트, 9,000자)을 첫 답의 커밋으로 여덟 번에 이어 받는다. 기록에는 결과와 두 수뿐이다", async () => {
+test("상한 바로 안의 묶음(파일 64개, 262,144바이트, 9,000자)을 첫 답의 커밋으로 여덟 번에 이어 받는다. 기록에는 결과와 수치만 남는다", async () => {
   const pages = fullPages(A);
   const bytes = bundleBytes(A, pages);
   expect([pages.length, bytes.length, [...pages[1]![1]].length]).toEqual([64, 262_144, 9_000]);
@@ -54,7 +54,7 @@ test("상한 바로 안의 묶음(파일 64개, 262,144바이트, 9,000자)을 �
   expect(chosen).toMatchObject({ stale: null, edition: { commit: A, leftOut: [] } });
   expect(chosen!.edition.files.map(({ path, text }) => [path, text])).toEqual(pages.map((page) => [...page]));
   expect(r.asked).toEqual(Array.from({ length: 8 }, (_, n) => ({ commit: n === 0 ? null : A, offset: n * CHUNK })));
-  expect(r.notes).toEqual([{ result: "ok", files: 64, bytes: 262_144 }]);
+  expect(r.notes).toEqual([{ result: "ok", files: 64, bytes: 262_144, tookMs: 0 }]);
 });
 
 test("조각이 뒤섞이거나 digest가 다르면 판이 되지 않는다", async () => {
@@ -72,7 +72,7 @@ test("조각이 뒤섞이거나 digest가 다르면 판이 되지 않는다", as
   ];
   for (const [name, respond] of cases) {
     const r = rig(respond);
-    expect([name, await r.knowledge.choose(ONE, ROOM), r.notes]).toEqual([name, null, [{ result: "bundle_mismatch", files: 0, bytes: 0 }]]);
+    expect([name, await r.knowledge.choose(ONE, ROOM), r.notes]).toEqual([name, null, [{ result: "bundle_mismatch", files: 0, bytes: 0, tookMs: 0 }]]);
   }
 });
 
@@ -197,6 +197,76 @@ test("세션의 첫 물음은 4초 안에 모름으로 끝나고 읽기는 이�
   expect(limits().at(-1)).toBe(1_000);
 });
 
+test("미리 시작한 읽기: 세션의 첫 물음은 거기에 얹혀도 4초까지만 기다리고, 짧게 기다리는 물음은 몇 번째든 4초까지다. 판이 있거나 읽는 중이면 다시 시작하지 않고, 기록의 시간은 읽는 데 걸린 것이다", async () => {
+  const gate = Promise.withResolvers<void>();
+  const bytes = bundleBytes(A, PAGES);
+  const r = rig(async () => (await gate.promise, chunk(pieceOf(A, bytes, 0))));
+  r.knowledge.start(ONE);
+  r.knowledge.start(ONE);
+  r.state.elapsed += 2_400;
+  const waiting = [r.knowledge.choose(ONE, ROOM), r.knowledge.choose(ONE, ROOM, KNOWLEDGE_FIRST_WAIT_MS), r.knowledge.choose(ONE, ROOM)];
+  expect([...r.timers].map(({ ms }) => ms)).toEqual([KNOWLEDGE_FIRST_WAIT_MS, KNOWLEDGE_FIRST_WAIT_MS, ROOM]);
+  r.state.elapsed += 3_600;
+  gate.resolve();
+  expect((await Promise.all(waiting)).map((chosen) => chosen?.edition.commit)).toEqual([A, A, A]);
+  r.state.respond = serve(B, bundleBytes(B, PAGES));
+  r.knowledge.start(ONE);
+  expect((await r.knowledge.choose(ONE, ROOM))!.edition.commit).toBe(A);
+  expect([r.asked.length, r.notes]).toEqual([1, [{ result: "ok", files: 2, bytes: bytes.length, tookMs: 6_000 }]]);
+  // 다음 세션은 앞 세션의 판이 있어도 새로 읽고, 끝난 뒤에는 시작하지 않는다.
+  r.knowledge.start(TWO);
+  expect([(await r.knowledge.choose(TWO, ROOM))!.edition.commit, r.asked.length]).toEqual([B, 2]);
+  r.knowledge.stop();
+  r.knowledge.start(ONE);
+  expect(r.asked).toHaveLength(2);
+});
+
+test("본체가 묻기 전에 실패한 미리 읽기는 앞 판을 그 세션의 것으로 정하지 않는다: 첫 물음이 새로 읽어 지운 글이 나오지 않는다. 물은 뒤의 실패는 앞 판이다", async () => {
+  const r = rig(serve(A, bundleBytes(A, PAGES)));
+  await r.knowledge.choose(ONE, ROOM);
+  r.state.respond = refuse("read_failed");
+  r.knowledge.start(TWO);
+  await Bun.sleep(0);
+  expect(r.notes.map(({ result }) => result)).toEqual(["ok", "read_failed"]);
+  r.state.respond = serve(B, bundleBytes(B, []));
+  expect(await r.knowledge.choose(TWO, ROOM)).toMatchObject({ stale: null, edition: { commit: B, files: [] } });
+  // 본체의 물음이 미리 읽기에 얹힌 뒤에 실패하면 쥔 앞 판으로 답하고 바꾸지 않는다.
+  const gate = Promise.withResolvers<void>();
+  const three = { ...TWO, generation: 3 };
+  r.state.respond = async () => (await gate.promise, chunk({ state: "unavailable", reason: "read_failed" }));
+  r.knowledge.start(three);
+  const riding = r.knowledge.choose(three, ROOM);
+  gate.resolve();
+  expect(await riding).toMatchObject({ stale: "read_failed", edition: { commit: B } });
+  r.state.respond = serve(A, bundleBytes(A, PAGES));
+  expect(await r.knowledge.choose(three, ROOM)).toMatchObject({ stale: "read_failed", edition: { commit: B } });
+});
+
+test("앞 세션의 읽기가 도는 중에 말을 넘기면 끊기만 한다: 물음을 하나만 처리하고 겹친 물음을 버리는 현관에서도 새 세션의 첫 물음이 새 판을 받는다", async () => {
+  const main = { commit: A, done: Promise.withResolvers<void>() };
+  let busy = false;
+  // 감독이 끊어도 현관은 하던 일을 마칠 때까지 다음 물음을 받지 않는다.
+  const r = rig(({ offset }, _, { signal }) => {
+    const cut = new Promise<KnowledgePieceOutcome>((resolve) => signal!.addEventListener("abort", () => resolve({ answered: false, cause: "timeout" })));
+    if (busy) return cut;
+    busy = true;
+    const { commit, done } = main;
+    return Promise.race([cut, done.promise.then(() => ((busy = false), chunk(pieceOf(commit, bundleBytes(commit, PAGES), offset))))]);
+  });
+  const before = r.knowledge.choose(ONE, ROOM);
+  await Bun.sleep(0);
+  r.knowledge.start(TWO);
+  expect(await before).toBeNull();
+  main.done.resolve();
+  await Bun.sleep(0);
+  Object.assign(main, { commit: B });
+  const first = r.knowledge.choose(TWO, ROOM);
+  await Bun.sleep(5);
+  // 아직 답이 없으면 기다림의 상한이 울린다.
+  for (const { fire } of r.timers) fire();
+  expect([(await first)?.edition.commit, r.asked.length]).toEqual([B, 2]);
+});
+
 test("새 세션은 앞 세션이 읽던 것을 이어받지 않고 버린다: 지우는 병합보다 먼저 시작한 읽기로 지운 글을 고르지 않는다", async () => {
   const gate = Promise.withResolvers<void>();
   const old = bundleBytes(A, PAGES);
@@ -245,7 +315,7 @@ test("비밀은 판을 짓기 전에 가리고, 가릴 자리를 짚지 못한 �
   expect(edition.files.map(({ path, text }) => [path, text])).toEqual([["INDEX.md", "# 색인"], ["lessons/masked.md", expect.stringMatching(/^토큰은 \[masked:[a-z_]+\] 이다$/)], ["skills/plain.md", "평범한 글"]]);
   expect(edition.leftOut).toEqual([{ path: "runbooks/long.md", reason: "too_large" }, { path: "lessons/split.md", reason: "withheld" }, { path: null, reason: "withheld" }]);
   expect(JSON.stringify([edition, r.notes])).not.toContain(GITHUB_TOKEN.slice(0, 9));
-  expect(r.notes).toEqual([{ result: "ok", files: 3, bytes: expect.any(Number) }]);
+  expect(r.notes).toEqual([{ result: "ok", files: 3, bytes: expect.any(Number), tookMs: 0 }]);
 });
 
 test("글을 검사하는 사이 이벤트 루프를 돌려준다", async () => {
@@ -261,6 +331,18 @@ test("판을 짓는 모듈은 찾기 도구와 조립만 들이고, 장부와 �
   expect(await importersInSrc(path)).toEqual(["src/supervisor/memory/search-memory.ts", "src/supervisor/runtime/boot.ts"]);
   const imports = [...(await Bun.file(new URL(`../../../${path}`, import.meta.url)).text()).matchAll(/from "([^"]+)"/g)].map((match) => match[1]);
   expect(imports).toEqual(["node:crypto", "../../contract/v2/index.ts", "../../secret-scan/scan.ts", "../frontdoor/link.ts"]);
+});
+
+test("main을 따로 읽는 것은 미리 시작한 세션의 읽기를 끊지 않고, 그 세션의 첫 물음은 그대로 4초까지만 기다려 그 읽기를 받는다", async () => {
+  const gate = Promise.withResolvers<void>();
+  const r = rig(async () => (await gate.promise, chunk(pieceOf(A, bundleBytes(A, PAGES), 0))));
+  r.knowledge.start(ONE);
+  r.state.respond = serve(B, bundleBytes(B, PAGES));
+  expect((await r.knowledge.latest())?.commit).toBe(B);
+  const first = r.knowledge.choose(ONE, ROOM);
+  expect([...r.timers].map(({ ms }) => ms)).toEqual([KNOWLEDGE_FIRST_WAIT_MS]);
+  gate.resolve();
+  expect([(await first)?.edition.commit, r.asked.length, r.notes.map(({ result }) => result)]).toEqual([A, 2, ["ok"]]);
 });
 
 test("main을 따로 읽어도 세션의 판, 쥔 판, 첫 물음의 기다림, 기록이 바뀌지 않고, 세션은 그 읽기를 이어받지 않는다", async () => {
