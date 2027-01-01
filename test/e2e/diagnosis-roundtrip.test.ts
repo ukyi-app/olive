@@ -608,7 +608,7 @@ test("지식 글 찾기: 병합된 글이 현관에서 도구의 답까지 가�
 
   expect([runs(s.sup), waiting(s.sup), answers(s.w, "start_worker")]).toEqual([[], [], []]);
   const events = s.sup.log.all();
-  expect(events.filter((e) => e.event.startsWith("knowledge_"))).toEqual([{ event: "knowledge_search", fields: { linked: true } }, { event: "knowledge_read", fields: { result: "ok", files: 2, bytes: expect.any(Number) } }]);
+  expect(events.filter((e) => e.event.startsWith("knowledge_"))).toEqual([{ event: "knowledge_search", fields: { linked: true } }, { event: "knowledge_read", fields: { result: "ok", files: 2, bytes: expect.any(Number), tookMs: expect.any(Number) } }]);
   const log = JSON.stringify(events);
   for (const part of ["심은", "색인", "runbooks", "INDEX", GITHUB_TOKEN.slice(0, 9), commit.slice(0, 12)]) expect([part, log.includes(part)]).toEqual([part, false]);
 }, 60_000);

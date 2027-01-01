@@ -116,6 +116,8 @@ function world(path = tempPath()) {
   let sourceHook: (() => unknown) | null = null;
   const notes: SessionInputNote[] = [];
   const intake = { open: true, generation: 0 as number | null };
+  // 넘긴 말을 받는 쪽. 시험이 바꿔 끼운다.
+  const after = { handed: (_: unknown): void => {} };
   const make = () =>
     createSessionInput({
       ledger,
@@ -137,8 +139,10 @@ function world(path = tempPath()) {
       clock: { now: () => state.now },
       random: { bytes: (n) => getRandomValues(new Uint8Array(n)) },
       observe: (note) => notes.push(note),
+      handed: (word) => after.handed(word),
     });
   const built = {
+    after,
     path,
     state,
     ledger,
@@ -370,6 +374,30 @@ test("running인 지금 세션에 첫 대기 입력을 session_input 메타와 �
   w.wire.handed[1]!.settled("flushed");
   expect(w.lent[0]!.every((b) => b === 0)).toBe(true);
   expect(w.wire.handed[1]!.frame.every((b) => b === 0)).toBe(true);
+});
+
+test("말의 두 틀을 넘긴 뒤에만 그 말과 세션을 알린다. 받는 쪽이 던져도 보낸 것이고 다음 말까지 그대로 간다", async () => {
+  const w = world();
+  const s = await running(w);
+  const told: unknown[] = [];
+  w.after.handed = (word) => {
+    told.push([word, w.wire.handed.length]);
+    throw new Error("뒤따르는 일의 실패");
+  };
+  const [first, second] = [w.submit(), w.submit("둘째 말")];
+  w.wire.beforeCheck = () => void (w.intake.open = false);
+  expect((await w.sender.tick(POLICY)).kind).toBe("not_sent");
+  expect(told).toEqual([]);
+  w.wire.beforeCheck = null;
+  w.intake.open = true;
+  const sent = await w.sender.tick(POLICY);
+  await receipt(w, s, inputIdOf(sent), "inserted");
+  const [before, next] = [w.wire.handed.length, await w.sender.tick(POLICY)];
+  expect([sent, next]).toMatchObject([{ kind: "sent", inputJobId: first }, { kind: "sent", inputJobId: second }]);
+  const live = w.ledger.liveSession();
+  if (!live.known || live.value === null) throw new Error("세션 없음");
+  const session = { id: live.value.sessionId, generation: live.value.generation };
+  expect(told).toEqual([[{ session, inputJobId: first }, 2], [{ session, inputJobId: second }, before + 2]]);
 });
 
 test("inserted 영수증은 장부의 처리 위치를 그 입력까지 올리고 ack한다. 같은 영수증을 다시 받아도 같고, 다음 tick은 다음 입력을 보낸다", async () => {
