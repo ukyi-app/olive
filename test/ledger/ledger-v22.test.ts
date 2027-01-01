@@ -146,6 +146,7 @@ test("취소하거나 잊은 말의 문장만 거둔 것이 된다. 정리한 �
   expect([gone(), forgotten()]).toEqual([[false, true, false], [no, no, no]]);
   forget(t.ledger, t.words[0]!.sourceRef);
   expect([gone(), forgotten()]).toEqual([[false, true, true], [no, no, yes]]);
+  expect(t.ledger.peekLearnedCounts({ now: LATER })).toMatchObject({ value: { waiting: 1, merged: 0, saved: 3 } });
   forget(t.ledger, t.words[2]!.sourceRef);
   expect([gone(), forgotten()]).toEqual([[true, true, true], [yes, yes, yes]]);
 });

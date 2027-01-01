@@ -22,6 +22,11 @@ test("정리 때의 줄은 일곱 칸이고 0도 낸다. 장부를 읽지 못하
   must(ledger.mergeLearned({ noteIds: [gone!], now: NOW + 600_000 }));
   must(ledger.closeLearned({ noteIds: [gone!], cause: "dropped", now: NOW + 600_000 }));
   expect(lines()).toEqual(["olive supervisor: learned_notes waiting=2 merged=0 saved=3 corrected=1 recorrected=0 dropped=1 merged_ever=1"]);
+  // 위의 두 줄은 수가 겹쳐, 칸을 바꿔 찍어도 같다.
+  const value = { waiting: 2, merged: 3, saved: 15, corrected: 5, recorrected: 1, dropped: 4, mergedEver: 6 };
+  const seen: string[] = [];
+  noteLearned({ peekLearnedCounts: () => ({ known: true, value }) }, (event, fields) => void seen.push(logLine(event, { ...fields })), NOW);
+  expect(seen).toEqual(["olive supervisor: learned_notes waiting=2 merged=3 saved=15 corrected=5 recorrected=1 dropped=4 merged_ever=6"]);
   fail = "read";
   expect([lines(), ledger.health()]).toEqual([[], { writable: true }]);
 });

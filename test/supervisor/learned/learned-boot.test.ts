@@ -60,7 +60,12 @@ test("배우기를 끈 감독은 문장이 저장된 채로도 기동하고, 취
   const at = (word: number) => ({ sources: [t.words[word]!.owner], now: WALL + 600_000 });
   const [first, second, third] = [0, 1, 2].map((word) => save(prior, files, t, at(word)));
   prior.close();
-  const b = await booted(undefined, w);
+  let countReads = 0;
+  const b = await booted((ledger) => {
+    const read = ledger.peekLearnedCounts.bind(ledger);
+    ledger.peekLearnedCounts = (query) => { countReads += 1; return read(query); };
+    return ledger;
+  }, w);
   await b.pass();
   expect(b.names("learned")).toEqual([first!, second!, third!].sort());
   must(b.ledger.cancelInput(t.words[0]!.owner, b.w.wall));
@@ -74,6 +79,7 @@ test("배우기를 끈 감독은 문장이 저장된 채로도 기동하고, 취
   await b.pass();
   expect([b.names("learned"), b.sweeps("learned")]).toEqual([[], [["ok", null, 2], ["ok", null, 1]]]);
   await b.stop();
+  expect(countReads).toBe(0);
   const logged = JSON.stringify(b.w.events);
   const ledger = readdirSync(dirname(b.ledgerPath)).filter((name) => name.startsWith(basename(b.ledgerPath))).map((name) => readFileSync(join(dirname(b.ledgerPath), name)));
   expect(ledger.length).toBeGreaterThan(0);
