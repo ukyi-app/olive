@@ -31,7 +31,8 @@ const TWO_NOTES = learnedBytes(
       kind: "fact",
       grade: "arranged",
       replaces: null,
-      sentence: "예시 앱은 켜진 뒤 1분 동안 준비 중이다.",
+      // base64url로 쓰면 -와 _가 모두 나오고 필요한 패딩이 = 하나인 글이다: 표준 base64로 읽거나 패딩을 허용하는 판독기를 가른다.
+      sentence: "예시 앱은 '준비됐나요?'라는 질문에는 🟢로 답한다.",
     },
     {
       note_id: RULE_NOTE,

@@ -5,7 +5,7 @@ import type { Bundle, ExchangeSpec } from "./actions.ts";
 import { LEARNED_ASK_MAX, LEARNED_MAX_BYTES, LEARNED_REJECTED_MAX } from "./limits.ts";
 import { isPlainObject, literal, object, oneOf, type Parser, SchemaError, sha256, uuid } from "./schema.ts";
 
-// rejected: 관리자가 병합하지 않고 닫은 PR에 있던 문장의 번호. ask: 현관이 지워야 하는지 알고 싶은 문장의 번호.
+// rejected: 관리자가 병합하지 않고 닫은 PR의 문장 가운데 main에 없는 번호. ask: 현관이 지워야 하는지 알고 싶은 문장의 번호이고 읽기만 한다.
 export interface LearnedFetch {
   rejected: string[];
   ask: string[];

@@ -11,7 +11,7 @@
     "reason": "lifetime_invalid"
   },
   "keys": {
-    "front-door": "sIDHANOo1UJPfrFcoBGLgc_PLWH3p7igpxJyXHK5Vv8"
+    "front-door": "cqK-EKnZRXCEM4N-LWf6H7lIGdZx_3nV0SfYvleRPGc"
   },
   "context": {
     "now": 1795046400000,
@@ -42,7 +42,7 @@
       "request_id": "00000000-0000-4000-8000-000000000010",
       "nonce": "00000000000000000000000000000001"
     },
-    "signature": "6_G8_d1isuquvlbghs_gPMohRCCN_z7A752KYh_Yzfus9gqwzr4XLDaggHLB1RxdGm3Zkj_pllsIJX6949f8Cg",
+    "signature": "xseJTPi5LshYTAZ6GzSV5bczuydd--vHNVQVTNrCp8-lL-THomLfcJhOWE0a01RTIs3qx8F9YuXDOHsBW5-mBg",
     "body": {
       "policy_revision": "policy-7"
     }

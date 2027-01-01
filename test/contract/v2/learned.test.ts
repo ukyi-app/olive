@@ -41,6 +41,8 @@ const fetchMessage = (body: unknown) => envelope(keys, { sender: "front-door", r
 const chunkMessage = (piece: unknown) => envelope(keys, { sender: "supervisor", recipient: "front-door", action: "learned_chunk", request_id: id(++n), nonce: nonceOf(n) }, { in_reply_to: id(1), piece });
 async function verdict(message: Envelope, receiver: "front-door" | "supervisor", over: Partial<CaseContext> = {}, contract: Contract = FRONTDOOR_CONTRACT): Promise<string> {
   const got = await contract.verify(message, contextOf(trustedRaw(keys, receiver), baseContext(receiver, { handshake: "agreed", ...over })));
+  // 해석기가 칸을 바꿔 돌려주면 부르는 쪽이 다른 번호를 닫는다.
+  if (got.ok) expect(got.body).toEqual(message.body);
   return got.ok ? "ok" : got.reason;
 }
 const askWith = (body: unknown) => verdict(fetchMessage(body), "supervisor");
@@ -80,7 +82,7 @@ test("대조: 기다리는 것이 배운 문장 묻기일 때만 받는다. 감�
   }
 });
 
-test("크기: 가장 큰 묶음이 조각 하나의 상한 안에 들고, 상한을 채운 답의 봉투가 틀 안에 든다", async () => {
+test("크기: 13자리 시각의 최대 묶음은 들어가고 16자리 시각으로 상한을 넘은 묶음은 거절하며, 상한을 채운 답의 봉투가 틀 안에 든다", async () => {
   const wide = "\u{1D11E}";
   // 지식 글의 경로는 정해진 세 폴더의 .md다. ASCII가 가장 적은 skills/가 120자에서 가장 많은 바이트가 된다.
   const path = `skills/${wide.repeat(110)}.md`;
@@ -99,8 +101,15 @@ test("크기: 가장 큰 묶음이 조각 하나의 상한 안에 들고, 상한
   }));
   const bytes = learnedBytes(notes, ascending(limits.LEARNED_ASK_MAX));
   expect(notes).toHaveLength(20);
-  expect(bytes.length).toBeLessThanOrEqual(MAX);
+  expect(bytes.length).toBe(32_663);
   expect(await answerWith(learnedPiece(bytes))).toBe("ok");
+  const later = notes.map((note, at) => {
+    const said_at = 1_000_000_000_000_000 + at;
+    return { ...note, said_at, expires_at: said_at + KEPT_MS };
+  });
+  const over = learnedBytes(later, ascending(limits.LEARNED_ASK_MAX));
+  expect(over.length).toBe(32_783);
+  expect(await answerWith(learnedPiece(over))).toBe("body_malformed");
   const biggest = chunkMessage(learnedPiece(new Uint8Array(MAX).fill(0x61)));
   expect(new TextEncoder().encode(canonicalJson(biggest as never)).length).toBeLessThanOrEqual(limits.MAX_MESSAGE_BYTES);
 });
@@ -111,7 +120,8 @@ test("표본의 묶음: 봇이 자기 판독기를 맞추는 바이트가 v2.md�
     const { piece } = (await read(name)) as { piece: { bundle_digest: string; chunk_b64url: string } };
     const bytes = Buffer.from(piece.chunk_b64url, "base64url");
     expect(piece.bundle_digest, name).toBe(createHash("sha256").update(bytes).digest("hex"));
-    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    // BOM을 벗기지 않고 견준다. 벗기면 앞에 BOM이 붙은 묶음도 같은 글로 보인다.
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
   };
   expect(await textOf("learned-chunk-empty")).toBe(`{"v":1,"ledger":"${"5e".repeat(32)}","notes":[],"erase":[]}`);
   const text = await textOf("learned-chunk");
@@ -123,7 +133,8 @@ test("표본의 묶음: 봇이 자기 판독기를 맞추는 바이트가 v2.md�
   expect(bundle.notes[0]!.said_at).toBeLessThan(bundle.notes[1]!.said_at);
   // 지울 번호는 물은 것 가운데 하나이고, 기다리는 문장이 아니다.
   const { ask } = (await read("learned-fetch")) as LearnedFetch;
-  expect(ask.filter((noteId) => bundle.erase.includes(noteId))).toEqual(bundle.erase);
+  expect(bundle.notes.map((note) => note.note_id)).toEqual([id(0x119), id(0x118)]);
+  expect(bundle.erase).toEqual([ask[1]!]);
   expect(bundle.notes.some((note) => bundle.erase.includes(note.note_id))).toBe(false);
 });
 
