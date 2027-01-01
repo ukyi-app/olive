@@ -46,5 +46,5 @@ test("한 줄이라도 꼴이 다르면 글 전체를 읽지 않는다", () => {
     "끝 줄바꿈 없음": line("가").trimEnd(),
   };
   for (const [name, text] of Object.entries(bad)) expect([name, sentencesIn(TOP + good + text)]).toEqual([name, null]);
-  for (const text of ["", TOP.slice(0, -1), TOP.replace("배운 것", "배운것") + good, good, `\ufeff${SAMPLE}`]) expect(sentencesIn(text)).toBeNull();
+  for (const text of ["", TOP.replace("배운 것", "배운것") + good, good, `\ufeff${SAMPLE}`]) expect(sentencesIn(text)).toBeNull();
 });

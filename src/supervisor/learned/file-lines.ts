@@ -14,6 +14,8 @@ const onCalendar = (day: string): boolean => {
 
 // 번호마다의 문장. 한 줄이라도 어긋나면 null이다: 번호를 읽지 못한 줄이 있으면 그 줄을 가릴 수도, 어느 번호가 없다고 말할 수도 없다.
 export function sentencesIn(text: string): ReadonlyMap<string, string> | null {
+  // 문장이 없으면 머리 글의 마지막 빈 줄이 글의 끝과 겹쳐 지워질 수 있다.
+  if (text.trimEnd() === TOP.trimEnd()) return new Map();
   if (!text.startsWith(TOP)) return null;
   const lines = text.slice(TOP.length).split("\n");
   // 마지막 줄의 줄바꿈이 없으면 봇이 더하는 줄이 거기에 붙는다.

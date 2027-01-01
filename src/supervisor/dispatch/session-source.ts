@@ -6,11 +6,21 @@ import type { Ledger } from "../../ledger/index.ts";
 // unsettled는 보냈고 답을 모르는 말의 순번이다. 본체에 들어 있을 수 있는데 장부의 처리 위치에는 잡히지 않아 보낸 쪽의 기억을 함께 읽는다.
 // 읽지 못하면 잊은 말이 없는 것으로 본다. 모름을 따로 두고 기다리면 하루 교체와 뒷말이 밀려, 잊은 말이 없는 대화가 답을 잃는다. 잊은 말은 다음에 읽힐 때
 // 처리한다.
-export function sessionForgotten(ledger: Pick<Ledger, "sessionSource">, runId: string, unsettled: readonly number[]): boolean {
-  try {
-    const source = ledger.sessionSource({ runId, unsettled });
-    return source.known && source.value?.forgotten === true;
-  } catch {
-    return false;
-  }
+// served는 그 실행의 세션이 받아 간 배운 문장 가운데 잊은 말에서 온 것이 있는가다(learned/served.ts). 문장은 다른 대화의 말에서도 오므로 그 세션에 넣은 말만으로는
+// 알 수 없다. 배우기를 끈 감독에는 없다.
+export function sessionForgotten(ledger: Pick<Ledger, "sessionSource">, runId: string, unsettled: readonly number[], served?: (runId: string) => boolean): boolean {
+  // 둘은 따로 본다: 하나를 읽지 못한 것이 다른 하나가 본 잊음을 덮지 않는다.
+  const sees = (look: () => boolean): boolean => {
+    try {
+      return look();
+    } catch {
+      return false;
+    }
+  };
+  return (
+    sees(() => {
+      const source = ledger.sessionSource({ runId, unsettled });
+      return source.known && source.value?.forgotten === true;
+    }) || sees(() => served?.(runId) === true)
+  );
 }

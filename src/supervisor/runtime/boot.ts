@@ -1271,6 +1271,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     sink: need(wire).sink,
     unsettled: (runId: string, at: number) => sessionInput?.unsettled(runId, at) ?? [],
     beatValid: effectsOpen,
+    ...(learned.served === undefined ? {} : { served: learned.served }),
     ...(blockedNotice === null ? {} : { blocked: blockedNotice.notice }),
     ...(accountRecorder?.sessionBlocked === undefined ? {} : { accountBlocked: accountRecorder.sessionBlocked }),
   });
@@ -1623,6 +1624,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
         clock: shared,
         random: deps.random,
         handed: (word) => searchMemory?.wordHanded(word),
+        ...(learned.served === undefined ? {} : { served: learned.served }),
       });
       const { diagnosis } = settings;
       const cardPaths = settings.cardPaths === true;

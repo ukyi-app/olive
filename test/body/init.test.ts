@@ -888,8 +888,9 @@ test("본체 지시: 모델에게 보이는 도구는 모두 감독의 네 처�
   const boot = await readText("src/supervisor/runtime/boot.ts");
   expect([...boot.matchAll(/^\s*handlers\b.*$/gm)].map((match) => match[0].trim())).toEqual(["handlers: { ...replyWiring.handlers, ...(accountRecorder === null ? modelTools : accountRecorder.watchModel(modelTools)) },"]);
   expect([...boot.matchAll(/^\s*const modelTools\b.*$/gm)].map((match) => match[0].trim())).toEqual(["const modelTools = { ...workerTools?.handlers, ...publication, ...searchMemory?.handlers, ...learned.tool };"]);
-  // 배운 문장의 도구는 아직 없다. 생기면 여기서 멈춰 위의 대조와 본체의 지시를 함께 고치게 한다.
-  expect(createLearnTool({} as LearnedPorts)).toBeUndefined();
+  // 배운 문장의 도구는 감독의 처리기만 있고 본체에는 보이지 않는다. 목록에 넣으면 여기서 멈춰 위의 대조와 본체의 지시를 함께 고치게 한다.
+  const learn = Object.keys(createLearnTool({} as LearnedPorts).handlers);
+  expect([learn, learn.filter((name) => (TOOL_NAMES as readonly string[]).includes(name))]).toEqual([["learn"], []]);
 });
 
 test("본체 init: 차트가 준 출구 프록시(HTTPS_PROXY)만 Claude에 넘기고, 본체 init 환경의 다른 프록시·자격 이름은 넘기지 않는다", async () => {
