@@ -1,8 +1,9 @@
-// 본체 init의 설정. 차트가 고정 인자 넷을 넘기고, 고치는 일을 켤 때는 BODY_CHANGES의 하나를, 격리 읽기를 켤 때는 그 뒤에 BODY_READING을, 공개 PR 리뷰를 켤 때는 그 뒤에 BODY_PULLS를, 지난 일 찾기를 켤 때는 그 뒤에 BODY_MEMORY를, 앞의 진단을 메모에서도 찾게 할 때는 그 뒤에 BODY_MEMOS를, 지식 글 찾기까지 켤 때는 그 뒤에 BODY_KNOWLEDGE를, 시작 알림의 목적을 켤 때는 그 뒤에 BODY_STARTS를, 기억해 달라는 말의 안내를 켤 때는 그 뒤에 BODY_REMEMBER를, 지워 달라는 말의 안내를 켤 때는 그 뒤에 BODY_FORGET을, 대화에서 배우게 할 때는 그 뒤에 BODY_LEARN을, 고친 내용을 답에 넣게 할 때는 맨 끝에 BODY_NOTES를 더한다(src/main/body-init.ts).
+// 본체 init의 설정. 차트가 고정 인자 넷을 넘기고, 고치는 일을 켤 때는 BODY_CHANGES의 하나를, 격리 읽기를 켤 때는 그 뒤에 BODY_READING을, 공개 PR 리뷰를 켤 때는 그 뒤에 BODY_PULLS를, 지난 일 찾기를 켤 때는 그 뒤에 BODY_MEMORY를, 앞의 진단을 메모에서도 찾게 할 때는 그 뒤에 BODY_MEMOS를, 지식 글 찾기까지 켤 때는 그 뒤에 BODY_KNOWLEDGE를, 시작 알림의 목적을 켤 때는 그 뒤에 BODY_STARTS를, 기억해 달라는 말의 안내를 켤 때는 그 뒤에 BODY_REMEMBER를, 지워 달라는 말의 안내를 켤 때는 그 뒤에 BODY_FORGET이나 BODY_ASK_FORGET 하나를, 대화에서 배우게 할 때는 그 뒤에 BODY_LEARN을, 고친 내용을 답에 넣게 할 때는 맨 끝에 BODY_NOTES를 더한다(src/main/body-init.ts).
 // 본체 컨테이너는 Claude에 넘길 환경을 새로 만든다. 자기 환경에서 읽는 이름은 출구 프록시(PROXY_ENV) 하나이고 진입점이 한 번 읽는다.
 import { isAbsolute } from "node:path";
 import { TARGET_NAMES, TARGETS } from "../author/request.ts";
 import { READ_TARGET_NAMES, READ_TARGETS } from "../reader/targets.ts";
+import { ASK_FORGET_TOOL } from "../session/tool-wire.ts";
 
 // 본체에 켠 일. 지시, 도구 목록, 연결기가 거절하는 부탁이 모두 이 값을 따른다. 없는 칸은 꺼진 것이다.
 // 감독의 배정과 함께 켠다: 본체만 켜면 맡길 수 있다고 말하고 늘 거절당한다.
@@ -23,8 +24,9 @@ export interface BodySwitches {
   readonly starts?: true;
   // 기억해 달라는 말에 오래 남기는 꼴을 안내하는가. 지시만 바뀌고 도구는 그대로다. 병합된 글을 찾는 범위가 있어야 뜻이 있어 knowledge와 함께만 켠다.
   readonly remember?: true;
-  // 지워 달라는 말에 봇이 지우는 꼴을 안내하는가. 지시만 바뀌고 도구는 그대로다. 위의 것들과 따로 켠다. 봇의 "잊어 줘"가 꺼져 있으면 안내대로 보낸 글이 본체로 온다.
-  readonly forget?: true;
+  // 지워 달라는 말에 봇이 지우는 꼴을 안내하는가. 위의 것들과 따로 켠다. 봇의 "잊어 줘"가 꺼져 있으면 안내대로 보낸 글이 본체로 온다.
+  // true면 지시만 바뀌고 도구는 그대로다. "ask"면 안내하기 앞에 도구 ask_forget으로 확인 버튼을 부탁한다: 봇이 그 버튼을 내지 않으면 거절을 받고 안내로 돌아간다.
+  readonly forget?: true | "ask";
   // 관리자가 알려 준 문장을 저장하고 빼는 도구 learn을 쓰는가. 배운 문장은 지식 글을 찾은 답으로 돌아오므로 knowledge와 함께만 켠다. 켜면 remember의 안내를 대신한다. 감독이 꺼져 있으면 감독이 모르는 도구로 답한다.
   readonly learn?: true;
   // 통과한 변경의 답에 바뀐 파일의 이름과 작업자의 설명을 넣는가. 지시만 바뀌고 도구는 그대로다. changes와 함께만 켠다. 감독이 꺼져 있으면 그 칸이 오지 않고, 켜지 않은 본체처럼 답한다.
@@ -108,6 +110,8 @@ export const BODY_STARTS = "reply-start";
 export const BODY_REMEMBER = "remember";
 // 지워 달라는 말의 안내를 켜는 낱말. 기억해 달라는 말의 낱말 뒤에 오고 앞의 낱말이 없어도 켜진다.
 export const BODY_FORGET = "forget";
+// BODY_FORGET의 자리에 대신 오는 낱말. 확인 버튼을 부탁하는 도구까지 켠다. 둘이 함께 오면 거절한다.
+export const BODY_ASK_FORGET = "ask-forget";
 // 대화에서 배우기를 켜는 낱말. 지워 달라는 말의 낱말 뒤에 오고 BODY_KNOWLEDGE가 있을 때만 받는다.
 export const BODY_LEARN = "learn";
 // 고친 내용을 답에 넣게 하는 낱말. 본체 init의 맨 끝 인자이고 BODY_CHANGES의 하나가 있을 때만 받는다.
@@ -138,7 +142,7 @@ interface Lookers {
   readonly knows: boolean;
   readonly starts: boolean;
   readonly remembers: boolean;
-  readonly forgets: boolean;
+  readonly forgets: boolean | "ask";
   readonly learns: boolean;
   readonly notes: boolean;
 }
@@ -178,6 +182,15 @@ const ERASING = ({ forgets, remembers, learns }: Lookers): string => {
   // 함정: 거두는 말의 답에도 지웠다는 말을 막아 둔다. "네, 잊었어요"는 봇이 답한 말로 세어 거짓 답이 드러나지 않는다.
   const honest = "앞말은 네게 남아 있으니 지웠다, 잊었다, 더는 모른다고 하거나 약속하지 않는다. 앞 부탁이나 조건을 거두거나 바꾸는 말(예: \"그 조건은 잊어 줘, B로 봐 줘\")과 그만하자는 말에는 지울 수 없다고 답하지 않고 그 말대로 이어서 답한다. 약속은 해도 되지만 지웠다거나 잊었다고는 하지 않는다. 번호나 이름 같은 내용을 잊어 달라는 말은 여기에 들지 않는다.";
   if (!forgets) return `${asked} "${ERASE_REFUSAL}"라고 짧게 답한다. ${honest}`;
+  if (forgets === "ask") {
+    const tool = `\`${ASK_FORGET_TOOL.name}\``;
+    return `${asked} 아래에서 맞는 하나를 한다. ${honest}
+  - 관리자가 직접 쓴 말을 지워 달라는 것이면("${FORGET_FORM}"뿐이어도 같다) ${tool}을 인자 없이 한 번 부른다. 지울 말은 현관이 고른다: request가 답장이면 가리킨 말, 아니면 바로 앞의 말이다. ok면 현관이 확인 버튼을 보낸 것이니 글을 더 보내지 않고 턴을 끝낸다.
+  - 지울 말이 그 둘이 아니거나 어느 말인지 분명하지 않으면 부르지 않고 이렇게 묻는다: "어느 말을 지울까요? 그 말에 답장으로, 저를 멘션하고 지워 달라고 해 주세요."
+  - ${tool}이 ok가 아니면 이렇게 답한다: "${FORGET_GUIDE}" 이 대화에서 이미 그렇게 안내했으면 "${ERASE_REFUSAL}"라고만 답한다.
+  - 지우라는 것인지 쓰지 말라는 것인지 애매하면 부르지 않고 쓰지 않는 쪽으로 따른다.
+  - 네 답, 경보, 진단 기록, 메모처럼 관리자가 직접 쓴 말이 아닌 것이면 부르지 않고 "${ERASE_REFUSAL}"라고만 답한다.${remembers ? SAVED_RULE : ""}`;
+  }
   return `${asked} 아래에서 맞는 하나로 짧게 답한다. 너는 지울 수 없다. ${honest}
   - request 전체가 "${FORGET_FORM}"뿐이면("잊어줘", "잊어 주세요", "이거 잊어 줘", "이 말은 좀 잊어 줘", "잊어 줘!", "잊어 줘..."도 같다) 현관이 지우는 말로 받지 않은 것이다. "${FORGET_MISSED}"라고만 답한다. 같은 말을 다시 보내라고 하지 않고 아래의 안내도 붙이지 않는다.
   - 지울 것을 따로 말하지 않고 "${FORGET_FORM}"에 따옴표, 백틱, 그림 글자, 말줄임표(…)나 부탁의 인사말만 붙은 request(예: "잊어 줘 🙏", "잊어 줘…", "잊어 줘, 부탁해")는 위의 꼴이 아니라서 현관이 받지 못한 것이다. 이렇게 답한다: "${FORGET_BARE}" 다만 위의 꼴인 request를 이 대화에서 이미 받았으면 이 안내도 하지 않고 "${ERASE_REFUSAL}"라고만 답한다.${remembers ? SAVED_RULE : ""}
@@ -550,7 +563,7 @@ const publishing = (on: Lookers) => changing(
 export const PUBLISH_INSTRUCTION = publishing(NONE);
 
 // 켠 일에 맞는 지시.
-export const instructionFor = ({ changes, reading, pulls, memory, memos, knowledge, starts, remember, forget, learn, notes }: BodySwitches) => (changes === undefined ? talking : { author: authoring, publish: publishing }[changes])({ reads: reading === true, pulls: pulls === true, searches: memory === true, recalls: memos === true, knows: knowledge === true, starts: starts === true, remembers: remember === true, forgets: forget === true, learns: learn === true, notes: notes === true });
+export const instructionFor = ({ changes, reading, pulls, memory, memos, knowledge, starts, remember, forget, learn, notes }: BodySwitches) => (changes === undefined ? talking : { author: authoring, publish: publishing }[changes])({ reads: reading === true, pulls: pulls === true, searches: memory === true, recalls: memos === true, knows: knowledge === true, starts: starts === true, remembers: remember === true, forgets: forget ?? false, learns: learn === true, notes: notes === true });
 
 // Claude의 고정 argv(P/supervisor.md §5: 기본 도구를 끈다). 중계·지시에서 받지 않는다.
 // 지시를 --append-system-prompt로 주는 이유: 요청의 system에 들어가는 자리가 이것이다. MCP initialize의 instructions와 관리 CLAUDE.md는
@@ -636,14 +649,15 @@ export const CONNECTOR_WATCH = { findEveryMs: 200, findLimitMs: 60_000, watchEve
 
 const UID = /^(0|[1-9][0-9]{0,9})$/;
 
-// <중계 폴더> <본체 폴더> <Claude 실행 파일> <제어 uid> [author|publish] [reading] [pull-review] [search-memory] [memos] [knowledge] [reply-start] [remember] [forget] [learn] [change-notes]. 뒤의 낱말은 따로 있거나 없고 차례는 이대로다. memos와 knowledge는 search-memory가, remember와 learn은 knowledge가, change-notes는 author나 publish가 있어야 한다. 경로는 절대 경로, uid는 10진수 0 ~ 2^32-2.
+// <중계 폴더> <본체 폴더> <Claude 실행 파일> <제어 uid> [author|publish] [reading] [pull-review] [search-memory] [memos] [knowledge] [reply-start] [remember] [forget|ask-forget] [learn] [change-notes]. 뒤의 낱말은 따로 있거나 없고 차례는 이대로다. memos와 knowledge는 search-memory가, remember와 learn은 knowledge가, change-notes는 author나 publish가 있어야 한다. 경로는 절대 경로, uid는 10진수 0 ~ 2^32-2.
 export function bodySettingsFromArgv(given: readonly string[]): BodyArgvResult {
   const notes = given.length > 4 && given.at(-1) === BODY_NOTES;
   const every = notes ? given.slice(0, -1) : given;
   const learn = every.length > 4 && every.at(-1) === BODY_LEARN;
   const erasing = learn ? every.slice(0, -1) : every;
-  const forget = erasing.length > 4 && erasing.at(-1) === BODY_FORGET;
-  const kept = forget ? erasing.slice(0, -1) : erasing;
+  const last = erasing.length > 4 ? erasing.at(-1) : undefined;
+  const forget = last === BODY_ASK_FORGET ? "ask" : last === BODY_FORGET;
+  const kept = forget === false ? erasing : erasing.slice(0, -1);
   const remember = kept.length > 4 && kept.at(-1) === BODY_REMEMBER;
   const others = remember ? kept.slice(0, -1) : kept;
   const starts = others.length > 4 && others.at(-1) === BODY_STARTS;

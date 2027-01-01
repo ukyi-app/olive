@@ -16,7 +16,7 @@ import { isInputContent } from "../../src/contract/v2/sources.ts";
 import { LOG_TEXT_CLOSED, STOPPED } from "../../src/diagnosis/memo.ts";
 import { type HandOff, offerCredential, type PeerOf, peerOfSocket } from "../../src/session/credential-socket.ts";
 import { CREDENTIAL_SOCKET, RELAY_SOCKET } from "../../src/session/relay-layout.ts";
-import { TOOL_ERRORS, TOOL_NAMES } from "../../src/session/tool-wire.ts";
+import { TOOL_ERRORS, TOOL_NAMES, TOOLS, withErasing } from "../../src/session/tool-wire.ts";
 import { DAILY_ROTATION } from "../../src/supervisor/dispatch/session-loop.ts";
 import { TOOL_CALL_REFUSALS } from "../../src/supervisor/dispatch/tool-calls.ts";
 import { replyContent } from "../../src/supervisor/frontdoor/reply-candidates.ts";
@@ -544,6 +544,15 @@ const ERASE_ON = {
   own: '  - 관리자가 직접 쓴 말을 지워 달라는 것이면 이렇게 답한다: "제가 지울 수는 없어요. 지울 말에 답장으로, 저를 멘션하고 `잊어 줘`라고만 보내 주세요." 다만 위의 "잊어 줘"뿐인 request를 이 대화에서 이미 받았으면 그렇게 보내도 지워지지 않으니, 안내하지 않고 "저장된 말이나 기록은 제가 지울 수 없어요."라고만 답한다.',
   other: '  - 네 답, 경보, 진단 기록, 메모처럼 관리자가 직접 쓴 말이 아닌 것이면 안내하지 않고 "저장된 말이나 기록은 제가 지울 수 없어요."라고만 답한다.',
 };
+// 확인 버튼을 부탁하는 본체의 글. 위의 첫 세 줄과 관리자가 쓴 말의 줄이 이 글로 바뀐다.
+const ERASE_ASK = {
+  head: `${ERASE_HEAD} 아래에서 맞는 하나를 한다. ${HONEST}`,
+  own: '  - 관리자가 직접 쓴 말을 지워 달라는 것이면("잊어 줘"뿐이어도 같다) `ask_forget`을 인자 없이 한 번 부른다. 지울 말은 현관이 고른다: request가 답장이면 가리킨 말, 아니면 바로 앞의 말이다. ok면 현관이 확인 버튼을 보낸 것이니 글을 더 보내지 않고 턴을 끝낸다.',
+  which: '  - 지울 말이 그 둘이 아니거나 어느 말인지 분명하지 않으면 부르지 않고 이렇게 묻는다: "어느 말을 지울까요? 그 말에 답장으로, 저를 멘션하고 지워 달라고 해 주세요."',
+  failed: '  - `ask_forget`이 ok가 아니면 이렇게 답한다: "제가 지울 수는 없어요. 지울 말에 답장으로, 저를 멘션하고 `잊어 줘`라고만 보내 주세요." 이 대화에서 이미 그렇게 안내했으면 "저장된 말이나 기록은 제가 지울 수 없어요."라고만 답한다.',
+  vague: "  - 지우라는 것인지 쓰지 말라는 것인지 애매하면 부르지 않고 쓰지 않는 쪽으로 따른다.",
+  other: '  - 네 답, 경보, 진단 기록, 메모처럼 관리자가 직접 쓴 말이 아닌 것이면 부르지 않고 "저장된 말이나 기록은 제가 지울 수 없어요."라고만 답한다.',
+};
 const ERASE_BASES = [{}, { starts: true }, { memory: true, memos: true }, { memory: true, knowledge: true, remember: true }, { changes: "author", reading: true }, { changes: "publish", reading: true, pulls: true, memory: true, memos: true, knowledge: true, starts: true, remember: true }] as const;
 
 test("지워 달라는 말의 지시: 모든 본체가 지울 수 없다고 답하게 하는 한 줄이 있고, 안내를 켜면 그 한 줄만 바뀐다. 파일에서 지우는 일과 저장한 글의 말은 그 스위치를 켠 본체에만 있다", () => {
@@ -554,6 +563,22 @@ test("지워 달라는 말의 지시: 모든 본체가 지울 수 없다고 답�
     expect(on).toBe(off.replace(ERASE_OFF, () => [head, form, dressed, ...("remember" in base ? [saved] : []), own, other].join("\n")));
     expect(claudeArgvFor({ ...base, forget: true }).map((arg) => (arg === on ? BODY_INSTRUCTION : arg))).toEqual([...CLAUDE_ARGV]);
   }
+});
+
+test("확인 버튼을 부탁하는 본체의 지시: 지울 수 없다는 한 줄만 바뀌고, 글이 부르라는 도구는 그 본체의 목록에 있다. 그 인자가 없는 본체의 지시에는 그 도구의 이름이 없다", () => {
+  for (const base of ERASE_BASES) {
+    const [off, guided, asks] = [instructionFor(base), instructionFor({ ...base, forget: true }), instructionFor({ ...base, forget: "ask" })];
+    const { head, own, which, failed, vague, other } = ERASE_ASK;
+    expect(asks).toBe(off.replace(ERASE_OFF, () => [head, own, which, failed, vague, other, ...("remember" in base ? [ERASE_ON.saved] : [])].join("\n")));
+    expect([base, off.includes("ask_forget"), guided.includes("ask_forget")]).toEqual([base, false, false]);
+    expect(claudeArgvFor({ ...base, forget: "ask" }).map((arg) => (arg === asks ? BODY_INSTRUCTION : arg))).toEqual([...CLAUDE_ARGV]);
+  }
+  expect(withErasing(TOOLS).map(({ name }) => name)).toContain(namesIn(ERASE_ASK.own)[0]!);
+  // 배운 문장은 확인 버튼보다 먼저 배우는 도구로 뺀다.
+  const learning = { memory: true, knowledge: true, learn: true } as const;
+  const dropped = instructionFor({ ...learning, forget: "ask" }).split("\n");
+  expect(dropped.indexOf(ERASE_ASK.head)).toBe(instructionFor({ ...learning, forget: true }).split("\n").indexOf(ERASE_ON.head));
+  expect(dropped[dropped.indexOf(ERASE_ASK.head) - 1]).toContain("`learn`의 drop으로 뺀다");
 });
 
 test("지워 달라는 말의 답: 지시에 적힌 꼴은 봇이 지우는 말로 받는 꼴이고, 답으로 준 글은 봇이 그 꼴로도, 답인지 모르는 글로도 읽지 않는다", () => {
@@ -588,6 +613,14 @@ test("봇의 \"잊어 줘\"와 본체의 안내를 따로 켠 조합: 본체에 
   expect(meet(true, false)).toEqual({ exact: "bot", dressed: [ERASE_REFUSAL], sentence: [ERASE_REFUSAL], record: [ERASE_REFUSAL], withdrawn: [], saved: [ERASE_REFUSAL] });
   // (다) 본체만 켬: 안내대로 보낸 글이 본체로 온다. 지우지 못했다고 하고, 그 뒤로는 안내 대신 지울 수 없다고만 한다.
   expect(meet(false, true)).toEqual({ exact: [FORGET_MISSED], dressed: [FORGET_BARE, ERASE_REFUSAL], sentence: [FORGET_GUIDE, ERASE_REFUSAL], record: [ERASE_REFUSAL], withdrawn: [], saved: [FORGET_SAVED] });
+  // 확인 버튼을 부탁하는 본체: 봇의 답장 "잊어 줘"만 꺼졌든 버튼만 꺼졌든 부탁이 거절되면 같은 안내로 돌아간다. 그 안내와 되묻는 글은 봇이 지우는 말로도, 답인지 모르는 글로도 읽지 않는다.
+  const asked = [...Object.values(ERASE_ASK).join("\n").replace(HONEST, "").matchAll(/"([^"]*(?:[아어]요|주세요)\.)"/g)].map((match) => match[1]!);
+  expect(asked).toEqual(["어느 말을 지울까요? 그 말에 답장으로, 저를 멘션하고 지워 달라고 해 주세요.", FORGET_GUIDE, ERASE_REFUSAL, ERASE_REFUSAL]);
+  for (const answer of asked) {
+    expect([answer, FORGET.test(answer), PROGRESS.test(answer)]).toEqual([answer, false, false]);
+    expect(answer).not.toMatch(/지웠|잊었|잊을게|모르/);
+  }
+  expect([...FORGET_GUIDE.matchAll(/`([^`]+)`/g)].map(([, form]) => FORGET.test(form!))).toEqual([true]);
   // (라) 둘 다 켬: 안내대로 보낸 글은 봇이 받는다. 다른 것이 붙은 말은 봇이 받지 않아 본체로 오고, 붙이지 말고 보내 달라고 한다.
   expect(meet(true, true)).toEqual({ exact: "bot", dressed: [FORGET_BARE, ERASE_REFUSAL], sentence: [FORGET_GUIDE, ERASE_REFUSAL], record: [ERASE_REFUSAL], withdrawn: [], saved: [FORGET_SAVED] });
   for (const answer of [ERASE_REFUSAL, FORGET_GUIDE, FORGET_MISSED, FORGET_BARE, FORGET_SAVED]) expect(answer).not.toMatch(/지웠|잊었|잊을게|모르/);
@@ -1169,6 +1202,16 @@ test("본체 init: 고정 인자 넷이 없거나, 뒤의 켜는 낱말이나 �
   ]);
   for (const more of [["forget", "forget"], ["forget", "author"], ["forget", "reply-start"], ["search-memory", "knowledge", "forget", "remember"], ["remember", "forget"], ["memos", "forget"], ["Forget"], ["forget", ""]]) expect([more, words(...more).ok]).toEqual([more, false]);
   expect(bodySettingsFromArgv(["/r", "/b", "/c", "forget"])).toEqual({ ok: false, problem: "control_uid" });
+  // 확인 버튼을 부탁하는 낱말은 그 자리에 대신 온다. 둘이 함께 오면 어느 차례든, 앞뒤에 무엇이 있든 거절한다.
+  expect([words("ask-forget"), words("author", "ask-forget"), words("publish", "reading", "pull-review", "search-memory", "memos", "knowledge", "reply-start", "remember", "ask-forget", "learn", "change-notes")]).toEqual([
+    { ok: true, settings: { ...fixed, forget: "ask" } },
+    { ok: true, settings: { ...fixed, changes: "author", forget: "ask" } },
+    { ok: true, settings: { ...fixed, changes: "publish", reading: true, pulls: true, memory: true, memos: true, knowledge: true, starts: true, remember: true, forget: "ask", learn: true, notes: true } },
+  ]);
+  for (const before of [[], ["author"], ["publish", "reading", "pull-review"], ["search-memory"], ["search-memory", "knowledge", "reply-start", "remember"]]) {
+    for (const pair of [["forget", "ask-forget"], ["ask-forget", "forget"], ["ask-forget", "ask-forget"]]) expect([before, pair, words(...before, ...pair).ok]).toEqual([before, pair, false]);
+  }
+  for (const more of [["ask-forget", "reply-start"], ["learn", "ask-forget"], ["Ask-forget"], ["ask_forget"], ["ask"]]) expect([more, words(...more).ok]).toEqual([more, false]);
   // 고친 내용을 답에 넣게 하는 낱말은 맨 끝이고 author나 publish가 있어야 한다.
   expect([words("author", "change-notes"), words("publish", "change-notes"), words("author", "search-memory", "memos", "reply-start", "change-notes"), words("publish", "reading", "pull-review", "search-memory", "memos", "knowledge", "reply-start", "remember", "forget", "change-notes")]).toEqual([
     { ok: true, settings: { ...fixed, changes: "author", notes: true } },
@@ -1194,7 +1237,7 @@ test("본체 init: 고정 인자 넷이 없거나, 뒤의 켜는 낱말이나 �
   expect([on("search-memory", "memos"), on("search-memory", "memos", "knowledge", "reply-start", "remember"), on("memos"), on("search-memory", "knowledge", "memos"), cmdline("search-memory", "memos")]).toEqual([{ memory: true, memos: true }, { memory: true, memos: true, knowledge: true, starts: true, remember: true }, {}, {}, {}]);
   expect([on("search-memory", "knowledge"), on("search-memory", "knowledge", "reply-start"), on("knowledge"), cmdline("search-memory", "knowledge")]).toEqual([{ memory: true, knowledge: true }, { memory: true, knowledge: true, starts: true }, {}, {}]);
   expect([on("search-memory", "knowledge", "remember"), on("search-memory", "remember"), on("remember"), cmdline("search-memory", "knowledge", "remember")]).toEqual([{ memory: true, knowledge: true, remember: true }, {}, {}, {}]);
-  expect([on("forget"), on("search-memory", "knowledge", "reply-start", "remember", "forget"), on("forget", "reply-start"), cmdline("forget")]).toEqual([{ forget: true }, { memory: true, knowledge: true, starts: true, remember: true, forget: true }, {}, {}]);
+  expect([on("forget"), on("search-memory", "knowledge", "reply-start", "remember", "forget"), on("forget", "reply-start"), cmdline("forget"), on("ask-forget"), on("forget", "ask-forget")]).toEqual([{ forget: true }, { memory: true, knowledge: true, starts: true, remember: true, forget: true }, {}, {}, { forget: "ask" }, {}]);
   expect([on("search-memory", "knowledge", "learn"), on("learn"), cmdline("search-memory", "knowledge", "learn")]).toEqual([{ memory: true, knowledge: true, learn: true }, {}, {}]);
   expect([on("author", "change-notes"), on("publish", "forget", "change-notes"), on("change-notes"), cmdline("author", "change-notes")]).toEqual([{ changes: "author", notes: true }, { changes: "publish", forget: true, notes: true }, {}, {}]);
   expect(bodySettingsFromArgv(["r", "/b", "/c", "1"])).toEqual({ ok: false, problem: "relay_dir" });
