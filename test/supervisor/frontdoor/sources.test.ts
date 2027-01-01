@@ -737,7 +737,10 @@ test("운영 요청기는 조립이 만드는 하나다: src에서 요청기를 
     if (file !== "src/supervisor/frontdoor/sources.ts" && (/["'`][^"'`]*frontdoor\/sources(?:\.ts)?["'`]/.test(text) || sameFolder)) importers.push(file);
     stray.push(...strayReferences(file, text));
   }
-  expect(importers).toEqual(["src/supervisor/runtime/boot.ts"]);
+  // 배운 문장의 포트는 조립이 만든 요청기를 받는 꼴만 적는다: 타입만 읽어 스스로 만들지 못한다.
+  const port = "src/supervisor/learned/types.ts";
+  expect(importers).toEqual([port, "src/supervisor/runtime/boot.ts"]);
+  expect((await readText(port)).match(/^.*frontdoor\/sources.*$/gm)).toEqual(['import type { SourceReader } from "../frontdoor/sources.ts";']);
   expect(stray).toEqual([]);
   const boot = await readText("src/supervisor/runtime/boot.ts");
   expect(boot.match(/\.fetchSourcePiece\(/g)).toHaveLength(1);

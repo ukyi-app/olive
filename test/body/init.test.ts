@@ -21,6 +21,8 @@ import { DAILY_ROTATION } from "../../src/supervisor/dispatch/session-loop.ts";
 import { TOOL_CALL_REFUSALS } from "../../src/supervisor/dispatch/tool-calls.ts";
 import { replyContent } from "../../src/supervisor/frontdoor/reply-candidates.ts";
 import { REPLY_TOOL_REFUSALS, REQUEST_REPLY } from "../../src/supervisor/frontdoor/reply-tool.ts";
+import { createLearnTool } from "../../src/supervisor/learned/learn-tool.ts";
+import type { LearnedPorts } from "../../src/supervisor/learned/types.ts";
 import { createSearchMemory, type FoundKnowledge, KNOWLEDGE_LABEL, MEMO_LABEL, SEARCH_LIMITS, SEARCH_REFUSALS, SEARCH_SCOPES, type FoundIncident, type FoundMemo, type IncidentCounts, type SearchAnswer, type SearchMemoryDeps } from "../../src/supervisor/memory/search-memory.ts";
 import { MEMO_RETENTION_MS } from "../../src/ledger/memos.ts";
 import { createReplyWiring, type ReplyWiringDeps } from "../../src/supervisor/runtime/reply-tool-wiring.ts";
@@ -885,7 +887,9 @@ test("본체 지시: 모델에게 보이는 도구는 모두 감독의 네 처�
   // 조립이 도구 호출 모듈에 넘기는 표는 위의 네 표다(계정 기록이 켜지면 뒤의 세 표를 이름 그대로 감싼다). 다른 처리기를 섞으면 여기서 멈춰 위의 대조와 지시를 함께 고치게 한다.
   const boot = await readText("src/supervisor/runtime/boot.ts");
   expect([...boot.matchAll(/^\s*handlers\b.*$/gm)].map((match) => match[0].trim())).toEqual(["handlers: { ...replyWiring.handlers, ...(accountRecorder === null ? modelTools : accountRecorder.watchModel(modelTools)) },"]);
-  expect([...boot.matchAll(/^\s*const modelTools\b.*$/gm)].map((match) => match[0].trim())).toEqual(["const modelTools = { ...workerTools?.handlers, ...publication, ...searchMemory?.handlers };"]);
+  expect([...boot.matchAll(/^\s*const modelTools\b.*$/gm)].map((match) => match[0].trim())).toEqual(["const modelTools = { ...workerTools?.handlers, ...publication, ...searchMemory?.handlers, ...learned.tool };"]);
+  // 배운 문장의 도구는 아직 없다. 생기면 여기서 멈춰 위의 대조와 본체의 지시를 함께 고치게 한다.
+  expect(createLearnTool({} as LearnedPorts)).toBeUndefined();
 });
 
 test("본체 init: 차트가 준 출구 프록시(HTTPS_PROXY)만 Claude에 넘기고, 본체 init 환경의 다른 프록시·자격 이름은 넘기지 않는다", async () => {

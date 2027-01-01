@@ -55,7 +55,10 @@ import { createToolCalls, type ToolCalls } from "../dispatch/tool-calls.ts";
 import { rotationBoundaryAt, type SessionLoopPolicy, type SessionTickResult, sessionTick } from "../dispatch/session-loop.ts";
 import { checkingRunIds, createResultWaitAlarm, createStoppedAnswerBook, RESULT_WAIT_ALERT_MS, type ResultCheckTickResult, resultCheckTick } from "../dispatch/result-check.ts";
 import { createRehelloMemory, type UnreceivedRehello, type UnreceivedTickResult, unreceivedTick } from "../dispatch/unreceived.ts";
-import { createKnowledge } from "../knowledge/knowledge.ts";
+import { createKnowledge, type Knowledge } from "../knowledge/knowledge.ts";
+import { openLearnedFiles } from "../learned/files.ts";
+import { createLearned } from "../learned/index.ts";
+import type { LearnedPorts } from "../learned/types.ts";
 import { createSearchMemory, type SearchMemory } from "../memory/search-memory.ts";
 import { openMemoFiles } from "../memos/files.ts";
 import { createMemos, type MemoMode } from "../memos/memos.ts";
@@ -248,6 +251,8 @@ export interface SupervisorSettings {
   readonly searchMemory?: boolean;
   // 그 도구에 관리자가 병합한 지식 글의 범위(knowledge/knowledge.ts)를 잇는가. searchMemory가 참일 때만 받는다. 없으면 현관에 묻지 않는다.
   readonly knowledge?: boolean;
+  // 대화에서 배운 문장을 쓰는가(learned/index.ts). knowledge가 참일 때만 받는다. 이미 저장한 문장의 정리는 이 값과 상관없이 돈다.
+  readonly learn?: boolean;
   // 본체가 시작 알림이라고 적은 글을 현관에 목적 start로 내는가(frontdoor/reply-tool.ts의 starts). 현관이 그 목적을 받을 때만 켠다.
   readonly replyStart?: boolean;
   // 확인 카드로 물을 보호 파일(src/author/protected-paths.json의 card_files와 publication-judge.ts의 REPOSITORY_PROTECTED)을 고친 변경을 현관까지 내는가.
@@ -610,6 +615,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   if (settings.pullReview !== undefined && (settings.diagnosis === undefined || !pullReviewSettingsFit(settings.pullReview, adminTokens + (settings.reader === undefined ? 0 : readerTokens(settings.reader))))) return fail("config", SUPERVISOR_EXIT.config, "pullReview");
   if (settings.accountSwitching === true && settings.accountRecord !== true) return fail("config", SUPERVISOR_EXIT.config, "accountSwitching:record_off");
   if (settings.knowledge === true && settings.searchMemory !== true) return fail("config", SUPERVISOR_EXIT.config, "knowledge:search_off");
+  if (settings.learn === true && settings.knowledge !== true) return fail("config", SUPERVISOR_EXIT.config, "learn:knowledge_off");
   const testReplyOn = settings.testReply === true && liveFront !== null;
   const waitAlarm = createResultWaitAlarm(waitLimit);
   // 결과 없음 판정의 근거(실행기의 failed_stopped 답, D-147). 답 줄이 적고 결과 검사 박자가 읽는다. 프로세스에 하나다.
@@ -791,8 +797,24 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     }
     artifacts = made.store;
   }
+  // 원문 요청기와 지식 글의 판은 아래 7에서 생긴다.
+  const learned = createLearned({
+    enabled: settings.learn === true,
+    ledger,
+    files: openLearnedFiles(settings.resultDir, deps.createResultBackend),
+    originOf: assignPolicy.originOf,
+    clock: shared,
+    monoNow: () => deps.monoNow(),
+    setTimer: deps.setTimer,
+    random: deps.random,
+    source: () => inputSource,
+    knowledge: () => knowledge,
+    log,
+  });
+  // 켰는데 모두 거짓이면 배우는 부품이 없는 이미지다.
+  if (settings.learn === true) log("learning", { tool: learned.tool !== undefined, search: learned.search !== undefined, front: learned.answer !== undefined });
   // 정리를 부르는 곳은 주기(loop)다. 여기서 만드는 까닭은 장부에 아직 아무것도 적지 않은 때의 마지막 시각을 읽어야 하기 때문이다.
-  const sweeps = createStoreSweeps({ ledger, backend: backend.backend, ...(artifacts === undefined ? {} : { artifacts }), memos: memos.sweep, clock: shared, monoNow: deps.monoNow, log });
+  const sweeps = createStoreSweeps({ ledger, backend: backend.backend, ...(artifacts === undefined ? {} : { artifacts }), memos: memos.sweep, learned: learned.sweep, clock: shared, monoNow: deps.monoNow, log });
   const accountRecorder: AccountRecorder | null =
     settings.accountRecord === true
       ? createAccountRecorder({
@@ -1127,6 +1149,9 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
   let workerTools: WorkerWiring | null = null;
   // 지난 일을 찾는 도구. 켠 감독에서만 만든다.
   let searchMemory: SearchMemory | null = null;
+  // 입력 원문의 요청기와 지식 글의 판. 송신기와 같은 조건에서만 만든다.
+  let inputSource: ReturnType<LearnedPorts["source"]> = null;
+  let knowledge: Knowledge | null = null;
   // 박자는 보내기를 깨우기만 하고 기다리지 않는다: 원문 요청기의 묻기(SOURCE_ASSEMBLY_BUDGET_MS까지)를 박자 기한에 넣지 않는다.
   // 겹친 깨우기는 송신기가 tick_running으로 건너뛴다. 끝 차례가 시작되면 깨우지 않는다.
   const kickSessionInput = (executorId: string): void => {
@@ -1236,6 +1261,8 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     ...(bundles === null ? {} : { bundles }),
     purposeOf,
   });
+  // 잊은 말에서 배운 문장을 받아 간 세션인가. 세션 박자와 세션 입력이 같은 판단을 하도록 둘에 같은 것을 넘긴다.
+  const servedPort = learned.served === undefined ? {} : { served: learned.served };
   const sessionPorts = () => ({
     ledger,
     intake,
@@ -1248,6 +1275,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     beatValid: effectsOpen,
     ...(blockedNotice === null ? {} : { blocked: blockedNotice.notice }),
     ...(accountRecorder?.sessionBlocked === undefined ? {} : { accountBlocked: accountRecorder.sessionBlocked }),
+    ...servedPort,
   });
   let cycle: Cycle;
   try {
@@ -1376,6 +1404,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
               answers,
               effects: effectsPort,
               candidates,
+              ...(learned.answer === undefined ? {} : { learned: learned.answer }),
               setTimer: deps.setTimer,
               // 링크의 묻기는 복원 단계 안에서만 부른다. 단계 기한보다 짧게 두는 까닭은 FRONT_REPLY_MARGIN_MS.
               replyWaitMs: frontReplyWaitMs,
@@ -1585,6 +1614,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
         intakePermit: () => (intake.intakeOpen() ? restorer : null),
         elapsed: () => deps.monoNow(),
       });
+      inputSource = source;
       sessionInput = make.sessionInput({
         ledger,
         // 새 일의 문(접수 문)이다. 보내기는 새 입력을 세션에 넣는 일이다.
@@ -1595,6 +1625,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
         wire: live,
         clock: shared,
         random: deps.random,
+        ...servedPort,
       });
       const { diagnosis } = settings;
       const cardPaths = settings.cardPaths === true;
@@ -1651,8 +1682,8 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
       }
       // 복원이 앞 실행을 옮기기 전에는 앞 감독에게서 판을 받은 세션이 다시 이어져 물을 수 있다. 고른 판은 앞 감독의 메모리에 있었으므로, 그때 현관에 물으면
       // 한 세션이 두 판을 본다.
-      const knowledge = settings.knowledge === true ? createKnowledge({ link: () => (restored() ? currentLink() : undefined), elapsed: () => deps.monoNow(), setTimer: deps.setTimer, observe: (note) => log("knowledge_read", { ...note }) }) : null;
-      if (settings.searchMemory === true) searchMemory = createSearchMemory({ ...(knowledge === null ? {} : { knowledge }), ledger, files: memoFiles, memosKept: settings.memoKeep === "on", originOf: assignPolicy.originOf, clock: shared, monoNow: () => deps.monoNow(), setTimer: deps.setTimer });
+      if (settings.knowledge === true) knowledge = createKnowledge({ link: () => (restored() ? currentLink() : undefined), elapsed: () => deps.monoNow(), setTimer: deps.setTimer, observe: (note) => log("knowledge_read", { ...note }) });
+      if (settings.searchMemory === true) searchMemory = createSearchMemory({ ...(knowledge === null ? {} : { knowledge }), ...(learned.search === undefined ? {} : { learned: learned.search }), ledger, files: memoFiles, memosKept: settings.memoKeep === "on", originOf: assignPolicy.originOf, clock: shared, monoNow: () => deps.monoNow(), setTimer: deps.setTimer });
       // request_reply의 내부 연산 의존은 시험 고정 답과 같은 값이다(문은 접수 문, 링크는 지금 링크, 결과 보관소는 같은 백엔드).
       // 다시 내기 루프의 쉼은 시험 고정 답의 쉼과 같은 값(박자 주기, 두 배씩, 상한 BACKOFF_MAX_BEATS 박자)이다. 관리자가 정할 값(J9)이다.
       replyWiring = createReplyWiring({
@@ -1669,7 +1700,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
         },
         ...(accountRecorder === null ? {} : { onModelReply: accountRecorder.modelReplied }),
       });
-      const modelTools = { ...workerTools?.handlers, ...publication, ...searchMemory?.handlers };
+      const modelTools = { ...workerTools?.handlers, ...publication, ...searchMemory?.handlers, ...learned.tool };
       toolCalls = make.toolCalls({
         ledger,
         gate: intake,
@@ -1755,6 +1786,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     // 쥐고 있는 worker_result를 먼저 깨운다. 아래에서 도구 호출의 처리기가 끝나기를 기다린다.
     workerTools?.stop();
     searchMemory?.stop();
+    learned.stop();
     wake();
     ending = (async () => {
       // shutdown()을 부른 시점. 자격 값 쪽 intake_closed가 깃발 때문인지 진짜 접수 닫힘인지 가르는 기준이다.

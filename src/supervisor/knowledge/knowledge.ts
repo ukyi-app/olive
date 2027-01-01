@@ -62,6 +62,9 @@ export interface Knowledge {
   // 이 세션(ID와 세대)의 판. 처음 부를 때 새로 읽어 정하고 그 세션 동안 바꾸지 않는다. 읽지 못하면 앞 판이고, 앞 판도 없으면 null이다(정해지지 않아
   // 다음에 다시 읽는다). roomMs는 부르는 쪽이 기다릴 수 있는 시간이다. 세션의 첫 물음은 KNOWLEDGE_FIRST_WAIT_MS까지만 기다리고, 그때까지 읽지 못했으면 읽기를 둔 채 null이다.
   choose(session: { readonly id: string; readonly generation: number }, roomMs: number): Promise<Chosen | null>;
+  // 지금의 main을 따로 읽는다. 어느 세션의 판도 아니라서 choose의 답과 앞 판을 바꾸지 않고, 세션의 읽기와 서로 이어받지 않는다. 읽지 못했으면 null이다.
+  // 기록은 남기지 않는다: knowledge_read는 세션이 물은 결과다.
+  latest(): Promise<Edition | null>;
   // 읽던 것을 버리고 더 읽지 않는다.
   stop(): void;
 }
@@ -119,6 +122,7 @@ export function createKnowledge(deps: KnowledgeDeps): Knowledge {
   // 마지막으로 물은 세션. 그 세션의 첫 물음인지 가른다.
   let asked: string | null = null;
   let ended = false;
+  const ending = new AbortController();
 
   const note = (value: KnowledgeNote): void => {
     try {
@@ -189,23 +193,25 @@ export function createKnowledge(deps: KnowledgeDeps): Knowledge {
     return { commit, files, leftOut };
   }
 
-  async function read(key: string, end: number, signal: AbortSignal): Promise<Chosen | null> {
+  // 판 하나를 현관에서 읽는다. 쥔 판을 건드리지 않는다.
+  async function fetched(end: number, signal: AbortSignal): Promise<{ readonly edition: Edition; readonly bytes: number } | KnowledgeFailure | "cancelled"> {
     let got = await collect(end, signal);
     // 읽는 사이에 main이 움직였다. 처음부터 한 번만 다시 묻는다.
     if (got === "changed" && !signal.aborted) got = await collect(end, signal);
-    let edition: Edition | null = null;
-    let result: KnowledgeNote["result"] = "ok";
-    if (typeof got === "string") result = got;
-    else {
-      const bundle = readBundle(got.bytes, got.commit);
-      if (bundle === null) result = "bundle_malformed";
-      else edition = await screened(got.commit, bundle, signal);
-    }
-    if (signal.aborted) result = "cancelled";
-    note({ result, files: result === "ok" ? edition!.files.length : 0, bytes: typeof got === "string" || result !== "ok" ? 0 : got.bytes.length });
-    if (result === "cancelled") return null;
-    if (result === "ok") held = { key, edition: edition!, stale: null };
-    else if (held !== null) held = { key, edition: held.edition, stale: result };
+    if (signal.aborted) return "cancelled";
+    if (typeof got === "string") return got;
+    const bundle = readBundle(got.bytes, got.commit);
+    if (bundle === null) return "bundle_malformed";
+    const edition = await screened(got.commit, bundle, signal);
+    return signal.aborted ? "cancelled" : { edition, bytes: got.bytes.length };
+  }
+
+  async function read(key: string, end: number, signal: AbortSignal): Promise<Chosen | null> {
+    const got = await fetched(end, signal);
+    note(typeof got === "string" ? { result: got, files: 0, bytes: 0 } : { result: "ok", files: got.edition.files.length, bytes: got.bytes });
+    if (got === "cancelled") return null;
+    if (typeof got !== "string") held = { key, edition: got.edition, stale: null };
+    else if (held !== null) held = { key, edition: held.edition, stale: got };
     return held;
   }
 
@@ -235,8 +241,14 @@ export function createKnowledge(deps: KnowledgeDeps): Knowledge {
       reading = { key, work, stop };
       return within(work, waitMs);
     },
+    async latest() {
+      if (ended) return null;
+      const got = await fetched(deps.elapsed() + KNOWLEDGE_BUDGET_MS, ending.signal).catch(() => null);
+      return got === null || typeof got === "string" ? null : got.edition;
+    },
     stop() {
       ended = true;
+      ending.abort();
       reading?.stop.abort();
     },
   };

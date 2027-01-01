@@ -95,6 +95,8 @@ export const SUPERVISOR_ENV = [
 // OLIVE_SEARCH_MEMORY: 지난 진단과 장애를 찾는 도구(supervisor/memory/search-memory.ts). 값의 규칙은 OLIVE_TEST_JOBS와 같다. 본체 init의 인자 search-memory보다 먼저 켠다.
 // OLIVE_KNOWLEDGE: 그 도구로 관리자가 병합한 지식 글까지 찾기(supervisor/knowledge/knowledge.ts). 값의 규칙은 OLIVE_TEST_JOBS와 같고, "on"은 OLIVE_SEARCH_MEMORY도
 // "on"일 때만 받는다: 도구가 없으면 켜도 아무도 부르지 못한다.
+// OLIVE_LEARN: 대화에서 배운 문장을 쓰기(supervisor/learned/). 값의 규칙은 OLIVE_TEST_JOBS와 같고, "on"은 OLIVE_KNOWLEDGE도 "on"일 때만 받는다: 병합된 글을 읽지 못하면
+// 병합됐는지, 관리자가 지웠는지 알 수 없다. 이미 저장한 문장의 취소, 잊기, 기한은 이 값과 상관없이 돈다.
 // OLIVE_REPLY_START: 본체가 시작 알림이라고 적은 글을 현관에 목적 start로 내기(frontdoor/reply-tool.ts). 값의 규칙은 OLIVE_TEST_JOBS와 같다. 함정: 현관이 그
 // 목적을 받는지는 연결로 알 수 없다. 받지 않는 현관에 켜면 시작 알림이 거절되어 사람에게 가지 않는다.
 // OLIVE_CARD_PATHS: 확인 카드로 물을 보호 파일을 고친 변경을 현관까지 내기(README "보호 파일과 확인 카드"). 값의 규칙은 OLIVE_TEST_JOBS와 같다. 함정: 카드 칸을
@@ -127,6 +129,7 @@ export const SUPERVISOR_OPTIONAL_ENV = [
   "OLIVE_MEMO_KEEP",
   "OLIVE_SEARCH_MEMORY",
   "OLIVE_KNOWLEDGE",
+  "OLIVE_LEARN",
   "OLIVE_REPLY_START",
   "OLIVE_CARD_PATHS",
   "OLIVE_CHANGE_NOTES",
@@ -280,6 +283,9 @@ export function settingsFromEnv(env: Readonly<Record<string, string | undefined>
   const knowledge = env.OLIVE_KNOWLEDGE ?? "";
   if (knowledge !== "" && knowledge !== "on" && knowledge !== "off") return invalid("OLIVE_KNOWLEDGE");
   if (knowledge === "on" && searchMemory !== "on") return invalid("OLIVE_KNOWLEDGE");
+  const learn = env.OLIVE_LEARN ?? "";
+  if (learn !== "" && learn !== "on" && learn !== "off") return invalid("OLIVE_LEARN");
+  if (learn === "on" && knowledge !== "on") return invalid("OLIVE_LEARN");
   const replyStart = env.OLIVE_REPLY_START ?? "";
   if (replyStart !== "" && replyStart !== "on" && replyStart !== "off") return invalid("OLIVE_REPLY_START");
   const cardPaths = env.OLIVE_CARD_PATHS ?? "";
@@ -390,6 +396,7 @@ export function settingsFromEnv(env: Readonly<Record<string, string | undefined>
       ...(memoKeep === "on" || memoKeep === "purge" ? { memoKeep } : {}),
       ...(searchMemory === "on" ? { searchMemory: true } : {}),
       ...(knowledge === "on" ? { knowledge: true } : {}),
+      ...(learn === "on" ? { learn: true } : {}),
       ...(replyStart === "on" ? { replyStart: true } : {}),
       ...(cardPaths === "on" ? { cardPaths: true } : {}),
       ...(changeNotes === "on" ? { changeNotes: true } : {}),

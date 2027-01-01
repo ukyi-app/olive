@@ -164,6 +164,20 @@ test("OLIVE_KNOWLEDGE: 없음·빈 값·off는 꺼짐(조립에 칸도 없다), 
   for (const bad of ["ON", "true", "1", " on", "main"]) expect([bad, parsed(bad, "on")]).toEqual([bad, refused]);
 });
 
+test("OLIVE_LEARN: 없음·빈 값·off는 꺼짐(조립에 칸도 없다), on은 OLIVE_KNOWLEDGE도 on일 때만 켬, 그 밖의 값은 그 이름으로 invalid다", () => {
+  const parsed = (value?: string, knowledge?: string) => settingsFromEnv({ ...FULL, OLIVE_SEARCH_MEMORY: "on", ...(value === undefined ? {} : { OLIVE_LEARN: value }), ...(knowledge === undefined ? {} : { OLIVE_KNOWLEDGE: knowledge }) });
+  for (const none of [undefined, "", "off"]) {
+    for (const knowledge of [undefined, "on"]) {
+      const off = parsed(none, knowledge);
+      expect([none, knowledge, off.ok, off.ok && Object.hasOwn(off.settings, "learn")]).toEqual([none, knowledge, true, false]);
+    }
+  }
+  expect(parsed("on", "on")).toMatchObject({ ok: true, settings: { knowledge: true, learn: true } });
+  const refused = { ok: false, name: "OLIVE_LEARN", problem: "invalid" } as const;
+  for (const knowledge of [undefined, "", "off"]) expect([knowledge, parsed("on", knowledge)]).toEqual([knowledge, refused]);
+  for (const bad of ["ON", "true", "1", " on", "purge"]) expect([bad, parsed(bad, "on")]).toEqual([bad, refused]);
+});
+
 test("OLIVE_REPLY_START: 없음·빈 값·off는 꺼짐(조립에 칸도 없다), on은 켬, 그 밖의 값은 그 이름으로 invalid다", () => {
   const parsed = (value?: string) => settingsFromEnv(value === undefined ? FULL : { ...FULL, OLIVE_REPLY_START: value });
   for (const none of [undefined, "", "off"]) {

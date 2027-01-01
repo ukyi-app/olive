@@ -13,6 +13,7 @@ import { scanText } from "../../secret-scan/scan.ts";
 import type { ToolCallFacts, ToolHandler } from "../dispatch/tool-calls.ts";
 import { type Chosen, KNOWLEDGE_INDEX, type Knowledge, type KnowledgeFailure, type LeftOut } from "../knowledge/knowledge.ts";
 import { admit, type AdmitPorts, type AdmitRefusal, isPlainObject } from "../frontdoor/reply-tool.ts";
+import type { LearnedSearch } from "../learned/answer.ts";
 import type { MemoFiles } from "../memos/files.ts";
 import { listMemos, readMemo } from "../memos/memos.ts";
 import type { PeekableClock } from "../runtime/shared-clock.ts";
@@ -128,6 +129,8 @@ export interface SearchMemoryDeps {
   readonly memosKept: boolean;
   // 지식 글의 판(knowledge/knowledge.ts). 없으면 범위 knowledge를 모르는 값으로 거절한다.
   readonly knowledge?: Knowledge;
+  // 그 범위의 답에 더할 배운 문장(learned/answer.ts). 없으면 답에 그 칸도 없다.
+  readonly learned?: LearnedSearch;
   readonly originOf: AssignLoopPolicy["originOf"];
   // 하한을 올리지 않는 읽기만 쓴다. 올리면 다음 박자의 시계 판정이 바뀐다.
   readonly clock: Pick<PeekableClock, "peek">;

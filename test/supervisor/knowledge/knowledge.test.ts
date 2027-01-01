@@ -246,3 +246,35 @@ test("판을 짓는 모듈은 찾기 도구와 조립만 들이고, 장부와 �
   const imports = [...(await Bun.file(new URL(`../../../${path}`, import.meta.url)).text()).matchAll(/from "([^"]+)"/g)].map((match) => match[1]);
   expect(imports).toEqual(["node:crypto", "../../contract/v2/index.ts", "../../secret-scan/scan.ts", "../frontdoor/link.ts"]);
 });
+
+test("main을 따로 읽어도 세션의 판, 쥔 판, 첫 물음의 기다림, 기록이 바뀌지 않고, 세션은 그 읽기를 이어받지 않는다", async () => {
+  const r = rig(serve(A, bundleBytes(A, PAGES)));
+  expect((await r.knowledge.latest())?.commit).toBe(A);
+  expect(r.notes).toEqual([]);
+  // 쥔 판이 되지 않았다: 세션이 읽지 못하면 앞 판이 없다.
+  r.state.respond = refuse("read_failed");
+  expect(await r.knowledge.choose(ONE, ROOM)).toBeNull();
+
+  r.state.respond = serve(A, bundleBytes(A, PAGES));
+  expect((await r.knowledge.choose(ONE, ROOM))?.edition.commit).toBe(A);
+  // main이 움직인 뒤 따로 읽는 중에 새 세션이 묻는다.
+  let release = (): void => {};
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  r.state.respond = async ({ offset }) => (await gate, chunk(pieceOf(A, bundleBytes(A, PAGES), offset)));
+  const old = r.knowledge.latest();
+  r.state.respond = serve(B, bundleBytes(B, PAGES));
+  const from = r.asked.length;
+  expect((await r.knowledge.choose(TWO, ROOM))?.edition.commit).toBe(B);
+  expect(r.asked.length).toBe(from + 1);
+  release();
+  expect((await old)?.commit).toBe(A);
+  expect((await r.knowledge.choose(TWO, ROOM))?.edition.commit).toBe(B);
+  expect(await r.knowledge.latest()).toMatchObject({ commit: B });
+
+  r.state.respond = refuse("read_failed");
+  expect(await r.knowledge.latest()).toBeNull();
+  r.knowledge.stop();
+  r.state.respond = serve(B, bundleBytes(B, PAGES));
+  const asked = r.asked.length;
+  expect([await r.knowledge.latest(), r.asked.length]).toEqual([null, asked]);
+});
