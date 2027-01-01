@@ -14,6 +14,7 @@ import type { ToolCallFacts, ToolHandler } from "../dispatch/tool-calls.ts";
 import { type Chosen, KNOWLEDGE_INDEX, type Knowledge, type KnowledgeFailure, type LeftOut } from "../knowledge/knowledge.ts";
 import { admit, type AdmitPorts, type AdmitRefusal, isPlainObject } from "../frontdoor/reply-tool.ts";
 import type { LearnedSearch } from "../learned/answer.ts";
+import { LEARNED_PAGE } from "../learned/types.ts";
 import type { MemoFiles } from "../memos/files.ts";
 import { listMemos, readMemo } from "../memos/memos.ts";
 import type { PeekableClock } from "../runtime/shared-clock.ts";
@@ -284,18 +285,20 @@ function shown({ entry, summary, lines }: Hit, words: readonly string[], share: 
 function knowledgeAnswer({ edition, stale }: Chosen, { words, limit }: Query): SearchAnswer {
   const revision = edition.commit.slice(0, REVISION_CHARS);
   const searching = words.length > 0;
+  // 함정: 병합된 배운 글에는 그 뒤에 관리자가 빼거나 잊은 문장이 남아 있을 수 있다. 여기서는 가릴 줄을 모르므로 글을 통째로 빼고, 없는 것으로 읽히지 않게 못 본 것으로 센다.
+  const files = edition.files.filter(({ path }) => path !== LEARNED_PAGE);
   // 경로가 맞는 파일이 먼저, 색인이 맨 뒤다. 색인은 다른 파일의 이름과 제목을 담아 거의 늘 맞으므로, 앞에 두면 정작 찾는 글의 자리를 차지한다.
   const rank = (path: string): number => (matches(words, [path]) ? 0 : path === KNOWLEDGE_INDEX ? 2 : 1);
   const wanted = searching
-    ? edition.files.filter(({ path, text }) => matches(words, [path, ...text.split("\n")])).sort((a, b) => rank(a.path) - rank(b.path))
-    : edition.files.filter(({ path }) => path === KNOWLEDGE_INDEX);
+    ? files.filter(({ path, text }) => matches(words, [path, ...text.split("\n")])).sort((a, b) => rank(a.path) - rank(b.path))
+    : files.filter(({ path }) => path === KNOWLEDGE_INDEX);
   let left: number = SEARCH_LIMITS.answerChars;
   const take = (size: number): boolean => size <= left && ((left -= size), true);
   const found: FoundKnowledge[] = [];
   for (const { path, text } of wanted) if (found.length < limit && take(sizeOf(path) + sizeOf(text))) found.push({ label: KNOWLEDGE_LABEL, revision, path, text });
   const shown = new Set(found.map(({ path }) => path));
   const leftOut = edition.leftOut.filter(({ path }) => take(path === null ? 0 : sizeOf(path)));
-  const others = (searching ? wanted : edition.files).filter(({ path }) => !shown.has(path));
+  const others = (searching ? wanted : files).filter(({ path }) => !shown.has(path));
   const paths = others.map(({ path }) => path).filter((path) => take(sizeOf(path)));
   return {
     outcome: "ok",
@@ -308,7 +311,7 @@ function knowledgeAnswer({ edition, stale }: Chosen, { words, limit }: Query): S
     paths,
     left_out: leftOut,
     more: wanted.length > found.length || paths.length < others.length,
-    unseen: edition.leftOut.length,
+    unseen: edition.leftOut.length + edition.files.length - files.length,
   };
 }
 

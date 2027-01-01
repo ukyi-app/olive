@@ -663,7 +663,7 @@ describe("실제 현관과 세션 정책", () => {
 
   test("저장된 배운 문장이 있어도 배우기를 끄든 켜든 도구 목록, 지식 글을 찾은 답, 현관에 보낸 것, 부품이 받는 포트가 같다. 지식 글 없이 켜면 기동하지 않는다", async () => {
     const COMMIT = commitOf("learned");
-    const bytes = bundleBytes(COMMIT, [["INDEX.md", "# 색인"], ["lessons/learned.md", "- 초록색 창고의 사다리는 문 옆에 둔다"]]);
+    const bytes = bundleBytes(COMMIT, [["INDEX.md", "# 색인"], ["lessons/learned.md", "- 초록색 창고의 열쇠는 서랍에 둔다"], ["lessons/shed.md", "초록색 창고의 사다리는 문 옆에 둔다"]]);
     const seen = [];
     for (const learn of [false, true]) {
       const f = frontWorld();
@@ -697,8 +697,8 @@ describe("실제 현관과 세션 정책", () => {
       expect(JSON.stringify([f.w.events, f.sent, answer])).not.toContain(SENTENCE);
     }
     expect(seen[1]).toEqual(seen[0]!);
-    expect(seen[0]).toMatchObject({ tools: ["request_reply", "search_memory"], answer: { outcome: "ok", scope: "knowledge", found: [{ path: "lessons/learned.md" }] } });
-    expect(JSON.stringify(seen[0]!.answer)).not.toMatch(/learned_not_shown|marked/);
+    expect(seen[0]).toMatchObject({ tools: ["request_reply", "search_memory"], answer: { outcome: "ok", scope: "knowledge", found: [{ path: "lessons/shed.md" }], unseen: 1 } });
+    expect(JSON.stringify(seen[0]!.answer)).not.toMatch(/learned|marked|열쇠/);
 
     const refused = frontWorld();
     withSession(refused);
