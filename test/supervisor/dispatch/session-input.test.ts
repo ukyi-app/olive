@@ -820,9 +820,13 @@ test("잊은 말에서 배운 문장을 받아 간 세션에는 말을 넣지 �
     const s = await running(w);
     const a = said(w, "다음 말");
     w.state.unreadable = unreadable;
-    w.after.served = (runId) => runId === s.runId;
+    const mark = () => void (w.after.served = (runId) => runId === s.runId);
+    // 한 번은 원문을 읽기 전부터, 한 번은 읽는 사이에 잊는다.
+    if (unreadable) mark();
+    else w.sourceHook(mark);
     expect(await w.sender.tick(POLICY)).toEqual({ kind: "not_sent", inputJobId: a.jobId, reason: "input_forgotten" });
     expect(w.wire.handed).toEqual([]);
+    w.sourceHook(null);
     w.after.served = () => {
       throw new Error("읽기 오류");
     };

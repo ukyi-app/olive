@@ -29,7 +29,7 @@ const page = (...lines: (readonly [noteId: string, sentence: string])[]) => ({ p
 const UNKNOWN: LearnAnswer = { outcome: "unknown", tool: LEARN };
 const refused = (reason: string, field: string | null = null) => ({ outcome: "refused", tool: LEARN, reason, field }) as LearnAnswer;
 
-interface Typed { readonly request: string; readonly quoted?: readonly unknown[]; readonly record?: readonly unknown[] }
+interface Typed { readonly request: string; readonly quoted?: readonly string[]; readonly record?: readonly string[] }
 
 function world({ path = tempPath() } = {}) {
   const dir = tempDir();
@@ -60,7 +60,9 @@ function world({ path = tempPath() } = {}) {
               await Promise.resolve();
               const told = hook.read(requestId);
               if (told) return told;
-              const bytes = new TextEncoder().encode(JSON.stringify({ v: 1, quoted: [], ...typed.get(requestId)! }));
+              // 요청기가 받는 두 판과 같은 칸과 차례다.
+              const { request, quoted = [], record } = typed.get(requestId)!;
+              const bytes = new TextEncoder().encode(JSON.stringify(record === undefined ? { v: 1, request, quoted } : { v: 2, request, quoted, record }));
               seen.lent.push(bytes);
               return { kind: "complete", bytes };
             },
@@ -219,8 +221,8 @@ test("꼴이 틀린 인자와 저장하지 않는 문장은 까닭과 칸으로 
 
 test("옮겨 온 글과 지난 기록에만 있는 문장은 저장하지 않는다. 경보의 턴에서는 아무것도 하지 않는다", async () => {
   const elsewhere: Typed[] = [
-    { request: "이거 봐 줘", quoted: [{ text: SAID }] },
-    { request: "이거 봐 줘", record: [{ role: "admin", text: SAID }] },
+    { request: "이거 봐 줘", quoted: [SAID] },
+    { request: "이거 봐 줘", record: [SAID] },
   ];
   for (const content of elsewhere) {
     const w = world();
@@ -517,6 +519,8 @@ test("목록으로만 본 세션도 그 문장의 말을 잊으면 바뀌어야 
   forget(w.ledger, forgotten.sourceRef, w.time.now);
   expect(w.tool.served(reader.runId)).toBe(false);
   forget(w.ledger, early.sourceRef, w.time.now);
+  // 뒤에 본 빈 목록이 앞에서 받아 간 것을 지우지 않는다.
+  expect((await w.listed()).notes).toEqual([]);
   expect([w.tool.served(reader.runId), w.tool.served(early.runId)]).toEqual([true, false]);
   // 정리가 줄을 닫고 파일을 지운 뒤에도 안다.
   expect(createLearnedSweep({ ledger: w.ledger, files: w.files, merged: { inEdition: () => null } })(w.time.now)).toMatchObject({ deleted: [note_id] });
