@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { REVIEWER_EXIT } from "../../src/main/reviewer.ts";
 import { readText, root } from "../files.ts";
+import { builtPrograms, expectProgramLayer } from "./layers.ts";
 import { BUN_LICENSE_PATH, bunLicenseCopy, fetching, licenseChecks } from "./licenses.ts";
 
 // 자체 리뷰 역할 이미지(images/reviewer/)의 계약. 이미지 안의 파일과 실행은 빌드의 image-check와 run-check가 보고, 여기서는 그 검사가 빠지지 않는지와
@@ -33,9 +34,11 @@ test("리뷰 이미지: 두 바탕은 olive 이미지와 같은 판과 digest의
 });
 
 test("리뷰 이미지: 최종 단계는 검사한 파일을 옮기고 uid 10002와 기본 명령만 얹는다. 어느 단계에도 환경과 포트가 없다", async () => {
-  expect(await linesOf("configured")).toEqual(["COPY --from=image-check /rootfs/ /", "USER 10002:10002", 'CMD ["/opt/olive/olive-reviewer"]']);
-  // 이 COPY가 run-check를 빌드에 잇는다.
-  expect(await linesOf("(final)")).toEqual([`COPY --from=run-check ${BUN_LICENSE_PATH} ${BUN_LICENSE_PATH}`]);
+  const [configured, final] = [await linesOf("configured"), await linesOf("(final)")];
+  expect(configured.filter((line) => !line.startsWith("COPY "))).toEqual(["USER 10002:10002", 'CMD ["/opt/olive/olive-reviewer"]']);
+  expect(final.filter((line) => !line.startsWith("COPY "))).toEqual([]);
+  expectProgramLayer([...configured, ...final], "/opt/olive/olive-reviewer", BUN_LICENSE_PATH);
+  expect(builtPrograms(await linesOf("image-check"), "reviewer-build")).toEqual(["/opt/olive/olive-reviewer"]);
   expect((await stages(FILE)).flatMap(({ lines }) => lines).filter((line) => /^(?:ENV|ARG|EXPOSE|VOLUME)\b/.test(line))).toEqual([]);
 });
 

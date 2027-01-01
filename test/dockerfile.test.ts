@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { AGENT_SOURCE } from "../src/main/agent-install.ts";
 import { ROLE_AGENT_EXIT } from "../src/main/role-agent.ts";
 import { readText } from "./files.ts";
+import { copies } from "./images/layers.ts";
 import { BUN_LICENSE_PATH, bunLicenseCopy, fetching, licenseChecks } from "./images/licenses.ts";
 
 type Stage = { base: string; name?: string; lines: string[] };
@@ -120,6 +121,17 @@ test("dockerfile: image-check의 모든 검사가 한 RUN에서 && 로만 이어
     ...licenseChecks("/rootfs"),
     "touch /image-check.ok",
   ]);
+});
+
+// 아래 층이 바뀌면 위층은 내용이 같아도 노드에 새로 풀린다. 판마다 바뀌는 src가 대리나 node_modules의 아래에 있거나 같은 층에 섞이면
+// 배포마다 큰 층이 새로 쌓인다.
+test("dockerfile: 판마다 바뀌는 src는 runtime-files의 마지막 층에 따로 있다", async () => {
+  const { lines } = stage(await stages(), "runtime-files");
+  const last = { from: null, exclude: [], other: [], sources: ["src"], target: "./src" };
+  expect(copies(lines.slice(-1))).toEqual([last]);
+  // 앞의 층이 옮기는 것은 여기 적은 것뿐이다. 폴더째(저장소의 `.`, 다른 단계의 `/app/`) 옮기면 src가 앞 층에도 든다.
+  const earlier = copies(lines).slice(0, -1).flatMap(({ sources }) => sources);
+  expect(earlier.filter((source) => !/^(?:\/app\/node_modules|\/out\/olive-agent|package\.json|images\/licenses\/[^/]+\/LICENSE\.md)$/.test(source))).toEqual([]);
 });
 
 test("dockerfile: 바깥에서 받는 줄이 없고, runtime-files가 저장소의 Bun 저작권 글을 옮긴다", async () => {

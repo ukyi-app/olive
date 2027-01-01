@@ -5,6 +5,7 @@ import { COMMANDS } from "../../src/author/commands.ts";
 import { HOMELAB_SMOKE } from "../../src/author/request.ts";
 import { AUTHOR_EXIT } from "../../src/main/author.ts";
 import { readText, root } from "../files.ts";
+import { builtPrograms, expectProgramLayer } from "./layers.ts";
 import { BUN_LICENSE_PATH, bunLicenseCopy, fetching } from "./licenses.ts";
 
 // 작성 역할 이미지(images/author/)의 계약. 이미지 안의 파일과 실행은 빌드의 image-check와 run-check가 보고, 여기서는 그 검사가 빠지지 않는지와
@@ -37,9 +38,11 @@ test("작성 이미지: 바탕은 olive 이미지와 같은 판과 digest의 Bun
 
 test("작성 이미지: 최종 단계는 검사한 파일을 옮기고 uid 10002와 기본 명령만 얹는다. 어느 단계에도 환경과 포트가 없다", async () => {
   const all = await stages(FILE);
-  expect((await stage("configured")).lines).toEqual(["COPY --from=image-check /rootfs/ /", "USER 10002:10002", 'CMD ["/opt/olive/olive-author"]']);
-  // 이 COPY가 run-check를 빌드에 잇는다.
-  expect(all.at(-1)!.lines).toEqual(["COPY --from=run-check /etc/passwd /etc/passwd"]);
+  const configured = (await stage("configured")).lines;
+  expect(configured.filter((line) => !line.startsWith("COPY "))).toEqual(["USER 10002:10002", 'CMD ["/opt/olive/olive-author"]']);
+  expect(all.at(-1)!.lines.filter((line) => !line.startsWith("COPY "))).toEqual([]);
+  expectProgramLayer([...configured, ...all.at(-1)!.lines], "/opt/olive/olive-author", "/etc/passwd");
+  expect(builtPrograms((await stage("image-check")).lines, "author-build")).toEqual(["/opt/olive/olive-author"]);
   expect(all.flatMap(({ lines }) => lines).filter((line) => /^(?:ENV|ARG|EXPOSE|VOLUME)\b/.test(line))).toEqual([]);
 });
 
