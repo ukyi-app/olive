@@ -6,7 +6,7 @@
 import { describe, expect, test } from "bun:test";
 import { createHash, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { parsePrincipal } from "../../../src/contract/v1/index.ts";
-import { type Envelope, FRONTDOOR_CONTRACT } from "../../../src/contract/v2/index.ts";
+import { type Envelope, FRONTDOOR_CONTRACT, type LearnedBundle } from "../../../src/contract/v2/index.ts";
 import type { FrontDoorLink } from "../../../src/supervisor/frontdoor/link.ts";
 import { frontDoorOriginOf } from "../../../src/supervisor/frontdoor/effects.ts";
 import { replyRequestDigest } from "../../../src/supervisor/frontdoor/reply-candidates.ts";
@@ -662,7 +662,7 @@ describe("실제 현관과 세션 정책", () => {
     return running;
   }
 
-  test("배우기를 끈 감독은 저장된 문장이 있어도 도구, 지식 글을 찾은 답, 현관에 보낸 것, 부품이 받는 포트에 그 흔적이 없다. 켜면 learn, 지식 글의 답의 칸 셋, 잊은 문장을 받아 간 세션인지 묻는 포트 둘만 더해진다. 지식 글 없이 켜면 기동하지 않는다", async () => {
+  test("배우기를 끈 감독은 저장된 문장이 있어도 도구, 지식 글을 찾은 답, 현관에 보낸 것, 부품이 받는 포트에 그 흔적이 없고 현관의 배운 문장 물음에 답하지 않는다. 켜면 learn, 지식 글의 답의 칸 셋, 잊은 문장을 받아 간 세션인지 묻는 포트 둘, 현관의 물음에 주는 답만 더해지고, 그 물음의 상한은 다시 붙어도 이어진다. 지식 글 없이 켜면 기동하지 않는다", async () => {
     const COMMIT = commitOf("learned");
     const bytes = bundleBytes(COMMIT, [["INDEX.md", "# 색인"], ["lessons/learned.md", "- 초록색 창고의 열쇠는 서랍에 둔다"], ["lessons/shed.md", "초록색 창고의 사다리는 문 옆에 둔다"]]);
     const seen = [];
@@ -691,18 +691,30 @@ describe("실제 현관과 세션 정책", () => {
       const answer = await given!.handlers.search_memory!(facts, { scope: "knowledge", words: "창고" }, 0, () => true);
       for (let i = 0; i < 12; i += 1) await f.w.time.advance(f.w.settings.timing.beatEveryMs);
       const learned = (event: string) => f.w.events.filter((e) => e.event === event).map((e) => e.fields);
-      expect([learn, files.list(), learned("learning"), learned("learned_notes").at(-1)]).toEqual([learn, [noteId], learn ? [{ tool: true, search: true, front: false }] : [], learn ? { waiting: 1, merged: 0, saved: 1, corrected: 0, recorrected: 0, dropped: 0, merged_ever: 0 } : undefined]);
+      expect([learn, files.list(), learned("learning"), learned("learned_notes").at(-1)]).toEqual([learn, [noteId], learn ? [{ tool: true, search: true, front: true }] : [], learn ? { waiting: 1, merged: 0, saved: 1, corrected: 0, recorrected: 0, dropped: 0, merged_ever: 0 } : undefined]);
       const beat = (f.w.captured.beatPorts!.session ?? {}) as { served?: (runId: string) => boolean };
+      const keys = (ports: object) => Object.keys(ports).sort();
+      const sent = [...new Set(f.sent.map((envelope) => envelope.header.action))].sort();
+      const link = keys(f.w.captured.frontLinks![0]!.deps);
+      expect(link.includes("learned")).toBe(learn);
+      const fetched = () => f.effect("learned_fetch", { rejected: [], ask: [] });
       if (learn) {
+        expect(await fetched()).toEqual({ kind: "replied", action: "learned_fetch", sent: true });
+        const { piece } = f.sent.at(-1)!.body as { piece: { chunk_b64url: string } };
+        expect((JSON.parse(Buffer.from(piece.chunk_b64url, "base64url").toString("utf8")) as LearnedBundle).notes).toMatchObject([{ note_id: noteId, input_job_ids: [facts.inputJobId], sentence: SENTENCE }]);
+        for (let n = 2; n <= 16; n += 1) expect(await fetched()).toMatchObject({ sent: true });
+        await f.connect();
+        expect(await fetched()).toEqual({ kind: "replied", action: "learned_fetch", sent: false });
         const asked = () => [beat.served!(facts.runId), (input as typeof beat).served!(facts.runId)];
         expect(await given!.handlers.learn!(facts, { list: true }, 0, () => true)).toMatchObject({ did: "listed", notes: [{ note_id: noteId, sentence: SENTENCE }] });
         expect(asked()).toEqual([false, false]);
         forget(ledger, t.words[2]!.sourceRef, f.w.wall);
         expect(asked()).toEqual([true, true]);
+      } else {
+        const before = f.sent.length;
+        expect([await fetched(), f.sent.length]).toEqual([{ kind: "unhandled", action: "learned_fetch", job: null }, before]);
       }
-      const keys = (ports: object) => Object.keys(ports).sort();
-      const sent = [...new Set(f.sent.map((envelope) => envelope.header.action))].sort();
-      seen.push({ tools: Object.keys(given!.handlers), answer, sent, input: keys(input), link: keys(f.w.captured.frontLinks![0]!.deps), session: keys(beat) });
+      seen.push({ tools: Object.keys(given!.handlers), answer, sent, input: keys(input), link: link.filter((name) => name !== "learned"), session: keys(beat) });
       expect(await running.stop()).toBe(0);
       expect(JSON.stringify([f.w.events, f.sent])).not.toContain(SENTENCE);
     }
