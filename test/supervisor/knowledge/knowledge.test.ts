@@ -212,6 +212,22 @@ test("새 세션은 앞 세션이 읽던 것을 이어받지 않고 버린다: �
   expect(r.notes.map(({ result }) => result).sort()).toEqual(["cancelled", "ok"]);
 });
 
+test("앞 세션의 읽기가 끝나 가는 어느 순간에 새 세션이 물어도, 버린 읽기는 판이 되지 않는다", async () => {
+  const before = new Set<number>();
+  for (let ticks = 0; ticks < 40; ticks += 1) {
+    const r = rig(serve(A, bundleBytes(A, PAGES)));
+    void r.knowledge.choose(ONE, ROOM);
+    for (let i = 0; i < ticks; i += 1) await Promise.resolve();
+    const finished = r.notes.length;
+    before.add(finished);
+    r.state.respond = refuse("read_failed");
+    // 먼저 끝난 읽기만 앞 판이 된다.
+    const after = await r.knowledge.choose(TWO, ROOM);
+    expect([ticks, after?.edition.commit ?? null, r.notes.slice(finished).map(({ result }) => result).sort()]).toEqual([ticks, finished === 1 ? A : null, finished === 1 ? ["read_failed"] : ["cancelled", "read_failed"]]);
+  }
+  expect([...before]).toEqual([0, 1]);
+});
+
 test("끝 차례에 읽던 것을 버리고 더 묻지 않는다", async () => {
   const r = rig((_, __, { signal }) => new Promise((resolve) => signal!.addEventListener("abort", () => resolve({ answered: false, cause: "timeout" }))));
   const waiting = r.knowledge.choose(ONE, ROOM);

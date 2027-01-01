@@ -207,7 +207,9 @@ export function createKnowledge(deps: KnowledgeDeps): Knowledge {
   }
 
   async function read(key: string, end: number, signal: AbortSignal): Promise<Chosen | null> {
-    const got = await fetched(end, signal);
+    const result = await fetched(end, signal);
+    // 읽기가 끝나고 여기서 이어지는 사이에도 새 세션이 이 읽기를 버릴 수 있다.
+    const got = signal.aborted ? "cancelled" : result;
     note(typeof got === "string" ? { result: got, files: 0, bytes: 0 } : { result: "ok", files: got.edition.files.length, bytes: got.bytes });
     if (got === "cancelled") return null;
     if (typeof got !== "string") held = { key, edition: got.edition, stale: null };
@@ -244,7 +246,7 @@ export function createKnowledge(deps: KnowledgeDeps): Knowledge {
     async latest() {
       if (ended) return null;
       const got = await fetched(deps.elapsed() + KNOWLEDGE_BUDGET_MS, ending.signal).catch(() => null);
-      return got === null || typeof got === "string" ? null : got.edition;
+      return ending.signal.aborted || got === null || typeof got === "string" ? null : got.edition;
     },
     stop() {
       ended = true;
