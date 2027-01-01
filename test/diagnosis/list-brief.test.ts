@@ -52,6 +52,8 @@ test("요약은 뺀 칸이 있을 수 있다는 것, 전체 개수, 더 보는 �
   for (const args of [{}, { limit: "7" }, { labelSelector: "app=web" }]) expect(count(args, cut)).toEqual(["전체는 적어도 7개이고 이 답에는 2개가 있다", unseen]);
   expect(count({}, { continue: CURSOR })).toEqual(["전체는 적어도 2개이고 이 답에는 2개가 있다", unseen]);
   expect(count({}, { continue: CURSOR, metadata: { remainingItemCount: 30 } })).toEqual(["전체는 약 32개이고 이 답에는 2개가 있다", unseen]);
+  // 중계가 자른 쪽 뒤에 다음 쪽도 있으면, 자르기 전에 받은 수에 더한다.
+  expect(count({ limit: "7" }, { ...cut, metadata: { remainingItemCount: 1 } })).toEqual(["전체는 약 8개이고 이 답에는 2개가 있다", unseen]);
   expect(count({ continue: CURSOR }, cut)).toEqual(["이 쪽부터 끝까지 적어도 7개이고 이 답에는 2개가 있다", unseen]);
   expect(ask({ path: PODS, continue: CURSOR }, "Pod", items).answer.brief).toContain("이 쪽부터 끝까지 2개이고");
   expect(ask({ path: PODS, labelSelector: "app=web" }, "Pod", items).answer.brief).toContain("모두 2개이고");
@@ -99,6 +101,9 @@ test("요약에는 고장을 가르는 칸이 남고, 중계가 숨긴 글의 �
   const stateful = { metadata, spec: { replicas: 3 }, status: { observedGeneration: 2, replicas: 3, readyReplicas: 3, availableReplicas: 3, updatedReplicas: 3, currentReplicas: 3, currentRevision: "web-abc", updateRevision: "web-abc" } };
   expect(first("/apis/apps/v1/statefulsets", "StatefulSet", stateful)).toEqual({ namespace: "web", name: "web", desired: 3, ready: 3 });
   expect(first("/apis/apps/v1/statefulsets", "StatefulSet", { ...stateful, status: { ...stateful.status, updatedReplicas: 2, currentReplicas: 2 } })).toMatchObject({ ready: 3, updatedReplicas: 2 });
+  // API 서버는 0인 갱신 수를 적지 않는다.
+  const { updatedReplicas: _updated, currentReplicas: _current, ...stopping } = { ...stateful.status, replicas: 1, readyReplicas: 1, availableReplicas: 1 };
+  expect(first("/apis/apps/v1/statefulsets", "StatefulSet", { ...stateful, spec: { replicas: 1 }, status: stopping })).toMatchObject({ ready: 1, updatedReplicas: 0 });
   const rolled = { metadata, spec: { replicas: 2 }, status: { observedGeneration: 2, replicas: 2, updatedReplicas: 2, readyReplicas: 2, availableReplicas: 2 } };
   const old = { metadata, spec: { replicas: 0 }, status: { observedGeneration: 2, replicas: 0 } };
   for (const [path, kind, item, counts] of [["/apis/apps/v1/deployments", "Deployment", rolled, { desired: 2, ready: 2 }], ["/apis/apps/v1/replicasets", "ReplicaSet", old, { desired: 0, ready: 0 }]] as const) {
@@ -108,11 +113,17 @@ test("요약에는 고장을 가르는 칸이 남고, 중계가 숨긴 글의 �
   }
   const debugged = { ephemeralContainerStatuses: [{ name: "debug", ready: false, restartCount: 0, state: ended, lastState: {} }] };
   expect(first(PODS, "Pod", pod("web-0", debugged))).toMatchObject(debugged);
+  // 이름이 가려진 조건도 완료 때 흔한 조건으로 보지 않는다.
+  const gate = { type: "gate1", status: "False", reason: "ProbeFailed" };
+  expect(first(PODS, "Pod", pod("gated", { ...ENDED, conditions: [...ENDED.conditions, gate] })).conditions).toContainEqual({ ...gate, type: "[withheld]" });
 
   const event = { metadata, involvedObject: { kind: "Pod", name: "web-0", namespace: "web", fieldPath: "spec.containers{app}" }, type: "Warning", reason: "BackOff", message: "x", count: 41, firstTimestamp: AT, lastTimestamp: "2026-01-02T04:00:00Z" };
   expect(ask({ path: "/api/v1/events" }, "Event", [event]).answer.object.items).toEqual([
     { namespace: "web", type: "Warning", reason: "BackOff", object: "Pod/web-0", count: 41, lastTimestamp: "2026-01-02T04:00:00Z", firstTimestamp: AT, fieldPath: "spec.containers{app}", ...hidden },
   ]);
+  // 새 형식은 본문을 note에 적는다.
+  const failedJob = { metadata, regarding: { kind: "CronJob", namespace: "web", name: "web" }, type: "Normal", reason: "SawCompletedJob", note: "Saw completed job: web-1, condition: Failed" };
+  expect(first("/apis/events.k8s.io/v1/events", "Event", failedJob)).toMatchObject({ object: "CronJob/web", ...hidden });
 });
 
 test("이벤트의 횟수와 마지막 때는 모르면 null이고, 만든 때나 처음 때로 채우지 않는다", () => {
