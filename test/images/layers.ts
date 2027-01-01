@@ -40,6 +40,7 @@ export function expectProgramLayer(lines: readonly string[], program: string, li
 }
 
 // image-check가 컴파일 단계에서 받아 /rootfs에 놓는 파일의 최종 경로. 여기 있고 따로 옮기지 않는 것은 큰 층에 들어간다.
+// 단계는 번호로도 부를 수 있어 이름과 함께 컴파일한 것을 두는 폴더(out)로도 찾는다.
 export function builtPrograms(lines: readonly string[], build: string): string[] {
-  return copies(lines).filter(({ from }) => from === build).map(({ target }) => target.replace(/^\/rootfs/, ""));
+  return copies(lines).filter(({ from, sources }) => from === build || sources.some((path) => /^\/?out(?:\/|$)/.test(path))).map(({ target }) => target.replace(/^\/rootfs/, ""));
 }

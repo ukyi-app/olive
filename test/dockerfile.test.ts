@@ -129,9 +129,9 @@ test("dockerfile: 판마다 바뀌는 src는 runtime-files의 마지막 층에 �
   const { lines } = stage(await stages(), "runtime-files");
   const last = { from: null, exclude: [], other: [], sources: ["src"], target: "./src" };
   expect(copies(lines.slice(-1))).toEqual([last]);
-  // 앞의 층이 저장소에서 옮기는 것은 이름을 적은 파일뿐이다. 폴더째(`.`) 옮기면 src가 앞 층에도 든다.
-  const earlier = copies(lines).slice(0, -1).filter(({ from }) => from === null).flatMap(({ sources }) => sources);
-  expect(earlier.filter((source) => !/^(?!src\/)[\w./-]+\.(?:json|md)$/.test(source))).toEqual([]);
+  // 앞의 층이 옮기는 것은 여기 적은 것뿐이다. 폴더째(저장소의 `.`, 다른 단계의 `/app/`) 옮기면 src가 앞 층에도 든다.
+  const earlier = copies(lines).slice(0, -1).flatMap(({ sources }) => sources);
+  expect(earlier.filter((source) => !/^(?:\/app\/node_modules|\/out\/olive-agent|package\.json|images\/licenses\/[^/]+\/LICENSE\.md)$/.test(source))).toEqual([]);
 });
 
 test("dockerfile: 바깥에서 받는 줄이 없고, runtime-files가 저장소의 Bun 저작권 글을 옮긴다", async () => {
