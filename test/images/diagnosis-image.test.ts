@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { MODEL_TOOLS, SERVER_NAME } from "../../src/diagnosis/relay-routes.ts";
 import { DIAGNOSIS_EXIT } from "../../src/main/diagnosis.ts";
 import { readText, root } from "../files.ts";
+import { builtPrograms, expectProgramLayer } from "./layers.ts";
 import { BUN_LICENSE_PATH, bunLicenseCopy, fetching, licenseChecks } from "./licenses.ts";
 
 // 진단 역할 이미지(images/diagnosis/)의 계약. 이미지 안의 파일과 실행은 빌드의 image-check 단계가 보고, 여기서는 그 검사가 빠지지 않는지와
@@ -37,9 +38,11 @@ test("진단 이미지: 바탕은 olive 이미지와 같은 판과 digest의 gli
 
 test("진단 이미지: 최종 단계는 검사한 파일을 옮기고 uid 10002와 기본 명령만 얹는다. 환경과 포트가 없다", async () => {
   const all = await stages(FILE);
-  const settings = "/etc/claude-code/managed-settings.json";
-  // 둘째 COPY가 run-check를 빌드에 잇는다.
-  expect(all.at(-1)!.lines).toEqual(["COPY --from=image-check /rootfs/ /", `COPY --from=run-check ${settings} ${settings}`, "USER 10002:10002", 'CMD ["/opt/olive/olive-diagnosis"]']);
+  const { lines: final } = all.at(-1)!;
+  expect(final.filter((line) => !line.startsWith("COPY "))).toEqual(["USER 10002:10002", 'CMD ["/opt/olive/olive-diagnosis"]']);
+  expectProgramLayer(final, "/opt/olive/olive-diagnosis", "/etc/claude-code/managed-settings.json");
+  // 연결기는 큰 층에 남는다. 묶이는 소스가 조회 도구뿐이라 역할 프로그램보다 드물게 바뀐다.
+  expect(builtPrograms(all.find(({ name }) => name === "image-check")!.lines, "diagnosis-build")).toEqual(["/opt/olive/olive-diagnosis", "/opt/olive/olive-diagnosis-mcp"]);
   expect(all.flatMap(({ lines }) => lines).filter((line) => /^(?:ENV|ARG|EXPOSE)\b/.test(line))).toEqual([]);
 });
 
@@ -57,8 +60,10 @@ test("진단 이미지: 두 진입점을 autoload 없이 glibc 대상으로 컴�
   const files = chain(check!.lines.at(-1)!);
   for (const variable of ["claude", "tools", "writable"]) expect(files).toContain(`test -z "$${variable}"`);
   for (const part of licenseChecks("/rootfs")) expect(files).toContain(part);
-  expect(runs!.lines.slice(0, 2)).toEqual(["COPY --from=image-check /rootfs/ /", "USER 10002:10002"]);
-  const [shell, flag, script] = JSON.parse(runs!.lines[2]!.slice(runs!.lines[2]!.indexOf("["))) as string[];
+  // 띄워 보는 파일은 최종 단계와 같은 두 층이다.
+  expectProgramLayer(runs!.lines.slice(0, -2), "/opt/olive/olive-diagnosis", null);
+  expect(runs!.lines.at(-2)).toBe("USER 10002:10002");
+  const [shell, flag, script] = JSON.parse(runs!.lines.at(-1)!.slice(runs!.lines.at(-1)!.indexOf("["))) as string[];
   const started = script!.split(" && ");
   expect([shell, flag]).toEqual(["/mnt/usr/bin/dash", "-c"]);
   expect(started.slice(-2)).toEqual([`{ /opt/olive/olive-diagnosis; test "$?" -eq ${DIAGNOSIS_EXIT.config}; }`, '{ /opt/olive/olive-diagnosis-mcp; test "$?" -eq 2; }']);
