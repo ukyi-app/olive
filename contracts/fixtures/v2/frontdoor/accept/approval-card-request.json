@@ -1,7 +1,7 @@
 {
   "fixture": "olive-control/v2",
   "name": "accept/approval-card-request",
-  "description": "보호 경로를 건드린 게시 후보에 확인 카드를 부탁한다. 카드의 문구·발급·만료는 현관이 정한다",
+  "description": "지우기 확인 글을 부탁한다. 대상, 문구, 기한은 현관이 정한다",
   "base": null,
   "changed": [],
   "expect": {
@@ -9,7 +9,7 @@
     "handshake_after": null
   },
   "keys": {
-    "supervisor": "LBjOfYI-pw7AamdpY-zXBg7TzkbLWNeXiP4WY6WJdcA"
+    "supervisor": "5fNJOti8uXcEdj2ji6SGoMsr1JPbMJN0rjapsj8QULk"
   },
   "context": {
     "now": 1795046400000,
@@ -35,7 +35,7 @@
   "message": {
     "header": {
       "contract": "olive-control/v2",
-      "body_digest": "b1b5c5750d9930cd231e67157ce41ad684840cfba8815f8f22f76f4717542370",
+      "body_digest": "489d14466effcab6f6d8b8bd60dedfec4f93c00eecb2bf795656ca94c67ea479",
       "issued_at": 1795046399000,
       "expires_at": 1795046429000,
       "sender": "supervisor",
@@ -44,14 +44,14 @@
       "request_id": "00000000-0000-4000-8000-000000000062",
       "nonce": "00000000000000000000000000000062"
     },
-    "signature": "W-5YagOQ1NK_cxt9Aek0eraeaNzrpDTwTVSb_j66LwRn6QyCUNmutIHvFPXNG15dGZHDcdGrcfkOpjfVLBwfDQ",
+    "signature": "m3KmX3E1f1L_iiDCmPhCHjb5CQSSJoU2K9VkT4TRKKriRcyN1DLcw82Vh046dnuiUOz4LDQ3rLluzpfg8oMOAw",
     "body": {
       "job_id": "00000000-0000-4000-8000-000000000071",
       "input_job_id": "00000000-0000-4000-8000-00000000007a",
-      "candidate_digest": "2222222222222222222222222222222222222222222222222222222222222222",
+      "candidate_digest": "ec9fd5714d5a301a5d9a51704ac15a3c1b001548ce62c0f5d2829722efbd74c9",
       "stop_generation": 8,
       "execution_generation": 4
     }
   },
-  "signing_input": "{\"action\":\"approval_card_request\",\"body_digest\":\"b1b5c5750d9930cd231e67157ce41ad684840cfba8815f8f22f76f4717542370\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"00000000000000000000000000000062\",\"recipient\":\"front-door\",\"request_id\":\"00000000-0000-4000-8000-000000000062\",\"sender\":\"supervisor\"}"
+  "signing_input": "{\"action\":\"approval_card_request\",\"body_digest\":\"489d14466effcab6f6d8b8bd60dedfec4f93c00eecb2bf795656ca94c67ea479\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"00000000000000000000000000000062\",\"recipient\":\"front-door\",\"request_id\":\"00000000-0000-4000-8000-000000000062\",\"sender\":\"supervisor\"}"
 }

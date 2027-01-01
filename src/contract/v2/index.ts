@@ -77,6 +77,7 @@ export {
   type CardResult,
   EFFECTS_BUNDLE,
   EFFECTS_FIELD_NAMES,
+  ERASE_CONFIRM_DIGEST,
   type ExecutionGenerationReply,
   OUTBOUND_GENERATIONS,
   PROGRESS_STAGES,

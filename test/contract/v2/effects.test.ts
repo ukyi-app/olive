@@ -1,12 +1,14 @@
 // 출력 묶음(effects.ts)이 주장하는 보장: 게시 후보 벡터 재생, 모델이 정한 승인·목적지 거절, 임의 진행 문구 거절,
 // 모름 조회가 확정 없음과 다름. 현관의 실행 세대 권위 값을 채우는 조회 쌍도 본다.
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { type Envelope, SealError } from "../../../src/contract/v2/contract.ts";
 import type { GenerationAuthorities, GenerationAuthority } from "../../../src/contract/v2/generations.ts";
 import {
   adoptExecutionGeneration,
   EFFECTS_BUNDLE,
   EFFECTS_FIELD_NAMES,
+  ERASE_CONFIRM_DIGEST,
   FORBIDDEN_FIELD_NAMES,
   FRONTDOOR_CONTRACT,
   type LookupOutcome,
@@ -171,6 +173,12 @@ test("모델이 정한 승인·목적지 거절", async () => {
   for (const result of [{ outcome: "approved" }, { outcome: "shown", approved: true }, { outcome: "올려" }]) {
     expect((await cardStatus(result)).ok, JSON.stringify(result)).toBe(false);
   }
+});
+
+test("지우기 확인의 고정 값은 읽을 수 있는 원문의 SHA-256이고, 현관이 재생하는 표본도 그 값을 싣는다", async () => {
+  expect(ERASE_CONFIRM_DIGEST).toBe(createHash("sha256").update("olive-control/v2:erase_confirm").digest("hex"));
+  const { message } = JSON.parse(await readText(`${FIXTURE_DIR}/accept/approval-card-request.json`)) as { message: { body: { candidate_digest: string } } };
+  expect(message.body.candidate_digest).toBe(ERASE_CONFIRM_DIGEST);
 });
 
 test("임의 진행 문구 거절", async () => {

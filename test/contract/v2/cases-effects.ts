@@ -4,6 +4,7 @@
 // 범위라 같은 ID가 두 묶음에서 다른 것을 가리킨다. 사례는 하나씩 따로 검증되므로 판정에는 닿지 않는다.
 import type { Envelope } from "../../../src/contract/v2/contract.ts";
 import type { GenerationAuthorities, GenerationAuthority } from "../../../src/contract/v2/generations.ts";
+import { ERASE_CONFIRM_DIGEST } from "../../../src/contract/v2/index.ts";
 import { accept, type Expect, type V2Case, type Variant, variant } from "./case-kit.ts";
 import { REPLY_CONTENT_DIGEST } from "./cases-candidates.ts";
 import { baseContext, type CaseContext, envelope, id, type Keys, nonceOf } from "./support.ts";
@@ -45,8 +46,8 @@ export function buildEffectsCases(keys: Keys): V2Case[] {
   const replyPosted = accept(keys, "reply-candidate-posted", "답 글 후보의 바로 답: 확정 posted(현관이 공개 검사를 거쳐 보냈다)", "supervisor", atSupervisor({ awaiting: awaitingOf(replyMsg) }), statusOf(0x61, replyMsg, replyMsg.header.request_id, { state: "confirmed", result: { outcome: "posted" } }), OK);
 
   // ---- 확인 카드 ----
-  const cardMsg = fromSupervisor("approval_card_request", 0x62, { job_id: id(0x71), input_job_id: INPUT, candidate_digest: CANDIDATE_DIGEST, ...GEN });
-  const card = accept(keys, "approval-card-request", "보호 경로를 건드린 게시 후보에 확인 카드를 부탁한다. 카드의 문구·발급·만료는 현관이 정한다", "front-door", atFront(), cardMsg, OK);
+  const cardMsg = fromSupervisor("approval_card_request", 0x62, { job_id: id(0x71), input_job_id: INPUT, candidate_digest: ERASE_CONFIRM_DIGEST, ...GEN });
+  const card = accept(keys, "approval-card-request", "지우기 확인 글을 부탁한다. 대상, 문구, 기한은 현관이 정한다", "front-door", atFront(), cardMsg, OK);
   const cardShown = accept(
     keys,
     "approval-card-shown",

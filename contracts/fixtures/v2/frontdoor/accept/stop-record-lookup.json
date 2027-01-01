@@ -9,7 +9,7 @@
     "handshake_after": null
   },
   "keys": {
-    "supervisor": "LBjOfYI-pw7AamdpY-zXBg7TzkbLWNeXiP4WY6WJdcA"
+    "supervisor": "5fNJOti8uXcEdj2ji6SGoMsr1JPbMJN0rjapsj8QULk"
   },
   "context": {
     "now": 1795046400000,
@@ -40,7 +40,7 @@
       "request_id": "00000000-0000-4000-8000-000000000020",
       "nonce": "00000000000000000000000000000020"
     },
-    "signature": "3jqTD0IwAR_gILsuE3VZOmB8-EjQXZfwYPmf7XbcihhSodZWUrkuCn79P3Tt2NKjJORRWkqmR7zNci1DLVXIBw",
+    "signature": "NJ8VvkL0fNf9T9iaFkDER7uT2dwhO791-Kbzh3RDh1HyLyD3nwX5Ms389r3_AqFpp0FhmllSg4zYDZ5xuI3cBg",
     "body": {}
   },
   "signing_input": "{\"action\":\"stop_record_lookup\",\"body_digest\":\"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"00000000000000000000000000000020\",\"recipient\":\"front-door\",\"request_id\":\"00000000-0000-4000-8000-000000000020\",\"sender\":\"supervisor\"}"

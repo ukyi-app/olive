@@ -14,7 +14,7 @@
     "reason": "wrong_direction"
   },
   "keys": {
-    "front-door": "cqK-EKnZRXCEM4N-LWf6H7lIGdZx_3nV0SfYvleRPGc"
+    "front-door": "ZhMIW0kaT4pwHWUC_QPHqlDfBQSDh_IEUQ69PqV7gO0"
   },
   "context": {
     "now": 1795046400000,
@@ -45,7 +45,7 @@
       "request_id": "00000000-0000-4000-8000-0000000000e0",
       "nonce": "000000000000000000000000000000e0"
     },
-    "signature": "z0G6yISXx-UOsIjZLAiSofvZoke-mBMF3-JAgG0jzhJWd5fKDiMtJMDBh-boqoirUxIMVrk5j7v05_YPtEG5DA",
+    "signature": "7kbt1YrmuifZxYdE6n24srtP6D86d6IefA8IWSgUsYIquBL_M7XTLdwD0zgkGNW-TY3y9Y3H0-Yog9rSt4gRCA",
     "body": {
       "repository": "example-org/example-app"
     }

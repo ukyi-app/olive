@@ -40,6 +40,8 @@ export const PROGRESS_STOP_CAUSES = [
 export type ProgressStopCause = (typeof PROGRESS_STOP_CAUSES)[number];
 // start: 일을 시작할 때의 한 줄(진행이 고칠 글). answer: 그 밖의 답. 경보 자동 진단의 시작(👀만)·두 번째 시작 글을 현관이 가른다.
 export const REPLY_PURPOSES = ["start", "answer"] as const;
+// 지우기 확인 카드의 candidate_digest. olive-control/v2:erase_confirm의 SHA-256이고(줄바꿈 없음) 현관도 같은 값을 갖는다.
+export const ERASE_CONFIRM_DIGEST = "ec9fd5714d5a301a5d9a51704ac15a3c1b001548ce62c0f5d2829722efbd74c9";
 export const PUBLICATION_KINDS = ["pull_request", "pull_request_review", "knowledge_pull_request"] as const;
 
 const uuidOrNull: Parser<string | null> = (value, path) => (value === null ? null : uuid(value, path));
@@ -47,6 +49,7 @@ const uuidOrNull: Parser<string | null> = (value, path) => (value === null ? nul
 // 업무 칸. input_job_id는 현관이 그 입력을 접수시킨 input_submit의 job_id다(input_cancel의 input_job_id와 같은 이름·꼴·뜻).
 // 보낼 곳은 현관이 이 입력에서 고른다.
 const REPLY_FIELDS = { input_job_id: uuid, purpose: oneOf(REPLY_PURPOSES), candidate_digest: sha256 };
+// 지우기 확인을 부탁한다. input_job_id는 지워 달라고 한 말이고 지울 말이 아니다. candidate_digest는 내용의 digest가 아니라 고정 값 ERASE_CONFIRM_DIGEST다.
 const CARD_FIELDS = { input_job_id: uuid, candidate_digest: sha256 };
 // job_id·candidate_digest·run_id는 장부 recordPublication의 frontJobId·candidateDigest·runId와 같은 식별이다.
 const PUBLICATION_FIELDS = { kind: oneOf(PUBLICATION_KINDS), candidate_digest: sha256, run_id: uuidOrNull, input_job_id: uuidOrNull };
@@ -89,7 +92,7 @@ export type ProgressUpdate =
   | (ProgressUpdateCommon & { stage: Exclude<ProgressStage, "stopped"> })
   | (ProgressUpdateCommon & { stage: "stopped"; stop_cause: ProgressStopCause });
 
-// 확정 결과(job_status의 confirmed.result). 카드 요청의 결과에 승인은 없다: 승인은 현관의 이벤트로만 온다.
+// 확정 결과(job_status의 confirmed.result). 카드 요청의 결과에 누름은 없다. `shown` 은 확인 글을 보내기로 적었다는 뜻이다. 지워지면 현관이 `source_forgotten` 을 낸다.
 // 게시의 결과 갈래는 복원 포트(PublicationPort)의 확정 두 값과 같다. posted는 게시 서비스가 정한 PR 번호(양의 안전 정수)를 싣는다:
 // 번호는 게시한 뒤에야 생기고 감독이 장애 색인에 적어야 하므로, 바로 답과 같은 job_id의 조회가 같은 번호를 준다.
 export type ReplyResult = { outcome: "posted" } | { outcome: "refused" };

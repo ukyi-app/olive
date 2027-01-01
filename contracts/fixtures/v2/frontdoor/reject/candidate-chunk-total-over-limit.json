@@ -11,7 +11,7 @@
     "reason": "body_malformed"
   },
   "keys": {
-    "supervisor": "LBjOfYI-pw7AamdpY-zXBg7TzkbLWNeXiP4WY6WJdcA"
+    "supervisor": "5fNJOti8uXcEdj2ji6SGoMsr1JPbMJN0rjapsj8QULk"
   },
   "context": {
     "now": 1795046400000,
@@ -51,7 +51,7 @@
       "request_id": "00000000-0000-4000-8000-000000000084",
       "nonce": "00000000000000000000000000000084"
     },
-    "signature": "glbvEdOJO6QGU5TMZJnAsouBwAF3S5HIZ-HkqcRIZ7RmthbPjwrjrj5fM2ybQmnEjKuysawc7_qxXOFgVD2VAQ",
+    "signature": "sfgWBDMVQdAiHqRyZalSRKZM3Two3wlIIjA8lPzHOjdLHYJbbYcxxpY7YqYRQjRwdymLi3ABmd1lRkFnSSlYAQ",
     "body": {
       "in_reply_to": "00000000-0000-4000-8000-000000000083",
       "candidate_digest": "9bc1b2a288b26af7257a36277ae3816a7d4f16e89c1e7e77d0a5c48bad62b360",

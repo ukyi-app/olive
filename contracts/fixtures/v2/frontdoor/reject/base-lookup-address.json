@@ -11,7 +11,7 @@
     "reason": "body_malformed"
   },
   "keys": {
-    "supervisor": "LBjOfYI-pw7AamdpY-zXBg7TzkbLWNeXiP4WY6WJdcA"
+    "supervisor": "5fNJOti8uXcEdj2ji6SGoMsr1JPbMJN0rjapsj8QULk"
   },
   "context": {
     "now": 1795046400000,
@@ -42,7 +42,7 @@
       "request_id": "00000000-0000-4000-8000-0000000000e0",
       "nonce": "000000000000000000000000000000e0"
     },
-    "signature": "wfBI89p5WIkKzLllbbc8dJbF6PjFJKbjurVqarDJTdFMSVcAQ5KzW0BDr_DdilsW1Lil_FdysH-8wqiN5SluDA",
+    "signature": "ykOl7IwAQqjV8mSC-vtwMrzLDFRl675ExkwIHqyzAy2EQQH-y-rBJ9Dm7CUAKGhZU0P5uYmBX9cJClXFpgBODA",
     "body": {
       "repository": "https://github.com/example-org/example-app"
     }

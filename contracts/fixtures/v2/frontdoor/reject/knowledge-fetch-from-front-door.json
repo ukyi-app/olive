@@ -14,7 +14,7 @@
     "reason": "wrong_direction"
   },
   "keys": {
-    "front-door": "cqK-EKnZRXCEM4N-LWf6H7lIGdZx_3nV0SfYvleRPGc"
+    "front-door": "ZhMIW0kaT4pwHWUC_QPHqlDfBQSDh_IEUQ69PqV7gO0"
   },
   "context": {
     "now": 1795046400000,
@@ -45,7 +45,7 @@
       "request_id": "00000000-0000-4000-8000-000000000100",
       "nonce": "00000000000000000000000000000100"
     },
-    "signature": "NzabGslzts2PjHKbpw7n7Oe2ys_xpD5hpsVhO6l0K-K-27WoIE4y60iqBjIvHGz-ko7WTmLP38g6QEk2539tCg",
+    "signature": "IGI1CfWWzd7Oet9-IuLXuSXUvpvXdEN630bA_feU5qYp1pvUzRAl8CBakW-vmKQzwGz-ov1cZ2D241w_KFGBAw",
     "body": {
       "commit": null,
       "offset": 0
