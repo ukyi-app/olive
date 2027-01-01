@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import { existsSync, readdirSync, renameSync } from "node:fs";
 import { join } from "node:path";
-import { LEARN_RETENTION_MS } from "../../../src/ledger/index.ts";
+import { LEARN_RETENTION_MS, type Ledger } from "../../../src/ledger/index.ts";
 import { openLearnedFiles } from "../../../src/supervisor/learned/files.ts";
 import { createLearnedSweep } from "../../../src/supervisor/learned/sweep.ts";
 import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
@@ -17,21 +17,23 @@ const NOTHING = { deleted: [], failed: [], held: [] };
 
 function world() {
   const dir = tempDir();
-  const state = { fail: "", unremovable: "", edition: null as readonly string[] | null };
+  const state = { fail: "", unremovable: "", unreadable: "", edition: null as readonly string[] | null };
   const ledger = ready(open(tempPath(), { faults: { at: (point: string) => { if (point === state.fail) throw Object.assign(new Error("disk I/O error"), { code: "SQLITE_IOERR" }); } } }));
   const files = openLearnedFiles(dir, createFileResultBackend);
-  const sweep = createLearnedSweep({
-    ledger,
-    files: { ...files, remove: (noteId) => noteId !== state.unremovable && files.remove(noteId) },
-    merged: { inEdition: () => (state.edition === null ? null : new Set(state.edition)) },
-  });
+  const sweepOf = (of: Ledger) =>
+    createLearnedSweep({
+      ledger: of,
+      files: { ...files, remove: (noteId) => noteId !== state.unremovable && files.remove(noteId), read: (noteId) => (noteId === state.unreadable ? { status: "unknown" } : files.read(noteId)) },
+      merged: { inEdition: () => (state.edition === null ? null : new Set(state.edition)) },
+    });
   const t = talk(ledger);
   return {
     dir,
     state,
     ledger,
     files,
-    sweep,
+    sweep: sweepOf(ledger),
+    sweepOf,
     talk: t,
     save: (over?: Parameters<typeof save>[3]) => save(ledger, files, t, over),
     names: () => readdirSync(join(dir, "learned")).sort(),
@@ -102,7 +104,7 @@ test("파일만 쓰고 끊긴 문장은 지운다. 장부를 읽지 못하면 �
   expect([w.sweep(SAVED_AT), w.names()]).toEqual([{ ...NOTHING, deleted: [orphan] }, [kept]]);
 });
 
-test("결과 볼륨을 읽지 못하면 기다리는 문장을 닫지 않는다. 다시 읽히는데 그 파일만 없으면 닫고 표시를 비운다", () => {
+test("결과 볼륨이나 그 파일을 읽지 못하면 기다리는 문장을 닫지 않는다. 읽히는데 그 파일만 없으면, 임시 이름이 남았어도 닫고 표시를 비운다", () => {
   const w = world();
   const [kept, lost] = [w.save(), w.save({ replaces: "runbooks/disk.md", replacesDigest: digest("옛 글") })];
   const away = `${w.dir}-away`;
@@ -110,12 +112,30 @@ test("결과 볼륨을 읽지 못하면 기다리는 문장을 닫지 않는다.
   expect([w.sweep(SAVED_AT), w.row(kept!)!.closedAt, w.row(lost!)!.closedAt]).toEqual(["store", null, null]);
   renameSync(away, w.dir);
   expect([w.sweep(SAVED_AT), w.gone(kept!, lost!)]).toEqual([NOTHING, []]);
-  expect(w.files.remove(lost!)).toBe(true);
+  w.state.unreadable = lost!;
+  expect([w.sweep(SAVED_AT), w.gone(lost!)]).toEqual([NOTHING, []]);
+  w.state.unreadable = "";
+  renameSync(join(w.dir, "learned", lost!), join(w.dir, "learned", `.${lost!}.partial`));
   w.state.fail = "learned_close:before_commit";
   expect([w.sweep(SAVED_AT), w.gone(lost!)]).toEqual(["ledger", []]);
   w.state.fail = "";
-  expect([w.sweep(SAVED_AT), w.names(), w.gone(kept!, lost!)]).toEqual([NOTHING, [kept!], [lost!]]);
+  expect([w.sweep(SAVED_AT), w.names(), w.gone(kept!, lost!)]).toEqual([{ ...NOTHING, deleted: [lost!] }, [kept!], [lost!]]);
   expect(w.row(lost!)).toEqual({ closedAt: SAVED_AT, closedCause: "dropped", replaces: null, replacesDigest: null });
+});
+
+test("사본에서 되살린 장부는 대조가 끝날 때까지 파일이 없는 문장을 닫지 않는다. 그동안 병합으로 적은 문장은 살고 나머지는 대조 뒤에 닫힌다", () => {
+  const w = world();
+  const [merged, dropped, kept] = [w.save(), w.save(), w.save()];
+  const copy = join(tempDir(), "copy.db");
+  const { snapshotId } = must(w.ledger.createSnapshot({ path: copy, maxBytes: 64 * 1024 * 1024 }));
+  for (const noteId of [merged!, dropped!]) expect(w.files.remove(noteId)).toBe(true);
+  const restored = open(copy);
+  const sweep = w.sweepOf(restored);
+  const gone = () => restored.peekLearnedGone({ noteIds: [merged!, dropped!, kept!] });
+  expect([sweep(SAVED_AT), gone(), w.names()]).toEqual([NOTHING, { known: true, value: [] }, [kept!]]);
+  expect(restored.mergeLearned({ noteIds: [merged!], now: SAVED_AT })).toEqual({ ok: true, merged: [merged!] });
+  must(restored.confirmSnapshotReconciled({ snapshotId, now: SAVED_AT }));
+  expect([sweep(SAVED_AT), gone(), w.names()]).toEqual([NOTHING, { known: true, value: [dropped!] }, [kept!]]);
 });
 
 test("파일이 사라진 뒤에도 번호는 남아, 오래 뒤에 병합되거나 옛 판에서 다시 보여도 가릴 것으로 답한다", () => {

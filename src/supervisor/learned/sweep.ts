@@ -20,7 +20,7 @@ export interface LearnedSweepPorts {
 export interface LearnedSwept {
   readonly deleted: readonly string[];
   readonly failed: readonly string[];
-  // 늘 비었다: 글이 사라진 문장은 남겨 두지 않고 닫는다.
+  // 늘 비었다: 글이 사라진 문장은 닫고, 사본의 대조를 기다리느라 남긴 줄은 알리지 않는다.
   readonly held: readonly string[];
 }
 
@@ -33,14 +33,16 @@ export function createLearnedSweep({ ledger, files, merged }: LearnedSweepPorts)
     if (!index.known) return "ledger";
     const found = files.list();
     if (found === null) return "store";
-    const present = new Set(found);
     const idsIn = (state: "waiting" | "merged"): string[] => index.value.entries.filter((entry) => stateOf(entry, now) === state).map(({ noteId }) => noteId);
     const waiting = idsIn("waiting");
-    // 담을 때는 파일이 먼저라, 파일이 없는 줄은 사본에서 되살린 장부가 이미 뺀 문장을 다시 연 것이거나 글을 잃은 것이다. 어느 쪽이든 내줄 글이 없다.
-    if (!closed(waiting.filter((noteId) => !present.has(noteId)), "dropped")) return "ledger";
+    // 담을 때는 파일이 먼저라, 파일이 없는 줄은 글을 잃었거나 사본에서 되살린 장부가 이미 끝난 문장을 다시 연 것이다. 뺀 문장인지 병합한 문장인지는 가를 수 없어 지운
+    // 문장이 되살아나지 않는 쪽으로 닫는다. 대조하는 사람이 병합을 먼저 적을 수 있게 대조가 끝난 뒤에만 닫는다(ledger.md "배운 문장의 대조").
+    // 함정: 목록에는 쓰거나 지우다 끊긴 임시 이름도 있어, 목록에 있다고 내줄 글이 있는 것은 아니다.
+    const lost = index.value.held ? [] : waiting.filter((noteId) => files.read(noteId).status === "absent");
+    if (!closed(lost, "dropped")) return "ledger";
 
     const edition = merged.inEdition();
-    const keep = new Set([...waiting, ...idsIn("merged").filter((noteId) => !(edition?.has(noteId) ?? false))]);
+    const keep = new Set([...waiting.filter((noteId) => !lost.includes(noteId)), ...idsIn("merged").filter((noteId) => !(edition?.has(noteId) ?? false))]);
     const deleted: string[] = [];
     const failed: string[] = [];
     // 줄 없는 파일도 여기서 지운다: 기한을 아는 줄이 없어 언제까지 둘지 정할 수 없다.
