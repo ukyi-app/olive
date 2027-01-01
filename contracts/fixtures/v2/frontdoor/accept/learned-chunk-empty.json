@@ -1,0 +1,59 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "accept/learned-chunk-empty",
+  "description": "기다리는 문장도 지울 번호도 없는 묶음. 답 없음(모름)과 다르다",
+  "base": null,
+  "changed": [],
+  "expect": {
+    "ok": true,
+    "handshake_after": null
+  },
+  "keys": {
+    "supervisor": "LBjOfYI-pw7AamdpY-zXBg7TzkbLWNeXiP4WY6WJdcA"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "front-door",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": true,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {
+      "00000000-0000-4000-8000-000000000111": {
+        "action": "learned_fetch",
+        "job": null
+      }
+    },
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "0efa2d557b0dcd5630c1f84889833e25194c08170a30c6552144be7c19d4f8f3",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "supervisor",
+      "recipient": "front-door",
+      "action": "learned_chunk",
+      "request_id": "00000000-0000-4000-8000-000000000113",
+      "nonce": "00000000000000000000000000000113"
+    },
+    "signature": "PaqdbjUCWflssuRJB9Ed6F3_T_a82yCO4VMBze8aoLQ1LGEIK0TQYgYHhpFWVWe-rsn3erV0IDJYp4LrR6brCw",
+    "body": {
+      "in_reply_to": "00000000-0000-4000-8000-000000000111",
+      "piece": {
+        "state": "chunk",
+        "bundle_digest": "9c8b7bb9e268abf0a313522f8861bb2ce4cb59d0c4d522ad74e37e26cb1d7ffd",
+        "chunk_b64url": "eyJ2IjoxLCJsZWRnZXIiOiI1ZTVlNWU1ZTVlNWU1ZTVlNWU1ZTVlNWU1ZTVlNWU1ZTVlNWU1ZTVlNWU1ZTVlNWU1ZTVlNWU1ZTVlNWU1ZTVlIiwibm90ZXMiOltdLCJlcmFzZSI6W119"
+      }
+    }
+  },
+  "signing_input": "{\"action\":\"learned_chunk\",\"body_digest\":\"0efa2d557b0dcd5630c1f84889833e25194c08170a30c6552144be7c19d4f8f3\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"00000000000000000000000000000113\",\"recipient\":\"front-door\",\"request_id\":\"00000000-0000-4000-8000-000000000113\",\"sender\":\"supervisor\"}"
+}

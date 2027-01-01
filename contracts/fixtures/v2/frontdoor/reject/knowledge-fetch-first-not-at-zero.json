@@ -11,7 +11,7 @@
     "reason": "body_malformed"
   },
   "keys": {
-    "supervisor": "rObqm-3It0i7FHbe259wzSlwS71274ZUCTLAGEgbLXU"
+    "supervisor": "LBjOfYI-pw7AamdpY-zXBg7TzkbLWNeXiP4WY6WJdcA"
   },
   "context": {
     "now": 1795046400000,
@@ -42,7 +42,7 @@
       "request_id": "00000000-0000-4000-8000-000000000100",
       "nonce": "00000000000000000000000000000100"
     },
-    "signature": "M4LQtdxeAocqeahEYpjhDFr6upW73OCuCB90pdaLWsBA91YTlNmm1z8ZSks9PpKNPyL7nQ9vipPxRwS-6aykBg",
+    "signature": "rBG_HkOKfdzuDoulerQEBe18HxgeuPCsMsBXNDyrVPfjKpHhibiVqXJGI1hGU3fUD5TxAnZ9-kcoB6WZy3j1DA",
     "body": {
       "commit": null,
       "offset": 32768

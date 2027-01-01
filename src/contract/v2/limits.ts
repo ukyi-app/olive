@@ -68,3 +68,13 @@ export const SOURCE_QUOTED_MAX = 2_000;
 export const KNOWLEDGE_MAX_BYTES = 256 * 1024;
 // 조각 하나의 바이트 상한. 후보 조각과 같은 근거(base64url 4/3배 뒤에도 봉투 틀 안)로 고른 값이고, 마지막이 아닌 조각은 이 값을 꽉 채운다.
 export const KNOWLEDGE_CHUNK_MAX_BYTES = 32 * 1024;
+
+// 배운 문장 조회(learned_fetch·learned_chunk)의 크기.
+// 묶음 하나의 바이트 상한. 조각 하나에 다 들어야 하므로 후보 조각과 같은 근거(base64url 4/3배 뒤에도 봉투 틀 안)로 고른 값이고, 받는 쪽이
+// 본문 해석에서 강제한다. 여유가 좁다: 문장의 수나 길이, 경로의 길이, 묻는 수, 시각의 자릿수가 늘면 넘는다(시험이 13자리 시각의 가장 큰 묶음을 잰다).
+export const LEARNED_MAX_BYTES = 32 * 1024;
+// 묻기 하나에 싣는 번호의 수. 받는 쪽이 본문 해석에서 강제한다. ask가 더 많으면 현관이 나눠 묻는다.
+export const LEARNED_REJECTED_MAX = 20;
+export const LEARNED_ASK_MAX = 40;
+// 묶음에 싣는 문장의 수. 묶음을 짓는 쪽과 읽는 쪽이 본다.
+export const LEARNED_NOTES_MAX = 20;
