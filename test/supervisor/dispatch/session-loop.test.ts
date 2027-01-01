@@ -22,6 +22,7 @@ import {
   type SessionLoopPorts,
   sessionTick,
 } from "../../../src/supervisor/dispatch/session-loop.ts";
+import { createServed } from "../../../src/supervisor/learned/served.ts";
 import { digest, id, must, NOW, open, ready, ruleCheckInput, SESSION_EXECUTOR, session, takeoverInput, tempPath } from "../../ledger/helpers.ts";
 
 const keys = generateKeyPairSync("ed25519");
@@ -496,6 +497,35 @@ test("잊음: 넣은 말 하나를 잊으면 바로 다음 박자에 정지하�
   await idleAt(w, second, [NOW + 2, NOW + 60_000, BOUNDARY + WAIT - 1]);
   w.setTime(BOUNDARY + WAIT);
   expect(await stoppedBy(w)).toEqual([["daily_rotation", second, "stop_sent"]]);
+});
+
+test("잊음: 앞 대화의 말에서 배운 문장을 받아 간 세션은 그 말을 잊으면 다음 박자에 한 번 바뀐다. 그 말을 취소하거나, 받아 간 적이 없으면 그대로다", async () => {
+  for (const [name, serves, forgets] of [["받고 잊음", true, true], ["받고 취소", true, false], ["받지 않고 잊음", false, true]] as const) {
+    const w = world();
+    const served = createServed(w.ledger);
+    Object.assign(w.ports, { served: served.forgotten });
+    const first = await runningSession(w);
+    const word = { requestId: id(), ref: `inbox/${id()}` };
+    must(w.ledger.enqueueInput({ requestId: word.requestId, source: "admin", sourceRef: { ref: word.ref, expiresAt: NOW + 168 * HOUR }, receivedAt: NOW }));
+    insertedUpTo(w, 1);
+    const live = w.ledger.liveSession();
+    if (!live.known || live.value === null) throw new Error("지금 세션이 없다");
+    const noteId = id();
+    expect(w.ledger.recordLearned({ noteId, kind: "fact", grade: "said", sessionId: live.value.sessionId, requestId: word.requestId, sources: [word.requestId], replaces: null, replacesDigest: null, replacing: null, now: NOW })).toEqual({ ok: true, outcome: "recorded" });
+    w.setTime(BOUNDARY + WAIT);
+    expect(await stoppedBy(w), name).toEqual([["daily_rotation", first, "stop_sent"]]);
+    const second = await nextSession(w, first, BOUNDARY + WAIT);
+    if (serves) served.serve(second, [noteId]);
+    await idleAt(w, second, [BOUNDARY + HOUR]);
+    if (forgets) forget(w, word.ref, BOUNDARY + HOUR);
+    else must(w.ledger.cancelInput(word.requestId, BOUNDARY + HOUR));
+    if (!serves || !forgets) {
+      await idleAt(w, second, [BOUNDARY + HOUR, BOUNDARY + 2 * HOUR]);
+      continue;
+    }
+    expect(await stoppedBy(w), name).toEqual([["input_forgotten", second, "stop_sent"]]);
+    await idleAt(w, await nextSession(w, second, BOUNDARY + 2 * HOUR), [BOUNDARY + 2 * HOUR, BOUNDARY + 3 * HOUR]);
+  }
 });
 
 test("잊음: 넣지 않은 대기 말을 잊으면 뒤의 말을 넣으며 지나갈 때 한 번만 바뀐다. 잇달아 잊은 말 둘도, 그사이 세션이 먼저 바뀌어도 헛교체는 한 번이다", async () => {

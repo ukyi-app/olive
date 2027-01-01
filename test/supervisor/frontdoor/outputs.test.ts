@@ -421,8 +421,8 @@ test("정적(D-223·D-233): 심벌마다 src/의 허용 위치와 쓰임 수가 
   // 더하는 PR은 이 단언과 README·AGENTS.md의 생산자 문장을 함께 고친다.
   expect(await usesInSrc("createRequestReply")).toEqual({ "src/supervisor/frontdoor/reply-tool.ts": 1, "src/supervisor/runtime/reply-tool-wiring.ts": 2 });
   expect(await usesInSrc("runOutputRetry")).toEqual({ "src/supervisor/frontdoor/output-retry.ts": 1, "src/supervisor/frontdoor/reply-tool.ts": 2 });
-  // 게시 도구와 지난 일 찾기는 호출을 받아도 되는지 보는 admit만, 고정 안내는 비밀 안내의 글(REPLY_WITHHELD_NOTICE)만 가져온다.
-  expect(await importersInSrc("src/supervisor/frontdoor/reply-tool.ts")).toEqual(["src/supervisor/frontdoor/blocked-notice.ts", "src/supervisor/frontdoor/publication-tool.ts", "src/supervisor/memory/search-memory.ts", "src/supervisor/runtime/reply-tool-wiring.ts"]);
+  // 게시 도구, 배우는 도구, 지난 일 찾기는 호출을 받아도 되는지 보는 admit만, 고정 안내는 비밀 안내의 글(REPLY_WITHHELD_NOTICE)만 가져온다.
+  expect(await importersInSrc("src/supervisor/frontdoor/reply-tool.ts")).toEqual(["src/supervisor/frontdoor/blocked-notice.ts", "src/supervisor/frontdoor/publication-tool.ts", "src/supervisor/learned/learn-tool.ts", "src/supervisor/memory/search-memory.ts", "src/supervisor/runtime/reply-tool-wiring.ts"]);
   expect(await importersInSrc("src/supervisor/runtime/reply-tool-wiring.ts")).toEqual(["src/supervisor/runtime/boot.ts"]);
   expect(await importersInSrc("src/supervisor/frontdoor/output-retry.ts")).toEqual(["src/supervisor/frontdoor/reply-tool.ts"]);
   // 그 도구의 팩터리 둘(처리 루프, 표식 배정)은 조립만 부른다(정의, import·호출).

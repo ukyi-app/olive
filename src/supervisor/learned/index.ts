@@ -6,6 +6,7 @@ import { type AnswerLearned, createLearnedAnswer } from "./bundle.ts";
 import { createLearnTool } from "./learn-tool.ts";
 import { createLearnedSweep, type LearnedMerged } from "./sweep.ts";
 import type { LearnedPorts } from "./types.ts";
+import { noteLearned } from "./watch.ts";
 
 export interface Learned {
   readonly sweep: NonNullable<StoreSweepPorts["memos"]>;
@@ -25,9 +26,14 @@ export function createLearned({ enabled, ...ports }: LearnedPorts & { readonly e
   const tool = enabled ? createLearnTool(ports) : undefined;
   const answers = enabled ? createLearnedSearch({ ...ports, serve: tool?.serve }) : undefined;
   const answer = enabled ? createLearnedAnswer(ports) : undefined;
+  const sweep = createLearnedSweep({ ledger, files, merged: answers?.merged ?? UNREAD });
   return {
     sweep: {
-      run: createLearnedSweep({ ledger, files, merged: answers?.merged ?? UNREAD }),
+      run(now) {
+        const swept = sweep(now);
+        if (enabled) noteLearned(ledger, ports.log, now);
+        return swept;
+      },
       // 참이면 더 부르지 않아도 된다: 끈 감독이고 아직 닫지 않은 줄과 파일이 하나도 없음을 확인했다. 모르면 거짓이다. 가장 이른 때로 물어 기한이 지난 줄도 열린 것으로
       // 센다: 그 줄도 나중에 거둘 수 있다.
       finished() {

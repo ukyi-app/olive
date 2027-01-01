@@ -23,6 +23,7 @@ import { beginSession, digest, grant, must, SESSION_EXECUTOR, session } from "..
 import { openLearnedFiles } from "../../../src/supervisor/learned/files.ts";
 import { bundleBytes, commitOf, type Page, pieceOf } from "../knowledge/bundle.ts";
 import { save, SENTENCE, talk } from "../learned/learned-world.ts";
+import { forget } from "../memos/memo-world.ts";
 import { executorKey, FILES, registryDoc, SESSION_TARGET, type World, world } from "./boot-world.ts";
 
 const NAMESPACE = "olive";
@@ -661,7 +662,7 @@ describe("실제 현관과 세션 정책", () => {
     return running;
   }
 
-  test("저장된 배운 문장이 있어도 배우기를 끄든 켜든 도구 목록, 지식 글을 찾은 답, 현관에 보낸 것, 부품이 받는 포트가 같다. 지식 글 없이 켜면 기동하지 않는다", async () => {
+  test("배우기를 끈 감독은 저장된 문장이 있어도 도구, 지식 글을 찾은 답, 현관에 보낸 것, 부품이 받는 포트에 그 흔적이 없다. 켜면 learn과, 잊은 문장을 받아 간 세션인지 묻는 포트 둘만 더해진다. 지식 글 없이 켜면 기동하지 않는다", async () => {
     const COMMIT = commitOf("learned");
     const bytes = bundleBytes(COMMIT, [["INDEX.md", "# 색인"], ["lessons/learned.md", "- 초록색 창고의 열쇠는 서랍에 둔다"], ["lessons/shed.md", "초록색 창고의 사다리는 문 옆에 둔다"]]);
     const seen = [];
@@ -689,14 +690,24 @@ describe("실제 현관과 세션 정책", () => {
       const facts = { runId: live.value.runId, session: { id: t.sessionId, generation: live.value.generation }, inputJobId: t.words[2]!.owner, callId: randomUUID(), receivedAt: f.w.wall };
       const answer = await given!.handlers.search_memory!(facts, { scope: "knowledge", words: "창고" }, 0, () => true);
       for (let i = 0; i < 12; i += 1) await f.w.time.advance(f.w.settings.timing.beatEveryMs);
-      expect([learn, files.list(), f.w.events.filter((e) => e.event === "learning").map((e) => e.fields)]).toEqual([learn, [noteId], learn ? [{ tool: false, search: false, front: false }] : []]);
+      const learned = (event: string) => f.w.events.filter((e) => e.event === event).map((e) => e.fields);
+      expect([learn, files.list(), learned("learning"), learned("learned_notes").at(-1)]).toEqual([learn, [noteId], learn ? [{ tool: true, search: false, front: false }] : [], learn ? { waiting: 1, merged: 0 } : undefined]);
+      const beat = (f.w.captured.beatPorts!.session ?? {}) as { served?: (runId: string) => boolean };
+      if (learn) {
+        const asked = () => [beat.served!(facts.runId), (input as typeof beat).served!(facts.runId)];
+        expect(await given!.handlers.learn!(facts, { list: true }, 0, () => true)).toMatchObject({ did: "listed", notes: [{ note_id: noteId, sentence: SENTENCE }] });
+        expect(asked()).toEqual([false, false]);
+        forget(ledger, t.words[2]!.sourceRef, f.w.wall);
+        expect(asked()).toEqual([true, true]);
+      }
       const keys = (ports: object) => Object.keys(ports).sort();
       const sent = [...new Set(f.sent.map((envelope) => envelope.header.action))].sort();
-      seen.push({ tools: Object.keys(given!.handlers), answer, sent, input: keys(input), link: keys(f.w.captured.frontLinks![0]!.deps), session: keys(f.w.captured.beatPorts!.session ?? {}) });
+      seen.push({ tools: Object.keys(given!.handlers), answer, sent, input: keys(input), link: keys(f.w.captured.frontLinks![0]!.deps), session: keys(beat) });
       expect(await running.stop()).toBe(0);
       expect(JSON.stringify([f.w.events, f.sent, answer])).not.toContain(SENTENCE);
     }
-    expect(seen[1]).toEqual(seen[0]!);
+    const [off, on] = seen as [(typeof seen)[number], (typeof seen)[number]];
+    expect(on).toEqual({ ...off, tools: [...off.tools, "learn"], input: [...off.input, "served"].sort(), session: [...off.session, "served"].sort() });
     expect(seen[0]).toMatchObject({ tools: ["request_reply", "search_memory"], answer: { outcome: "ok", scope: "knowledge", found: [{ path: "lessons/shed.md" }], unseen: 1 } });
     expect(JSON.stringify(seen[0]!.answer)).not.toMatch(/learned|marked|열쇠/);
 
