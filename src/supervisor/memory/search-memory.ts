@@ -286,7 +286,9 @@ function knowledgeAnswer({ edition, stale }: Chosen, { words, limit }: Query): S
   const revision = edition.commit.slice(0, REVISION_CHARS);
   const searching = words.length > 0;
   // 함정: 병합된 배운 글에는 그 뒤에 관리자가 빼거나 잊은 문장이 남아 있을 수 있다. 여기서는 가릴 줄을 모르므로 글을 통째로 빼고, 없는 것으로 읽히지 않게 못 본 것으로 센다.
+  // 문장이 없는 글(머리 글뿐)은 세지 않는다: 세면 배운 것이 없는 동안에도 모든 답이 다 보지 못한 것이 된다.
   const files = edition.files.filter(({ path }) => path !== LEARNED_PAGE);
+  const hidden = edition.files.filter(({ path, text }) => path === LEARNED_PAGE && text.split("\n").some((line) => line.startsWith("- ")));
   // 경로가 맞는 파일이 먼저, 색인이 맨 뒤다. 색인은 다른 파일의 이름과 제목을 담아 거의 늘 맞으므로, 앞에 두면 정작 찾는 글의 자리를 차지한다.
   const rank = (path: string): number => (matches(words, [path]) ? 0 : path === KNOWLEDGE_INDEX ? 2 : 1);
   const wanted = searching
@@ -311,7 +313,7 @@ function knowledgeAnswer({ edition, stale }: Chosen, { words, limit }: Query): S
     paths,
     left_out: leftOut,
     more: wanted.length > found.length || paths.length < others.length,
-    unseen: edition.leftOut.length + edition.files.length - files.length,
+    unseen: edition.leftOut.length + hidden.length,
   };
 }
 

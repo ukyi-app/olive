@@ -36,7 +36,7 @@
 
 ## 병합된 글은 내주지 않는다
 
-**지난 일 찾기는 `lessons/learned.md` 를 글로도 경로로도 싣지 않고 `unseen` 으로 센다**(`src/supervisor/memory/search-memory.ts`). 그 글에는 병합 뒤에 빼거나 잊은 문장이 남아 있을 수 있다. 가릴 번호(`peekLearnedGone`)의 줄을 뺀 글을 주는 부품이 있을 때만 내준다.
+**지난 일 찾기는 `lessons/learned.md` 를 본문과 `found`·`paths` 목록에서 빼고, `- ` 로 시작하는 줄이 하나라도 있으면 `unseen` 으로 센다**(`src/supervisor/memory/search-memory.ts`). 머리 글뿐이면 세지 않는다. 그 글에는 병합 뒤에 빼거나 잊은 문장이 남아 있을 수 있다. 가릴 번호(`peekLearnedGone`)의 줄을 뺀 글을 주는 부품이 있을 때만 내준다.
 
 ## 실패
 
