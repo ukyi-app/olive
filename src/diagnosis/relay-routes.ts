@@ -1,6 +1,6 @@
 // 관측 중계의 길, 매개변수, 실패 코드를 아는 단 한 자리. 중계(src/observation/)의 꼴이 바뀌면 여기만 고친다.
 // 매개변수의 꼴과 상한은 중계가 지킨다. 여기서는 모르는 이름을 거절하고, 모델에게 꼴을 알리고, 답을 읽는다.
-import { briefNotice, briefOf, type BriefPath, isBriefPath, type Row } from "./list-brief.ts";
+import { briefNotice, briefOf, type BriefPath, isBriefPath, type Row, type Total } from "./list-brief.ts";
 import { isLogApp, LOG_APPS, LOG_SOURCES, type LogApp } from "./log-phrases.ts";
 import type { Family, QueryRecord } from "./shared.ts";
 
@@ -535,15 +535,15 @@ function isNewestFirst(query: string, reason: unknown, rows: readonly unknown[])
   return times.length > 0 && times.every((time, at) => !Number.isNaN(time) && (at === 0 || time <= times[at - 1]!));
 }
 
-// 목록 전체의 항목 수. 이어 읽는 쪽이면 그 쪽부터의 수이고, 모르면 null이다.
-// API 서버는 셀렉터가 있으면 남은 수를 적지 않고, 중계는 자기가 자른 쪽의 커서를 버린다. 그래서 커서가 없다는 것만으로는 끝이라고 하지 않는다.
-function totalOf(body: Json, { labelSelector, fieldSelector, continue: cursor }: Args, items: readonly unknown[]): number | null {
+// 목록 전체의 항목 수. 이어 읽는 쪽이면 그 쪽부터의 수다.
+// 중계는 자기가 자른 쪽의 커서를 버리므로 커서가 없어도 끝이 아닐 수 있다. 온전하다고 한 답의 수만 정확하다.
+// API 서버가 적는 남은 수는 어림이고, 셀렉터가 있으면 적지 않는다. 그때는 받은 수가 아랫값이다.
+function totalOf(body: Json, items: readonly unknown[]): Total {
+  if (body.complete === true) return { count: items.length, known: "exactly" };
   const count = (value: unknown): number | null => (Number.isSafeInteger(value) ? (value as number) : null);
   const received = (isObject(body.truncated) ? count(body.truncated.received) : null) ?? items.length;
   const remaining = isObject(body.object) && isObject(body.object.metadata) ? count(body.object.metadata.remainingItemCount) : null;
-  if (remaining !== null) return received + remaining;
-  const plain = labelSelector === undefined && fieldSelector === undefined && cursor === undefined;
-  return body.complete === true || (plain && typeof body.continue !== "string") ? received : null;
+  return remaining === null ? { count: received, known: "at_least" } : { count: received + remaining, known: "about" };
 }
 
 // 중계의 답을 maxBytes 안에 담는다. 담지 못하면 answer_too_large다.
@@ -584,7 +584,7 @@ export function toMaterial({ body, text }: { readonly body: Json; readonly text:
   let received: readonly Row[] = held.items.map((item) => (briefed === null ? { item: chosen(item), suspect: false } : briefOf(briefed, (at) => pickFrom(item, at.split("."), withheld))));
   const suspectsIn = (some: readonly Row[]) => some.filter(({ suspect }) => suspect).length;
   const noticeOf = (some: readonly Row[], trimmed: boolean) =>
-    briefed === null ? {} : { brief: briefNotice({ total: totalOf(body, params, held.items as readonly unknown[]), continued: params.continue !== undefined, shown: some.length, ...(trimmed ? { suspects: { shown: suspectsIn(some), all: suspectsIn(received) } } : {}) }) };
+    briefed === null ? {} : { brief: briefNotice({ total: totalOf(body, held.items as readonly unknown[]), continued: params.continue !== undefined, shown: some.length, ...(trimmed ? { suspects: { shown: suspectsIn(some), all: suspectsIn(received) } } : {}) }) };
   const rest = (items: readonly unknown[], trimmed: boolean, notice: object) => ({
     ...notice,
     ...body,
@@ -592,6 +592,11 @@ export function toMaterial({ body, text }: { readonly body: Json; readonly text:
     ...(trimmed ? { complete: false, continue: null, trimmed: { reason: "answer_bytes", shown: items.length, received: received.length } } : {}),
     object: { ...held, items },
   });
+  // 아래의 셈은 자를 때의 안내 자리를 미리 뺀다. 다 들어가는 요약에서 그 자리 때문에 항목을 잃지 않게 먼저 본다.
+  if (briefed !== null) {
+    const all = line(rest(received.map(({ item }) => item), false, noticeOf(received, false)));
+    if (Buffer.byteLength(all) <= maxBytes) return made(all, partial, next);
+  }
   const empties = Buffer.byteLength(line(rest([], true, noticeOf(received, true))));
   let size = empties;
   let shown = 0;

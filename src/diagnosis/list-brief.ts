@@ -29,10 +29,16 @@ const badConditions = (read: Read) => listOf(read("status.conditions")).filter((
 
 const containersOf = (read: Read) => listOf(read("status.containerStatuses"));
 const initsOf = (read: Read) => listOf(read("status.initContainerStatuses"));
+// 임시 컨테이너의 실패는 파드의 phase와 조건에 드러나지 않는다.
+const debuggersOf = (read: Read) => listOf(read("status.ephemeralContainerStatuses"));
 const neverRestarted = (one: unknown): one is Json => isObject(one) && one.restartCount === 0 && isEmpty(one.lastState);
 const isUp = (one: unknown) => neverRestarted(one) && one.ready === true && isObject(one.state) && isObject(one.state.running);
-const isDone = (one: unknown) => neverRestarted(one) && isObject(one.state) && isObject(one.state.terminated) && one.state.terminated.exitCode === 0;
+// 자식 프로세스만 메모리 초과로 죽으면 종료 코드는 0이고 까닭이 OOMKilled다.
+const isDone = (one: unknown) => neverRestarted(one) && isObject(one.state) && isObject(one.state.terminated) && one.state.terminated.exitCode === 0 && one.state.terminated.reason === "Completed";
 const containerBrief = (one: unknown) => (isObject(one) ? { name: one.name, ready: one.ready, restartCount: one.restartCount, state: one.state, lastState: one.lastState } : one);
+
+// 끝까지 돈 파드에서는 False인 것이 정상인 조건. 노드가 꺼지며 끝낸 파드도 Succeeded일 수 있고, 그것은 DisruptionTarget에만 드러난다.
+const FALSE_WHEN_ENDED: readonly unknown[] = ["PodReadyToStartContainers", "Ready", "ContainersReady"];
 
 const POD: Brief = {
   fields: (read) => {
@@ -50,12 +56,12 @@ const POD: Brief = {
     conditions: badConditions(read),
     containerStatuses: containersOf(read).map(containerBrief),
     initContainerStatuses: initsOf(read).map(containerBrief),
+    ...(debuggersOf(read).length === 0 ? {} : { ephemeralContainerStatuses: debuggersOf(read).map(containerBrief) }),
   }),
   fine: (read) => {
     const containers = containersOf(read);
-    if (containers.length === 0 || !isEmpty(read("metadata.deletionTimestamp")) || !initsOf(read).every((one) => isUp(one) || isDone(one))) return false;
-    // 끝까지 돈 파드의 Ready는 False다.
-    if (read("status.phase") === "Succeeded") return containers.every(isDone);
+    if (containers.length === 0 || debuggersOf(read).length > 0 || !isEmpty(read("status.reason")) || !isEmpty(read("metadata.deletionTimestamp")) || !initsOf(read).every((one) => isUp(one) || isDone(one))) return false;
+    if (read("status.phase") === "Succeeded") return containers.every(isDone) && badConditions(read).every((one) => isObject(one) && FALSE_WHEN_ENDED.includes(one.type));
     return read("status.phase") === "Running" && containers.every(isUp) && badConditions(read).length === 0;
   },
 };
@@ -84,24 +90,31 @@ const APPLICATION: Brief = {
 };
 
 // 늘 있는 일을 알리는 이유. type만으로는 가를 수 없다: kubelet은 이미지를 못 받아 물러난 것(BackOff)과 컨테이너를 끝낸 것(Killing)도 Normal로 적는다.
-const ROUTINE: readonly unknown[] = ["Scheduled", "Pulling", "Pulled", "Created", "Started", "SuccessfulCreate", "SuccessfulDelete", "ScalingReplicaSet", "Completed", "SawCompletedJob", "OperationStarted", "OperationCompleted", "LeaderElection"];
+// 나쁜 일도 Normal로 적고 본문으로만 가르는 이유는 넣지 않는다: SawCompletedJob은 실패한 Job에도, LeaderElection은 리더 자리를 잃을 때도 온다.
+const ROUTINE: readonly unknown[] = ["Scheduled", "Pulling", "Pulled", "Created", "Started", "SuccessfulCreate", "SuccessfulDelete", "ScalingReplicaSet", "Completed", "OperationStarted", "OperationCompleted"];
+// 새 형식(events.k8s.io)은 한 번만 일어난 일에 횟수를 적지 않고 eventTime만 적는다. 되풀이되면 series가 생기고 eventTime은 처음 때로 남는다.
+const onceAt = (read: Read): unknown => (isEmpty(read("series")) ? (read("eventTime") ?? null) : null);
 const event = (object: string): Brief => ({
   fields: (read) => ({
     ...named(read, ["metadata.namespace", "type", "reason"]),
     object: [read(`${object}.kind`), read(`${object}.name`)].filter((part) => part !== undefined).join("/"),
-    count: first(read, "series.count", "count", "deprecatedCount"),
-    lastTimestamp: first(read, "series.lastObservedTime", "lastTimestamp", "deprecatedLastTimestamp", "eventTime", "metadata.creationTimestamp"),
+    // 줄인 모드의 중계는 deprecated 칸을 뺀다. 그때는 모르는 것이므로 null로 둔다.
+    count: first(read, "series.count", "count", "deprecatedCount") ?? (onceAt(read) === null ? null : 1),
+    lastTimestamp: first(read, "series.lastObservedTime", "lastTimestamp", "deprecatedLastTimestamp") ?? onceAt(read),
   }),
   details: (read) => ({ message: first(read, "message", "note"), firstTimestamp: first(read, "firstTimestamp", "deprecatedFirstTimestamp", "eventTime"), fieldPath: read(`${object}.fieldPath`) }),
   fine: (read) => read("type") === "Normal" && ROUTINE.includes(read("reason")),
 });
 
+// Deployment와 ReplicaSet의 다른 수는 종료 중인 파드를 세지 않는다. 이 수를 적지 않는 판이 있어, 없으면 0이라고 싣지 않는다.
+const TERMINATING = { more: ["status.terminatingReplicas"], settled: (read: Read) => (read("status.terminatingReplicas") ?? 0) === 0 };
+
 // 네임스페이스도 이름도 없는 경로 그대로가 열쇠다. 항목마다 파드의 틀이나 배포의 이력이 들어 전체 목록이 답의 상한을 넘는 것과, 수가 많은 이벤트만 둔다.
 const BRIEFS = {
   "/api/v1/pods": POD,
-  "/apis/apps/v1/deployments": workload("spec.replicas", "status.readyReplicas", ["status.replicas", "status.updatedReplicas", "status.availableReplicas"]),
-  // 두 판이 다르면 아직 바꾸는 중이거나 바꾸다 멈춘 것이다.
-  "/apis/apps/v1/statefulsets": workload("spec.replicas", "status.readyReplicas", ["status.replicas", "status.availableReplicas"], {
+  "/apis/apps/v1/deployments": workload("spec.replicas", "status.readyReplicas", ["status.replicas", "status.updatedReplicas", "status.availableReplicas"], TERMINATING),
+  // 두 판이 다르면 아직 바꾸는 중이거나 바꾸다 멈춘 것이다. 종료 중인 파드는 준비된 수에 들고 갱신된 수에서만 빠진다.
+  "/apis/apps/v1/statefulsets": workload("spec.replicas", "status.readyReplicas", ["status.replicas", "status.updatedReplicas", "status.availableReplicas"], {
     more: ["status.currentRevision", "status.updateRevision"],
     settled: (read) => read("status.currentRevision") === read("status.updateRevision"),
   }),
@@ -110,7 +123,7 @@ const BRIEFS = {
     settled: (read) => (read("status.numberMisscheduled") ?? 0) === 0,
   }),
   // 지난 판의 ReplicaSet은 0개가 정상이다. 나머지는 0개로 줄여 둔 것이 물음의 까닭일 수 있다.
-  "/apis/apps/v1/replicasets": workload("spec.replicas", "status.readyReplicas", ["status.replicas", "status.availableReplicas"], { zero: true }),
+  "/apis/apps/v1/replicasets": workload("spec.replicas", "status.readyReplicas", ["status.replicas", "status.availableReplicas"], { ...TERMINATING, zero: true }),
   "/apis/argoproj.io/v1alpha1/applications": APPLICATION,
   "/api/v1/events": event("involvedObject"),
   "/apis/events.k8s.io/v1/events": event("regarding"),
@@ -130,9 +143,14 @@ export function briefOf(path: BriefPath, read: Read): Row {
   return { item: suspect ? { ...fields(read), ...details(read) } : fields(read), suspect };
 }
 
+// 목록 전체의 항목 수와 그 수를 어디까지 믿는지. 이어 읽는 쪽이면 앞쪽을 뺀 수다.
+export interface Total {
+  readonly count: number;
+  readonly known: "exactly" | "about" | "at_least";
+}
+
 export interface Counts {
-  // 이어 읽는 쪽이면 앞쪽을 뺀 수다. 모르면 null이다.
-  readonly total: number | null;
+  readonly total: Total;
   readonly continued: boolean;
   readonly shown: number;
   // 자리가 모자라 잘랐을 때만 있다.
@@ -141,11 +159,12 @@ export interface Counts {
 
 // 모델이 빠진 칸이나 항목을 "없다"로 읽지 않게 답의 맨 앞에 싣는 글.
 export function briefNotice({ total, continued, shown, suspects }: Counts): string {
-  const all = total === null ? "모두 몇 개인지는 모르고" : `${continued ? "이 쪽부터 끝까지" : "모두"} ${total}개이고`;
+  const exact = total.known === "exactly";
+  const all = `${continued ? "이 쪽부터 끝까지" : exact ? "모두" : "전체는"} ${{ exactly: "", about: "약 ", at_least: "적어도 " }[total.known]}${total.count}개이고`;
   return [
-    "요약이다. 항목마다 고른 칸만 남겼고 이상이 보이지 않는 항목은 더 짧다. 여기 없는 칸은 없는 것이 아니라 뺀 것이다",
+    "요약이다. 항목마다 고른 칸만 남겼고 이상이 보이지 않는 항목은 더 짧다. 여기 없는 칸은 요약에서 뺐을 수 있으니 없다고 읽지 않는다",
     `${all} 이 답에는 ${shown}개가 있다`,
-    ...(shown === total && suspects === undefined ? [] : ["싣지 않은 항목은 보지 못한 것이다"]),
+    ...(exact && shown === total.count && suspects === undefined ? [] : ["싣지 않은 항목은 보지 못한 것이다"]),
     ...(suspects === undefined ? [] : [`이상해 보이는 ${suspects.all}개를 앞에 두었고 그 가운데 ${suspects.shown}개를 실었다`]),
     "더 보려면 path에 네임스페이스나 이름을 붙이거나 pick을 준다",
   ].join(". ");

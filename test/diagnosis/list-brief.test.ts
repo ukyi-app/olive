@@ -15,6 +15,13 @@ const pod = (name: string, status: object = {}, metadata: object = {}) => ({
   status: { phase: "Running", conditions: [{ type: "Ready", status: "True", lastTransitionTime: AT }], containerStatuses: [up("app")], ...status },
 });
 
+// 끝까지 돈 멀쩡한 파드의 상태.
+const ENDED = {
+  phase: "Succeeded",
+  containerStatuses: [up("app", { ready: false, state: { terminated: { exitCode: 0, reason: "Completed" } } })],
+  conditions: ["PodReadyToStartContainers", "Ready", "ContainersReady"].map((type) => ({ type, status: "False", reason: "PodCompleted" })),
+};
+
 // 운영의 중계처럼 아는 칸만 남긴 답을 만들어, 모델의 부름이 지나는 길 그대로 줄인다.
 function ask(args: Readonly<Record<string, string>>, kind: string, items: readonly object[], { maxBytes = 48 * 1024, metadata = {}, ...more }: { readonly maxBytes?: number; readonly metadata?: object; readonly [key: string]: unknown } = {}) {
   const facts = createFactsView(redact, "kubernetes");
@@ -28,23 +35,26 @@ function ask(args: Readonly<Record<string, string>>, kind: string, items: readon
   return { sent: text, material: made.material, answer: JSON.parse(made.material.text) };
 }
 
-test("요약은 뺀 칸이 있다는 것, 전체 개수, 더 보는 법을 답의 맨 앞에 적고, 전체를 모르면 모른다고 적는다", () => {
+test("요약은 뺀 칸이 있을 수 있다는 것, 전체 개수, 더 보는 법을 답의 맨 앞에 적고, 중계가 온전하다고 한 답에서만 전체의 수를 단정한다", () => {
   const items = [pod("web-0"), pod("web-1")];
   const { answer, material } = ask({ path: PODS }, "Pod", items);
   expect(Object.keys(answer)[0]).toBe("brief");
   expect(answer.object.items).toEqual(["web-0", "web-1"].map((name) => ({ namespace: "web", name, phase: "Running", ready: "1/1", restarts: 0 })));
-  for (const part of ["요약이다", "여기 없는 칸은 없는 것이 아니라 뺀 것이다", "모두 2개이고 이 답에는 2개가 있다", "네임스페이스나 이름을 붙이거나 pick을 준다"]) expect(answer.brief).toContain(part);
+  for (const part of ["요약이다", "여기 없는 칸은 요약에서 뺐을 수 있으니 없다고 읽지 않는다", "모두 2개이고 이 답에는 2개가 있다", "네임스페이스나 이름을 붙이거나 pick을 준다"]) expect(answer.brief).toContain(part);
   expect(answer.brief).not.toContain("보지 못한 것이다");
   // 항목이 다 왔으면 잘린 답이 아니고, 줄인 모드의 표시도 남는다.
   expect([material.partial, material.withheld, answer.withheld.texts > 0]).toEqual([false, true, true]);
 
-  const count = (args: object, more: object) => /\d+[^.]*개가 있다|모두 몇[^.]*개가 있다/.exec(ask({ path: PODS, ...args }, "Pod", items, { complete: false, ...more }).answer.brief)?.[0];
+  const count = (args: object, more: object) => ask({ path: PODS, ...args }, "Pod", items, { complete: false, ...more }).answer.brief.split(". ").slice(3, 5);
+  const unseen = "싣지 않은 항목은 보지 못한 것이다";
   const cut = { truncated: { reason: "page_bytes", shown: 2, received: 7 } };
-  expect(count({}, cut)).toBe("7개이고 이 답에는 2개가 있다");
-  expect(count({}, { continue: CURSOR, metadata: { remainingItemCount: 30 } })).toBe("32개이고 이 답에는 2개가 있다");
-  // 셀렉터가 있으면 API 서버가 남은 수를 적지 않아, 중계가 자른 쪽 뒤에 더 있는지 알 수 없다.
-  expect(count({ labelSelector: "app=web" }, cut)).toBe("모두 몇 개인지는 모르고 이 답에는 2개가 있다");
+  // 중계는 자기가 자른 쪽의 커서를 버리고 API 서버는 남은 수를 늘 적지는 않는다. 뒤에 더 있는지 알 수 없어도 받은 수는 아랫값이다.
+  for (const args of [{}, { limit: "7" }, { labelSelector: "app=web" }]) expect(count(args, cut)).toEqual(["전체는 적어도 7개이고 이 답에는 2개가 있다", unseen]);
+  expect(count({}, { continue: CURSOR })).toEqual(["전체는 적어도 2개이고 이 답에는 2개가 있다", unseen]);
+  expect(count({}, { continue: CURSOR, metadata: { remainingItemCount: 30 } })).toEqual(["전체는 약 32개이고 이 답에는 2개가 있다", unseen]);
+  expect(count({ continue: CURSOR }, cut)).toEqual(["이 쪽부터 끝까지 적어도 7개이고 이 답에는 2개가 있다", unseen]);
   expect(ask({ path: PODS, continue: CURSOR }, "Pod", items).answer.brief).toContain("이 쪽부터 끝까지 2개이고");
+  expect(ask({ path: PODS, labelSelector: "app=web" }, "Pod", items).answer.brief).toContain("모두 2개이고");
   expect(ask({ path: PODS }, "Pod", []).answer.brief).toBeUndefined();
 });
 
@@ -79,10 +89,43 @@ test("요약에는 고장을 가르는 칸이 남고, 중계가 숨긴 글의 �
   const app = { metadata, status: { sync: { status: "OutOfSync" }, health: { status: "Degraded" }, operationState: { phase: "Failed", message: "x", finishedAt: AT } } };
   expect(ask({ path: "/apis/argoproj.io/v1alpha1/applications" }, "Application", [app]).answer.object.items[0]).toMatchObject({ namespace: "web", name: "web", sync: "OutOfSync", health: "Degraded", operationState: { phase: "Failed", ...hidden, finishedAt: AT } });
 
+  // 다른 칸은 모두 멀쩡하다.
+  const first = (path: string, kind: string, item: object) => ask({ path }, kind, [item]).answer.object.items[0];
+  expect(first("/apis/apps/v1/daemonsets", "DaemonSet", { ...daemon, status: { ...daemon.status, numberMisscheduled: 1 } })).toMatchObject({ numberMisscheduled: 1 });
+  const synced = { sync: { status: "Synced" }, health: { status: "Healthy" } };
+  expect(first("/apis/argoproj.io/v1alpha1/applications", "Application", { ...app, status: { ...app.status, ...synced } })).toMatchObject({ operationState: { phase: "Failed", ...hidden } });
+  expect(first("/apis/argoproj.io/v1alpha1/applications", "Application", { ...app, status: { ...synced, operationState: { phase: "Succeeded" } } })).toEqual({ namespace: "web", name: "web", sync: "Synced", health: "Healthy" });
+  // 종료 중인 파드는 StatefulSet에서는 준비된 수에 들고 갱신된 수에서 빠지며, Deployment와 ReplicaSet에서는 따로만 센다.
+  const stateful = { metadata, spec: { replicas: 3 }, status: { observedGeneration: 2, replicas: 3, readyReplicas: 3, availableReplicas: 3, updatedReplicas: 3, currentReplicas: 3, currentRevision: "web-abc", updateRevision: "web-abc" } };
+  expect(first("/apis/apps/v1/statefulsets", "StatefulSet", stateful)).toEqual({ namespace: "web", name: "web", desired: 3, ready: 3 });
+  expect(first("/apis/apps/v1/statefulsets", "StatefulSet", { ...stateful, status: { ...stateful.status, updatedReplicas: 2, currentReplicas: 2 } })).toMatchObject({ ready: 3, updatedReplicas: 2 });
+  const rolled = { metadata, spec: { replicas: 2 }, status: { observedGeneration: 2, replicas: 2, updatedReplicas: 2, readyReplicas: 2, availableReplicas: 2 } };
+  const old = { metadata, spec: { replicas: 0 }, status: { observedGeneration: 2, replicas: 0 } };
+  for (const [path, kind, item, counts] of [["/apis/apps/v1/deployments", "Deployment", rolled, { desired: 2, ready: 2 }], ["/apis/apps/v1/replicasets", "ReplicaSet", old, { desired: 0, ready: 0 }]] as const) {
+    const at = (terminatingReplicas: number) => first(path, kind, { ...item, status: { ...item.status, terminatingReplicas } });
+    expect([kind, first(path, kind, item), at(0)]).toEqual([kind, { namespace: "web", name: "web", ...counts }, { namespace: "web", name: "web", ...counts }]);
+    expect(at(1)).toMatchObject({ ...counts, terminatingReplicas: 1 });
+  }
+  const debugged = { ephemeralContainerStatuses: [{ name: "debug", ready: false, restartCount: 0, state: ended, lastState: {} }] };
+  expect(first(PODS, "Pod", pod("web-0", debugged))).toMatchObject(debugged);
+
   const event = { metadata, involvedObject: { kind: "Pod", name: "web-0", namespace: "web", fieldPath: "spec.containers{app}" }, type: "Warning", reason: "BackOff", message: "x", count: 41, firstTimestamp: AT, lastTimestamp: "2026-01-02T04:00:00Z" };
   expect(ask({ path: "/api/v1/events" }, "Event", [event]).answer.object.items).toEqual([
     { namespace: "web", type: "Warning", reason: "BackOff", object: "Pod/web-0", count: 41, lastTimestamp: "2026-01-02T04:00:00Z", firstTimestamp: AT, fieldPath: "spec.containers{app}", ...hidden },
   ]);
+});
+
+test("이벤트의 횟수와 마지막 때는 모르면 null이고, 만든 때나 처음 때로 채우지 않는다", () => {
+  const LATER = "2026-01-02T04:00:00Z";
+  const seen = (more: object) => {
+    const event = { metadata: { name: "web", namespace: "web", creationTimestamp: AT }, regarding: { kind: "Pod", name: "web-0" }, type: "Normal", reason: "Pulled", note: "x", eventTime: null, ...more };
+    const { count, lastTimestamp } = ask({ path: "/apis/events.k8s.io/v1/events" }, "Event", [event]).answer.object.items[0];
+    return [count, lastTimestamp];
+  };
+  expect(seen({ eventTime: AT })).toEqual([1, AT]);
+  expect(seen({ eventTime: AT, series: { count: 5, lastObservedTime: LATER } })).toEqual([5, LATER]);
+  // 옛 형식을 이 경로로 읽으면 횟수와 때가 deprecated 칸에만 있고, 줄인 모드의 중계는 그 칸을 뺀다.
+  expect(seen({ deprecatedCount: 9, deprecatedFirstTimestamp: AT, deprecatedLastTimestamp: LATER })).toEqual([null, null]);
 });
 
 test("네임스페이스나 이름을 붙인 답은 글자까지 그대로이고, pick을 준 전체 목록은 고른 칸만 준다. 셀렉터만 붙인 전체 목록은 요약한다", () => {
@@ -106,10 +149,16 @@ test("자리가 모자라면 이상한 항목과 애매한 항목을 앞에 두�
     deleting: pod("deleting", {}, { deletionTimestamp: AT }),
     "other-condition": pod("other-condition", { conditions: [{ type: "DisruptionTarget", status: "True" }] }),
     "no-phase": pod("no-phase", { phase: "two words" }),
+    "ended-oom": pod("ended-oom", { phase: "Succeeded", containerStatuses: [up("app", { ready: false, state: { terminated: { exitCode: 0, reason: "OOMKilled" } } })] }),
+    "init-oom": pod("init-oom", { initContainerStatuses: [up("init", { state: { terminated: { exitCode: 0, reason: "OOMKilled" } } })] }),
+    disrupted: pod("disrupted", { ...ENDED, conditions: [...ENDED.conditions, { type: "DisruptionTarget", status: "True", reason: "TerminationByKubelet" }] }),
+    "ended-with-reason": pod("ended-with-reason", { ...ENDED, reason: "Terminated" }),
+    "running-with-reason": pod("running-with-reason", { reason: "NodeLost" }),
+    debugged: pod("debugged", { ephemeralContainerStatuses: [{ name: "debug", ready: false, restartCount: 0, state: { running: { startedAt: AT } }, lastState: {} }] }),
     evicted: pod("evicted", { phase: "Failed", reason: "Evicted", containerStatuses: undefined }),
   };
   const names = Object.keys(unsure);
-  const fine = [...Array.from({ length: 80 }, (_, at) => pod(`fine-${at}`)), pod("done", { phase: "Succeeded", containerStatuses: [up("app", { ready: false, state: { terminated: { exitCode: 0, reason: "Completed" } } })], conditions: [{ type: "Ready", status: "False", reason: "PodCompleted" }] })];
+  const fine = [...Array.from({ length: 80 }, (_, at) => pod(`fine-${at}`)), pod("done", ENDED)];
   const items = [...fine, ...Object.values(unsure)];
   const paged = { complete: false, continue: CURSOR, metadata: { remainingItemCount: 5 } };
   const shownIn = (answer: { object: { items: { name: string }[] } }) => answer.object.items.map(({ name }) => name);
@@ -117,17 +166,21 @@ test("자리가 모자라면 이상한 항목과 애매한 항목을 앞에 두�
   const whole = ask({ path: PODS }, "Pod", items, paged);
   expect([shownIn(whole.answer), whole.material.next, whole.answer.continue]).toEqual([items.map(({ metadata }) => metadata.name), CURSOR, CURSOR]);
 
-  const cut = ask({ path: PODS }, "Pod", items, { ...paged, maxBytes: 5_000 });
+  const cut = ask({ path: PODS }, "Pod", items, { ...paged, maxBytes: 8_000 });
   const shown = shownIn(cut.answer);
-  expect([Buffer.byteLength(cut.material.text) <= 5_000, shown.length > names.length, shown.length < items.length]).toEqual([true, true, true]);
+  expect([Buffer.byteLength(cut.material.text) <= 8_000, shown.length > names.length, shown.length < items.length]).toEqual([true, true, true]);
   expect(shown).toEqual([...names, ...fine.map(({ metadata }) => metadata.name)].slice(0, shown.length));
+  // 다 들어가면 자를 때의 안내 자리를 남기지 않는다: 그 크기가 상한과 같아도 그대로 나오고, 한 바이트 모자라면 자른다.
+  const fits = Buffer.byteLength(whole.material.text);
+  expect(ask({ path: PODS }, "Pod", items, { ...paged, maxBytes: fits }).material.text).toBe(whole.material.text);
+  expect(ask({ path: PODS }, "Pod", items, { ...paged, maxBytes: fits - 1 }).answer.trimmed.shown).toBeLessThan(items.length);
   // 자르면서 늘어나는 안내 글까지 상한에 든다.
-  for (let maxBytes = 2_000; maxBytes < 12_000; maxBytes += 397) expect([maxBytes, Buffer.byteLength(ask({ path: PODS }, "Pod", items, { maxBytes }).material.text) <= maxBytes]).toEqual([maxBytes, true]);
+  for (let maxBytes = 2_000; maxBytes < fits; maxBytes += 397) expect([maxBytes, Buffer.byteLength(ask({ path: PODS }, "Pod", items, { maxBytes }).material.text) <= maxBytes]).toEqual([maxBytes, true]);
   // 차례를 바꾼 답에는 이어 읽을 값을 주지 않는다.
   expect([cut.material.partial, cut.material.next, cut.answer.continue, cut.answer.complete]).toEqual([true, null, null, false]);
-  for (const part of [`모두 94개이고 이 답에는 ${shown.length}개가 있다`, "싣지 않은 항목은 보지 못한 것이다", "이상해 보이는 8개를 앞에 두었고 그 가운데 8개를 실었다"]) expect(cut.answer.brief).toContain(part);
+  for (const part of [`전체는 약 ${items.length + 5}개이고 이 답에는 ${shown.length}개가 있다`, "싣지 않은 항목은 보지 못한 것이다", `이상해 보이는 ${names.length}개를 앞에 두었고 그 가운데 ${names.length}개를 실었다`]) expect(cut.answer.brief).toContain(part);
 
-  // kubelet은 이미지를 받지 못해 물러난 것도 Normal로 적는다.
-  const events = [["Pulled", "Normal"], ["BackOff", "Normal"], ["Killing", "Normal"], ["Failed", "Warning"]].map(([reason, type]) => ({ metadata: { name: "a", namespace: "web" }, involvedObject: { kind: "Pod", name: "web-0" }, type, reason, message: "x", count: 1, lastTimestamp: AT }));
-  expect(ask({ path: "/api/v1/events" }, "Event", events).answer.object.items.map((one: { reason: string; message?: string }) => [one.reason, one.message])).toEqual([["Pulled", undefined], ["BackOff", "[withheld]"], ["Killing", "[withheld]"], ["Failed", "[withheld]"]]);
+  // kubelet은 이미지를 받지 못해 물러난 것도, CronJob은 실패한 Job을 본 것도, 리더 선출은 자리를 잃은 것도 Normal로 적는다.
+  const events = [["Pulled", "Normal"], ["Completed", "Normal"], ["BackOff", "Normal"], ["Killing", "Normal"], ["SawCompletedJob", "Normal"], ["LeaderElection", "Normal"], ["Failed", "Warning"]].map(([reason, type]) => ({ metadata: { name: "a", namespace: "web" }, involvedObject: { kind: "Pod", name: "web-0" }, type, reason, message: "x", count: 1, lastTimestamp: AT }));
+  expect(ask({ path: "/api/v1/events" }, "Event", events).answer.object.items.map((one: { reason: string; message?: string }) => [one.reason, one.message])).toEqual([["Pulled", undefined], ["Completed", undefined], ...["BackOff", "Killing", "SawCompletedJob", "LeaderElection", "Failed"].map((reason) => [reason, "[withheld]"])]);
 });
