@@ -1,4 +1,5 @@
 // 지난 일을 찾는 도구 search_memory의 처리기와 잇기. 장부의 장애 색인, 30일 메모, 관리자가 병합한 지식 글을 보고, 장부와 파일에 아무것도 쓰지 않는다.
+// 예외는 배운 문장의 병합과 삭제를 적는 learned/answer.ts다.
 // 설명은 search-memory.md다.
 //
 // - 장부는 고장을 표시하지 않는 읽기(peek으로 시작하는 것)로만, 시각은 하한을 올리지 않는 clock.peek으로만 읽는다. 다른 읽기는 한 번 실패하면
@@ -8,12 +9,13 @@
 // - 읽지 못한 것은 unknown이고, 다 보지 못한 것은 unseen의 수다. 둘 다 "찾지 못했다"가 아니다.
 // - 함정: 파일 읽기는 동기다. 조각마다 이벤트 루프에 돌려주지 않으면 메모가 많을 때 감독의 박자가 멈춘다. 쉬는 사이에 정지, 잊기, 만료가 올 수 있어
 //   답을 내기 바로 앞에서 다시 본다.
+import { VALUE_MAX_BYTES } from "../../contract/session-io/index.ts";
 import { type Ledger, MEMO_RETENTION_MS, type MemoEntry } from "../../ledger/index.ts";
 import { scanText } from "../../secret-scan/scan.ts";
 import type { ToolCallFacts, ToolHandler } from "../dispatch/tool-calls.ts";
 import { type Chosen, KNOWLEDGE_FIRST_WAIT_MS, KNOWLEDGE_INDEX, type Knowledge, type KnowledgeFailure, type LeftOut } from "../knowledge/knowledge.ts";
 import { admit, type AdmitPorts, type AdmitRefusal, isPlainObject } from "../frontdoor/reply-tool.ts";
-import type { LearnedSearch } from "../learned/answer.ts";
+import { charsOf, DISPUTED_LABEL, type FoundLearned, type LearnedSearch, type LearnedView, type Marked } from "../learned/answer.ts";
 import { LEARNED_PAGE } from "../learned/types.ts";
 import type { MemoFiles } from "../memos/files.ts";
 import { listMemos, readMemo } from "../memos/memos.ts";
@@ -50,7 +52,14 @@ export const SEARCH_LIMITS = {
   // 메모 항목 하나와 답 전체의 글자. 메모가 많으면 저마다의 몫이 준다. 지식 글은 몫을 나누지 않고 통째로 실을 수 있는 것만 싣는다.
   memoChars: 1_500,
   answerChars: 10_000,
+  // 배운 문장을 잇는 감독의 지식 글 답 전체. 배운 문장의 몫(learned/answer.ts의 LEARNED_CHARS)만큼 더 넉넉하다: 같으면 배운 문장이 규칙 글을 밀어낸다.
+  learnedAnswerChars: 14_000,
+  // 답 하나에 싣는 표시(marked)의 수.
+  marked: 20,
 } as const;
+// 표시 하나가 차지할 수 있는 바이트와, 칸의 이름처럼 글이 아닌 것의 바이트. 넉넉히 잡은 값이다.
+const MARK_BYTES = 600;
+const FRAME_BYTES = 2_000;
 // 도구의 답은 세션 실행기의 기다림(src/session/tools.ts의 TOOL_WAIT_MS) 안에 닿아야 한다. 이미 쓴 시간이 길면 그만큼 덜 찾는다.
 export const SEARCH_ANSWER_BY_MS = 50_000;
 
@@ -95,7 +104,7 @@ export interface FoundMemo {
   readonly cut: boolean;
 }
 export interface FoundKnowledge {
-  readonly label: typeof KNOWLEDGE_LABEL;
+  readonly label: typeof KNOWLEDGE_LABEL | typeof DISPUTED_LABEL;
   readonly revision: string;
   readonly path: string;
   // 파일의 글 전체. 자르지 않는다.
@@ -117,6 +126,11 @@ type Found =
       readonly paths: readonly string[];
       // 판에 없는 파일. 자리가 없으면 다 싣지 못하고, 전체의 수는 unseen이다.
       readonly left_out: readonly LeftOut[];
+      // 배운 문장을 잇는 감독의 답에만 있다(learned/answer.ts). learned는 찾는 낱말과 상관없이 늘 싣는다.
+      readonly learned?: readonly FoundLearned[];
+      readonly learned_not_shown?: number;
+      // 관리자가 다르게 말한 것 가운데 이 답에 실린 글과 답에서 뺀 배운 문장.
+      readonly marked?: readonly Marked[];
     };
 export type SearchAnswer =
   // more: 맞는 것이 더 있다. unseen: 범위 안에 있지만 보지 못했거나 견주지 못한 수. 0이 아니면 "없다"고 말할 수 없다.
@@ -289,26 +303,51 @@ function shown({ entry, summary, lines }: Hit, words: readonly string[], share: 
   };
 }
 
-function knowledgeAnswer({ edition, stale }: Chosen, { words, limit }: Query): SearchAnswer {
+// 새 세션의 첫 읽기인가: 본체는 이 낱말 하나로 규칙 글을 읽는다.
+const readsRules = (words: readonly string[]): boolean => words.length === 1 && words[0] === KNOWLEDGE_RULES;
+const bytesOf = (value: unknown): number => Buffer.byteLength(JSON.stringify(value));
+
+// view는 배운 문장을 잇는 감독에서만 있다.
+function knowledgeAnswer({ edition, stale }: Chosen, { words, limit }: Query, view: LearnedView | null): SearchAnswer {
   const revision = edition.commit.slice(0, REVISION_CHARS);
   const searching = words.length > 0;
-  // 함정: 병합된 배운 글에는 그 뒤에 관리자가 빼거나 잊은 문장이 남아 있을 수 있다. 여기서는 가릴 줄을 모르므로 글을 통째로 빼고, 없는 것으로 읽히지 않게 못 본 것으로 센다.
+  // 함정: 병합된 배운 글에는 그 뒤에 관리자가 빼거나 잊은 문장이 남아 있을 수 있다. view의 글은 그 줄을 뺀 것이라 낱말은 그 글로만 견준다. view가 없으면 가릴 줄을
+  // 모르므로 글을 통째로 빼고, 없는 것으로 읽히지 않게 못 본 것으로 센다.
   // 문장이 없는 글(머리 글뿐)은 세지 않는다: 세면 배운 것이 없는 동안에도 모든 답이 다 보지 못한 것이 된다.
-  const files = edition.files.filter(({ path }) => path !== LEARNED_PAGE);
-  const hidden = edition.files.filter(({ path, text }) => path === LEARNED_PAGE && text.split("\n").some((line) => line.startsWith("- ")));
+  const files = view?.files ?? edition.files.filter(({ path }) => path !== LEARNED_PAGE).map((file) => ({ ...file, disputed: false }));
+  const hidden = edition.files.filter(({ path, text }) => path === LEARNED_PAGE && !files.some((file) => file.path === path) && (view !== null || text.split("\n").some((line) => line.startsWith("- "))));
+  // 첫 읽기에는 배운 글이 낱말과 상관없이 규칙 글 바로 뒤에 들고, 개수에도 세지 않는다: 세면 규칙 글이 밀려난다.
+  const added = (path: string): boolean => path === LEARNED_PAGE && readsRules(words);
   // 경로가 맞는 파일이 먼저, 색인이 맨 뒤다. 색인은 다른 파일의 이름과 제목을 담아 거의 늘 맞으므로, 앞에 두면 정작 찾는 글의 자리를 차지한다.
-  const rank = (path: string): number => (matches(words, [path]) ? 0 : path === KNOWLEDGE_INDEX ? 2 : 1);
+  const rank = (path: string): number => (matches(words, [path]) ? 0 : added(path) ? 1 : path === KNOWLEDGE_INDEX ? 3 : 2);
   const wanted = searching
-    ? files.filter(({ path, text }) => matches(words, [path, ...text.split("\n")])).sort((a, b) => rank(a.path) - rank(b.path))
+    ? files.filter(({ path, text }) => added(path) || matches(words, [path, ...text.split("\n")])).sort((a, b) => rank(a.path) - rank(b.path))
     : files.filter(({ path }) => path === KNOWLEDGE_INDEX);
-  let left: number = SEARCH_LIMITS.answerChars;
-  const take = (size: number): boolean => size <= left && ((left -= size), true);
+  let left = view === null ? SEARCH_LIMITS.answerChars : SEARCH_LIMITS.learnedAnswerChars - view.learned.reduce((sum, note) => sum + charsOf(note), 0);
+  // 글자가 상한 안이어도 JSON으로 적으면 도구의 답 하나가 나를 수 있는 바이트를 넘을 수 있다. 넘은 답은 통째로 버려진다(dispatch/tool-calls.ts). view가 없는 답은 글자 상한만으로 그 안이다.
+  let room = view === null ? Number.POSITIVE_INFINITY : VALUE_MAX_BYTES - FRAME_BYTES - SEARCH_LIMITS.marked * MARK_BYTES - bytesOf(view.learned);
+  const take = (size: number, item: unknown): boolean => {
+    const bytes = bytesOf(item) + 1;
+    if (size > left || bytes > room) return false;
+    left -= size;
+    room -= bytes;
+    return true;
+  };
   const found: FoundKnowledge[] = [];
-  for (const { path, text } of wanted) if (found.length < limit && take(sizeOf(path) + sizeOf(text))) found.push({ label: KNOWLEDGE_LABEL, revision, path, text });
+  let counted = 0;
+  for (const { path, text, disputed } of wanted) {
+    const item = { label: disputed ? DISPUTED_LABEL : KNOWLEDGE_LABEL, revision, path, text } as const;
+    if ((!added(path) && counted >= limit) || !take(sizeOf(path) + sizeOf(text), item)) continue;
+    found.push(item);
+    if (!added(path)) counted += 1;
+  }
   const shown = new Set(found.map(({ path }) => path));
-  const leftOut = edition.leftOut.filter(({ path }) => take(path === null ? 0 : sizeOf(path)));
+  const leftOut = edition.leftOut.filter((file) => take(file.path === null ? 0 : sizeOf(file.path), file));
   const others = (searching ? wanted : files).filter(({ path }) => !shown.has(path));
-  const paths = others.map(({ path }) => path).filter((path) => take(sizeOf(path)));
+  const paths = others.map(({ path }) => path).filter((path) => take(sizeOf(path), path));
+  // 실린 글의 표시가 먼저다: 넘쳐서 빠지면 그 글을 근거로 쓴다. 답에 없는 글의 표시는 싣지 않는다.
+  const isPage = ({ target }: Marked): boolean => edition.files.some(({ path }) => path === target);
+  const marked = view === null ? [] : [...view.marked.filter(({ target }) => shown.has(target)), ...view.marked.filter((mark) => !isPage(mark))].slice(0, SEARCH_LIMITS.marked);
   return {
     outcome: "ok",
     tool: SEARCH_MEMORY,
@@ -321,6 +360,7 @@ function knowledgeAnswer({ edition, stale }: Chosen, { words, limit }: Query): S
     left_out: leftOut,
     more: wanted.length > found.length || paths.length < others.length,
     unseen: edition.leftOut.length + hidden.length,
+    ...(view === null ? {} : { learned: view.learned, learned_not_shown: view.notShown, marked }),
   };
 }
 
@@ -485,7 +525,7 @@ export function createSearchMemory(deps: SearchMemoryDeps): SearchMemory {
     for (const field of ["from", "to"] as const) if (query[field] !== undefined) return refuse("malformed_argument", field);
     // 잇지 않은 감독은 scopes에 이 범위가 없어 여기에 오지 않는다.
     // 규칙 글을 읽는 물음은 무엇을 물은 말이든 그 답 앞에 온다. 다시 읽을 때도 짧게 기다리지 않으면 현관이 멎은 동안 인사의 답이 도구의 남은 시간만큼 늦어진다.
-    const rules = query.words.length === 1 && query.words[0] === KNOWLEDGE_RULES;
+    const rules = readsRules(query.words);
     // 영수증을 기다린 시간도 그 답이 늦어진 시간이다.
     const briefMs = rules ? Math.max(0, KNOWLEDGE_FIRST_WAIT_MS - waitedMs) : undefined;
     const chosen = await deps.knowledge!.choose(facts.session, SEARCH_ANSWER_BY_MS - waitedMs, briefMs);
@@ -493,7 +533,12 @@ export function createSearchMemory(deps: SearchMemoryDeps): SearchMemory {
     // 기다리는 사이에 정지했거나, 말을 거뒀거나, 세션이 바뀌었을 수 있다. 여기부터 답까지는 쉬지 않는다.
     const still = allowed(facts, owner, nowAt);
     if ("outcome" in still) return still;
-    return chosen === null ? UNKNOWN : knowledgeAnswer(chosen, query);
+    if (chosen === null) return UNKNOWN;
+    if (deps.learned === undefined) return knowledgeAnswer(chosen, query, null);
+    const now = nowAt();
+    const view = now === null ? null : deps.learned.view(chosen, facts.runId, now);
+    // 가릴 줄과 다르게 말한 글을 모르는 채 글을 내주지 않는다.
+    return view === null ? UNKNOWN : knowledgeAnswer(chosen, query, view);
   }
 
   const scopes = SEARCH_SCOPES.filter((name) => name !== "knowledge" || deps.knowledge !== undefined);

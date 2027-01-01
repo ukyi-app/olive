@@ -17,10 +17,14 @@ import { type MemoFiles, openMemoFiles } from "../../../src/supervisor/memos/fil
 import { createMemoKeeper } from "../../../src/supervisor/memos/memos.ts";
 import { WITHHELD_SUMMARY } from "../../../src/supervisor/scheduler/result-release.ts";
 import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
+import { createLearnedSearch, DISPUTED_LABEL, LEARNED_CHARS, WAITING_LABEL } from "../../../src/supervisor/learned/answer.ts";
+import { openLearnedFiles } from "../../../src/supervisor/learned/files.ts";
 import { createSharedClock } from "../../../src/supervisor/runtime/shared-clock.ts";
 import { beginSession, digest, id, must, NOW, open, ready, startedWorker, tempDir, tempPath } from "../../ledger/helpers.ts";
 import { GITHUB_TOKEN } from "../../secret-scan/plants.ts";
 import { bundleBytes, commitOf, fullPages, type Page, pieceOf } from "../knowledge/bundle.ts";
+import { pageOf } from "../learned/learned-page.ts";
+import { save } from "../learned/learned-world.ts";
 import { ask, DAY, diagnosis, forget, HOUR, memoPath, result } from "../memos/memo-world.ts";
 
 type Ok = Extract<SearchAnswer, { outcome: "ok" }>;
@@ -685,7 +689,7 @@ const PAGES: readonly Page[] = [
 ];
 
 // 지식 글을 이은 찾기. 현관은 main이 가리키는 묶음을 주고, down이면 읽지 못한다고 답한다.
-function knowing({ source = "admin" as "admin" | "alert", pages = PAGES, leftOut = [] as readonly Page[] } = {}) {
+function knowing({ source = "admin" as "admin" | "alert", pages = PAGES, leftOut = [] as readonly Page[], learn = false } = {}) {
   const w = world({ source });
   const main = { commit: FIRST, pages, leftOut, down: false, asks: 0, during: () => {} };
   const notes: KnowledgeNote[] = [];
@@ -704,14 +708,25 @@ function knowing({ source = "admin" as "admin" | "alert", pages = PAGES, leftOut
     setTimer: (ms, fire) => (ms === 0 ? w.deps.setTimer(ms, fire) : (waits.push(ms), () => {})),
     observe: (note) => void notes.push(note),
   });
-  const using = createSearchMemory({ ...w.deps, knowledge });
+  const learnedFiles = openLearnedFiles(w.dir, createFileResultBackend);
+  const served: string[][] = [];
+  const serve = (_: string, noteIds: readonly string[]) => void served.push([...noteIds].sort());
+  const learned = learn ? createLearnedSearch({ ledger: w.ledger, files: learnedFiles, log: () => {}, serve } as unknown as Parameters<typeof createLearnedSearch>[0])!.search : undefined;
+  const using = createSearchMemory({ ...w.deps, knowledge, ...(learned === undefined ? {} : { learned }) });
+  // 지금 묻는 말에서 배운 문장 하나. 말 하나에서 셋까지다.
+  const teach = (sentence: string, over: Parameters<typeof save>[3] = {}) => {
+    const word = { owner: w.asked() as ReturnType<typeof id>, sourceRef: "" };
+    return save(w.ledger, learnedFiles, { words: [word, word, word], sessionId: w.live().id as ReturnType<typeof id> }, { now: w.time.now, ...over }, sentence);
+  };
   const find = (args: object = {}, options: object = {}) => w.search({ scope: "knowledge", ...args }, { using, ...options });
   const known = async (args: object = {}) => {
     const answer = await find(args);
     if (answer.outcome !== "ok") throw new Error(JSON.stringify(answer));
     return answer as Known;
   };
-  return { ...w, main, notes, waits, using, find, known };
+  // 묻는 말이 있어야 배울 수 있다.
+  if (learn) w.nextWord();
+  return { ...w, main, notes, waits, using, find, known, teach, served };
 }
 const item = (path: string, text: string, commit = FIRST): FoundKnowledge => ({ label: KNOWLEDGE_LABEL, revision: commit.slice(0, 12), path, text });
 
@@ -756,6 +771,94 @@ test("지식 글: 병합된 배운 글(lessons/learned.md)은 어떻게 찾아�
       expect([...answer.found.map(({ path }) => path), ...answer.paths]).not.toContain("lessons/learned.md");
     }
     expect((await w.known()).found).toEqual([item(...index)]);
+  }
+});
+
+const LEARNED = "lessons/learned.md";
+// 묶음의 경로는 이름 차례여야 받는다.
+const inOrder = (...pages: readonly Page[]): readonly Page[] => pages.toSorted(([a], [b]) => (a < b ? -1 : 1));
+const pathsIn = ({ found }: { found: readonly FoundKnowledge[] }) => found.map(({ path }) => path);
+
+test("배운 문장: 이은 감독은 낱말과 상관없이 늘 싣고, 관리자가 다르게 말한 글은 글을 그대로 둔 채 표시를 바꾼다. 표시는 실린 글의 것만 알린다. 정리한 말은 어디에도 없고, 잇지 않은 감독에는 그 칸이 없다", async () => {
+  const w = knowing({ learn: true });
+  const disk = PAGES[2]!;
+  const noteId = w.teach("디스크 정리는 밤에만 한다", { replaces: disk[0], replacesDigest: digest(disk[1]) });
+  w.teach("정리한 문장", { grade: "arranged" });
+  const learned = [{ label: WAITING_LABEL, note_id: noteId, said_on: "2027-01-15", kind: "fact" as const, replaces: disk[0], sentence: "디스크 정리는 밤에만 한다" }];
+  const marked = [{ target: disk[0], by: noteId, said_on: "2027-01-15" }];
+  const hit = await w.known({ words: "비운다" });
+  expect(hit).toMatchObject({ found: [{ ...item(...disk), label: DISPUTED_LABEL }], unseen: 0, learned, learned_not_shown: 0, marked });
+  for (const args of [{}, { words: "이미지" }, { words: "없는낱말" }]) expect([args, await w.known(args)]).toMatchObject([args, { learned, marked: [] }]);
+  expect([JSON.stringify(hit).includes("정리한 문장"), w.served]).toEqual([false, Array.from({ length: 4 }, () => [noteId])]);
+  const off = await knowing().known({ words: "비운다" });
+  expect(Object.keys(off)).toEqual(["outcome", "tool", "scope", "revision", "fresh", "stale_reason", "found", "paths", "left_out", "more", "unseen"]);
+});
+
+test("배운 문장: 병합된 글에서 가린 줄은 글에도 없고 낱말에도 맞지 않는다. 남은 줄은 낱말이 맞을 때 나오고, 못 본 것으로 세지 않는다", async () => {
+  const w = knowing({ learn: true });
+  const [gone, wrong] = [w.teach("초록색 창고는 잠근다"), w.teach("파란색 창고는 연다")];
+  const right = w.teach("파란색 창고도 잠근다", { replaces: wrong, grade: "said" });
+  must(w.ledger.closeLearned({ noteIds: [gone], cause: "dropped", now: w.time.now }));
+  const kept = id();
+  w.main.pages = inOrder(...PAGES, [LEARNED, pageOf([gone, "초록색 창고는 잠근다"], [wrong, "파란색 창고는 연다"], [kept, "노란색 온실은 따뜻하다"])]);
+  for (const words of ["초록색", "연다", gone, wrong]) expect([words, await w.known({ words })]).toMatchObject([words, { found: [], paths: [], more: false, unseen: 0 }]);
+  const answer = await w.known({ words: "노란색" });
+  expect(answer).toMatchObject({ found: [item(LEARNED, pageOf([kept, "노란색 온실은 따뜻하다"]))], marked: [{ target: wrong, by: right }] });
+  for (const word of ["초록색", "연다", gone]) expect(JSON.stringify(answer), word).not.toContain(word);
+  expect([(await w.known()).paths.includes(LEARNED), w.served.at(-1)]).toEqual([true, [kept, right].sort()]);
+});
+
+test("배운 문장: 가릴 것을 모르면 지식 글의 답 전체가 모름이다. 병합된 글의 꼴이 틀렸으면 그 글만 빠지고 못 본 것으로 센다", async () => {
+  const w = knowing({ learn: true });
+  const noteId = w.teach("기다리는 문장");
+  w.main.pages = inOrder(...PAGES, [LEARNED, `${pageOf([id(), "온실은 따뜻하다"])}- 손으로 더한 온실 줄\n`]);
+  const broken = await w.known({ words: "온실" });
+  expect(broken).toMatchObject({ found: [], paths: [], unseen: 1, learned: [{ note_id: noteId }] });
+  expect((await w.known()).paths).not.toContain(LEARNED);
+  // 첫째는 묻는 말을 보는 읽기, 그다음이 배운 문장의 읽기 둘이다.
+  await w.find();
+  for (const nth of [3, 4]) {
+    w.fault.nth = nth;
+    expect([nth, await w.find({ words: "디스크" }), w.fault.nth]).toEqual([nth, UNKNOWN, 0]);
+  }
+  expect((await w.find({ words: "디스크" })).outcome).toBe("ok");
+});
+
+test("배운 문장: 첫 읽기에는 병합된 배운 글이 규칙 글 바로 뒤에 통째로 오고 개수에 세지 않는다. 배운 문장이 가득해도 규칙 글은 잇지 않은 감독과 똑같이 나온다", async () => {
+  const rules = Array.from({ length: SEARCH_LIMITS.limitDefault }, (_, n): Page => [`${RULES_FOLDER}${n}.md`, "규".repeat(1_950)]);
+  const pages = inOrder(["INDEX.md", `# 지식\n- [규칙](${RULES_FOLDER}0.md)`], [LEARNED, pageOf([id(), "병합된 문장"])], ["lessons/other.md", `${RULES_FOLDER} 를 보라`], ...rules);
+  const [off, w] = [knowing({ pages }), knowing({ pages, learn: true })];
+  for (let word = 0; word < 6; word += 1) {
+    for (let n = 0; n < 3; n += 1) w.teach(`${word}${n}`.padEnd(200, "가"));
+    if (word < 5) w.nextWord();
+  }
+  const [before, after] = [await off.known({ words: RULES_FOLDER }), await w.known({ words: RULES_FOLDER })];
+  expect(pathsIn(before)).toEqual(rules.map(([path]) => path));
+  expect([after.found.slice(0, rules.length), pathsIn(after).slice(rules.length)]).toEqual([[...before.found], [LEARNED]]);
+  expect([after.learned!.length, after.learned_not_shown]).toEqual([LEARNED_CHARS / 200, 3]);
+  const few = knowing({ pages: pages.filter(([path]) => !rules.slice(1).some(([rule]) => rule === path)), learn: true });
+  expect(pathsIn(await few.known({ words: RULES_FOLDER }))).toEqual([rules[0]![0], LEARNED, "lessons/other.md", "INDEX.md"]);
+  // 다른 낱말로 찾을 때는 낱말이 맞아야 나온다.
+  expect(pathsIn(await few.known({ words: "lessons/other" }))).toEqual(["lessons/other.md"]);
+});
+
+test("배운 문장: 답 전체의 글자 상한은 배운 문장까지 합친 것이고, JSON으로 적어 여섯 바이트가 되는 글이어도 값 하나의 상한에 든다", async () => {
+  const pages = (fill: string): readonly Page[] => [["INDEX.md", "# 색인"], ...Array.from({ length: 10 }, (_, n): Page => [`lessons/${n}.md`, `긴글${fill.repeat(1_480)}`])];
+  for (const [fill, count] of [["가", 9], ["\u0001", null]] as const) {
+    const w = knowing({ pages: pages(fill), learn: true });
+    const disputed = pages(fill).slice(1);
+    for (let word = 0; word < 3; word += 1) {
+      for (let n = 0; n < 3; n += 1) {
+        const [path, text] = disputed[word * 3 + n]!;
+        w.teach("나".repeat(50), { replaces: path, replacesDigest: digest(text) });
+      }
+      w.nextWord();
+    }
+    const answer = await w.known({ words: "긴글", limit: 10 });
+    const chars = [...answer.found.flatMap(({ path, text }) => [path, text]), ...answer.paths, ...answer.learned!.flatMap(({ sentence, replaces }) => [sentence, replaces ?? ""])].reduce((sum, text) => sum + [...text].length, 0);
+    expect([fill, answer.learned!.length, answer.found.length > 0, answer.found.length + answer.paths.length, answer.more, chars <= 14_000]).toEqual([fill, 9, true, 10, true, true]);
+    if (count !== null) expect(answer.found.length).toBe(Math.floor((14_000 - answer.learned!.length * 62) / 1_494));
+    expect(Buffer.byteLength(JSON.stringify(answer))).toBeLessThan(VALUE_MAX_BYTES);
   }
 });
 
