@@ -55,7 +55,7 @@ podman build -f images/body/Containerfile .
 - **들이지 않는 것:** Claude Code 배포본. `/opt/claude`는 root 소유 0755의 빈 폴더이고 세션 파드 차트가 배포본을 그 자리에 읽기 전용으로 붙인다(아래 "Claude Code 배포본"). 이미지 안에 이름이 `claude`인 파일·폴더는 그 폴더 자신뿐이다.
 - **본체 init의 자리:** `/opt/olive/olive-body-init`. 세션 파드 차트가 본체 컨테이너 `command`의 첫 자리로 준다(homelab `session.body.initPath`). 필수 인자 넷은 중계 폴더(`/run/olive/relay`, `src/session/relay-layout.ts`의 `BODY_RELAY_DIR`과 같아야 한다. 연결기는 인자 없이 이 값으로 찾는다), 본체 폴더 `/b`, Claude 실행 파일 `/opt/claude/claude`, 제어 uid다(`src/body/config.ts`).
 - **연결기의 자리:** `managed-mcp.json`의 `command`와 Containerfile이 놓는 경로가 같아야 한다. Containerfile은 JSON을 읽지 못해 경로를 따로 적으므로 `test/images/body-image.test.ts`가 둘을 견준다.
-- **autoload와 환경:** 두 파일은 실행 폴더의 `.env`·`bunfig.toml`을 읽지 않게 컴파일한다(연결기는 본체 uid가 쓰는 Claude 작업 폴더에서 뜬다). `BUN_OPTIONS`·`BUN_BE_BUN`·`LD_PRELOAD`는 컴파일 플래그로 끌 수 없다: 본체 init의 환경은 차트가 빈 값으로 덮고, 연결기는 본체 init이 정한 Claude 환경(`src/body/config.ts`)을 물려받아 그 이름이 없다.
+- **autoload와 환경:** 두 파일은 실행 폴더의 `.env`·`bunfig.toml`을 읽지 않게 컴파일한다(연결기는 본체 uid가 쓰는 Claude 작업 폴더에서 뜬다). `BUN_OPTIONS`·`BUN_BE_BUN`·`LD_PRELOAD`는 컴파일 플래그로 끌 수 없다: 본체 init의 환경은 차트가 빈 값으로 덮고, 연결기는 본체 init이 정한 Claude 환경(`src/body/init.ts`)을 물려받아 그 이름이 없다.
 - **사용자와 쓰기:** 비root uid·gid **10002**(세션 실행기의 자격 소켓이 SO_PEERCRED로 대조하는 본체 uid). 이 uid나 모두가 쓸 수 있는 파일·폴더는 `/b`(10002 소유 0700, 세션 폴더의 뿌리. 파드가 디스크 emptyDir을 붙인다) 하나다. `/tmp`·`/var/tmp`도 0755로 닫는다. 루트 파일시스템은 읽기 전용 전제다.
 - **기본 명령:** 인자 없는 본체 init(`["/opt/olive/olive-body-init"]`)이라 81(설정)로 끝난다. `ENTRYPOINT`는 비어 있다. 파드가 `command`로 argv 전체를 준다.
 - **PID 1의 고아:** 본체 init(Bun)은 자기가 띄운 Claude만 거둔다. Claude의 후손이 부모를 잃으면 PID 1에 붙고, 끝난 뒤 좀비로 남는다(로컬 실행에서 확인). 본체 컨테이너가 끝나면 함께 사라진다.

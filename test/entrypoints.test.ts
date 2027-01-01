@@ -379,7 +379,9 @@ async function reachable(entry: string): Promise<Map<string, string>> {
     const source = await Bun.file(file).text();
     seen.set(file, source);
     for (const { path } of transpiler.scanImports(source)) {
-      if (path.startsWith(".") && path.endsWith(".ts")) queue.push(join(dirname(file), path));
+      if (!path.startsWith(".")) continue;
+      const resolved = Bun.resolveSync(path, dirname(file));
+      if (resolved.endsWith(".ts")) queue.push(resolved);
     }
   }
   return seen;
