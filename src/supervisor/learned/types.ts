@@ -32,10 +32,7 @@ export const koreanDay = (at: number): string => new Date(at + 9 * 3_600_000).to
 // 지식 글에 단 표시(replacesDigest). 세션의 판에 든 글의 것이다. 표시를 다는 쪽과 걸렸는지 보는 쪽이 다른 바이트를 재면 옛 글이 가려지지 않는다.
 export const pageDigest = (text: string): string => createHash("sha256").update(text).digest("hex");
 
-// 현관이 묻는 배운 문장 묶음의 조각 하나(bundle_digest는 묶음 전체의 SHA-256), 또는 지금은 내주지 않는다는 답.
-export type LearnedPiece =
-  | { readonly state: "chunk"; readonly bundle_digest: string; readonly chunk_b64url: string }
-  | { readonly state: "unavailable"; readonly reason: "held" };
+export type { LearnedPiece } from "../../contract/v2/index.ts";
 
 // 조립이 부품에 넘기는 것.
 export interface LearnedPorts {
