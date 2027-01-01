@@ -12,6 +12,7 @@ export interface Learned {
   readonly tool: Readonly<Record<string, ToolHandler>> | undefined;
   readonly search: LearnedSearch | undefined;
   readonly answer: AnswerLearned | undefined;
+  // 잊은 말에서 배운 문장을 받아 간 세션인가. 세션 박자와 세션 입력이 같은 판단을 하도록 둘에 같은 것을 넘긴다.
   readonly served: ((runId: string) => boolean) | undefined;
   readonly stop: () => void;
 }

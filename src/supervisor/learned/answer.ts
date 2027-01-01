@@ -28,7 +28,7 @@ export interface LearnedView {
   readonly files: readonly { readonly path: string; readonly text: string; readonly disputed: boolean }[];
 }
 export interface LearnedSearch {
-  // null이면 장부를 읽지 못했다.
+  // null이면 장부를 읽지 못했거나 사본의 대조를 기다린다(held). 부르는 쪽은 답 전체를 모름으로 한다: 가릴 것을 모르는 채 내주면 안 된다.
   view(edition: Edition, runId: string): LearnedView | null;
 }
 

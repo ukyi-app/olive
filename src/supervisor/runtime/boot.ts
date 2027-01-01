@@ -1261,8 +1261,6 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     ...(bundles === null ? {} : { bundles }),
     purposeOf,
   });
-  // 잊은 말에서 배운 문장을 받아 간 세션인가. 세션 박자와 세션 입력이 같은 판단을 하도록 둘에 같은 것을 넘긴다.
-  const servedPort = learned.served === undefined ? {} : { served: learned.served };
   const sessionPorts = () => ({
     ledger,
     intake,
@@ -1275,7 +1273,6 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
     beatValid: effectsOpen,
     ...(blockedNotice === null ? {} : { blocked: blockedNotice.notice }),
     ...(accountRecorder?.sessionBlocked === undefined ? {} : { accountBlocked: accountRecorder.sessionBlocked }),
-    ...servedPort,
   });
   let cycle: Cycle;
   try {
@@ -1625,7 +1622,6 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
         wire: live,
         clock: shared,
         random: deps.random,
-        ...servedPort,
       });
       const { diagnosis } = settings;
       const cardPaths = settings.cardPaths === true;
