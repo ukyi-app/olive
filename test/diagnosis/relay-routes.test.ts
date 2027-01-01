@@ -311,7 +311,7 @@ const listOf = (count: number, more: object = {}) => ({
   object: { apiVersion: "v1", kind: "PodList", items: Array.from({ length: count }, (_, at) => ({ metadata: { name: `web-${at}`, annotations: "x".repeat(500) }, status: { containerStatuses: [{ restartCount: at }, { restartCount: 0 }] } })) },
 });
 function material(body: object, pick: readonly string[] | null = null, maxBytes = 48 * 1024, text = JSON.stringify(body), params: Readonly<Record<string, string>> = {}) {
-  const made = toMaterial({ body: body as Record<string, unknown>, text }, { pick, params }, maxBytes);
+  const made = toMaterial({ body: body as Record<string, unknown>, text }, { pick, params, brief: null }, maxBytes);
   return made.ok ? made.material : made.code;
 }
 const given = (made: ReturnType<typeof material>) => {
