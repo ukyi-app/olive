@@ -10,7 +10,8 @@
 // (실제 Claude Code도 스스로 끝날 때 연결기를 먼저 끝낸다). 끝내기는 모두 띄운 핸들로 한다.
 import { chmodSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { CONNECTOR_PATH, CREDENTIAL_ENV, PROXY_ENV } from "../../src/body/config.ts";
+import { CONNECTOR_PATH } from "../../src/body/config.ts";
+import { CREDENTIAL_ENV, PROXY_ENV } from "../../src/claude/env.ts";
 import { FAKE_IDLE_OSC } from "../session/fake-body.ts";
 
 export type FakeClaude = "idle" | "osc" | "stubborn" | "quits" | "flood" | "orphan" | "connector";

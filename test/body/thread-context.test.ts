@@ -1,7 +1,8 @@
 // 현관 기록(봇이 quoted 맨 앞에 붙이는 앞 대화와 경보)의 표본을 올리브의 실제 검사와 본체 지시에 대조한다. 표본은 봇 저장소가 사본으로 두고 제가 만든
 // 글과 견준다. 모델이 지시를 따르는지는 여기서 보지 못한다.
 import { expect, test } from "bun:test";
-import { BODY_INSTRUCTION, RESULT_MARKS, THREAD_RECORD } from "../../src/body/config.ts";
+import { BODY_INSTRUCTION } from "../../src/body/config.ts";
+import { RESULT_MARKS, THREAD_RECORD } from "../../src/body/marks.ts";
 import { SOURCE_MAX_BYTES, SOURCE_QUOTED_MAX } from "../../src/contract/v2/limits.ts";
 import { isInputContent } from "../../src/contract/v2/sources.ts";
 import { sendRequest } from "../../src/session/body-port.ts";

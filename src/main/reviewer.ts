@@ -2,7 +2,7 @@
 // 표준 입력으로 부탁의 바이트를, REVIEW_BUNDLE_FILE에서 변경 묶음을 받고, 표준 출력에 계약 v1의 결과 JSON 하나를 쓰고 0으로 끝난다. 리뷰하지 못했거나 고칠 것이 있어도 같다.
 // 인자는 둘이다: Claude Code 실행 파일, 새로 만들 실행 폴더(절대 경로). 환경은 넷이다: 자격, 자격의 방식, 모델 중계의 주소, 출구 프록시. 값은 어디에도 찍지 않는다.
 import { isAbsolute } from "node:path";
-import { bodyProxyFromEnv, PROXY_ENV } from "../body/config.ts";
+import { bodyProxyFromEnv, PROXY_ENV } from "../claude/env.ts";
 import { relayUrlFrom } from "../diagnosis/settings.ts";
 import { REVIEW_BUNDLE_FILE, runRole } from "../reviewer/run.ts";
 

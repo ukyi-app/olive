@@ -2,7 +2,7 @@
 //
 // 작업자는 남의 글에 속을 수 있다. 그래서 본체가 구조로 받는 칸에는 닫힌 이름, 코드가 매긴 참조, 줄 번호만 들고, 작업자가 쓴 글은 note 한 자리에만 든다.
 // 명령, 승인, 다음 도구 호출을 담을 칸을 더하지 않는다: 그런 칸이 있으면 남의 글이 작업자를 거쳐 그 칸을 채울 수 있다.
-import { RESULT_MARKS, THREAD_RECORD } from "../body/config.ts";
+import { RESULT_MARKS, THREAD_RECORD } from "../body/marks.ts";
 import { limits } from "../contract/v1/index.ts";
 import { scanText, withoutInvisible } from "../secret-scan/scan.ts";
 import { type Batch, linesOf } from "./batch.ts";
