@@ -349,7 +349,7 @@ test("초안 PR까지 켠 본체의 지시: 끈 지시와 작성만 켠 지시�
   const ASKS_AFTER = "request가 앞 입력에서 네가 부탁한 PR이 그 뒤 어떻게 됐는지";
   const after = publishing.split("\n").filter((line) => line.startsWith(ASKS_AFTER));
   expect(after).toHaveLength(1);
-  for (const part of ["진단을 맡기거나 `request_publication`을 부르지 않는다", "다른 줄보다 이 줄이 먼저다", "제가 볼 수 없어요", "답장으로 달린 링크나 안내에서 확인해 주세요", "아직 열려 있다고 짐작하지 않는다", "`result`가 null인 것도 병합되지 않았다는 뜻이 아니다", "관리자가 request에 적은 상태와 이 세션에서 이미 받은 PR 번호나 거절은 그대로 따른다"]) expect(after[0], part).toContain(part);
+  for (const part of ["그것을 알려고 진단을 맡기거나 `request_publication`을 부르지 않는다", "다른 줄보다 이 줄이 먼저다", "제가 볼 수 없어요", "PR을 부탁하신 대화에 링크나 안내가 있으면 거기서 확인해 주세요", "아직 열려 있다고 짐작하지 않는다", "`result`가 null인 것도 병합되지 않았다는 뜻이 아니다", "관리자가 request에 적은 상태와 이 세션에서 이미 받은 PR 번호나 거절은 그대로 따른다"]) expect(after[0], part).toContain(part);
   for (const on of [{}, { changes: "author" }, { pulls: true }, { changes: "author", reading: true, pulls: true, memory: true, notes: true }] as const) expect(instructionFor(on)).not.toContain(ASKS_AFTER);
   expect(REVIEW_ASK_MAX * RESULT_HOLD_MS).toBeGreaterThan(REVIEW_DEADLINE_MIN_MS);
 });

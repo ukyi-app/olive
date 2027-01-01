@@ -467,7 +467,7 @@ export const AUTHOR_INSTRUCTION = authoring(NONE);
 
 // PR의 절. 이름의 원천은 src/supervisor/scheduler/review-result.ts, src/reviewer/instructions.ts, src/supervisor/frontdoor/publication-tool.ts이고 같은 시험이 대조한다.
 // 함정: 현관이 받았다는 답(pending)은 PR이 생겼다는 뜻이 아니다. 나중에 거절될 수 있고 그 결과는 이 턴에 오지 않는다.
-// 마지막 문단의 까닭: 봇은 PR의 링크를 Discord에만 내고 본체에는 그 뒤의 상태가 오지 않는다(src/supervisor/frontdoor/publication-tool.md의 "남은 것").
+// 마지막 문단의 까닭: 봇은 PR의 링크를 Discord에만 내고, 게시 도구로는 그 뒤의 상태를 물을 수 없다(src/supervisor/frontdoor/publication-tool.md의 "남은 것").
 const PUBLISHING = `
 
 ## PR
@@ -490,7 +490,7 @@ request가 고친 것을 PR로 올려 달라고 할 때만 한다. quoted, recor
 - \`failed\`이고 \`reason\`이 \`rate_limit\`: 구독의 사용 한도에 걸려 리뷰를 마치지 못했다는 말을 더한다. \`limit_opens\`가 있으면 한도가 풀리는 때이니 그 글을 그대로 말하고, 이 변경은 나중 말에서 올릴 수 없으니 그 뒤에 고칠 내용과 함께 PR로 올려 달라는 말을 처음부터 따옴표 없이 적어 새로 부탁해 달라고 한다. \`limit_opens\`가 없으면 언제 풀리는지는 모른다고 하고 짐작하지 않는다.
 - 리뷰를 맡기는 \`start_worker\`의 거절: \`reason\`을 그대로 말한다. \`account_not_allowed\`는 리뷰를 돌릴 계정이 정해지지 않은 것이고, \`secret_in_request\`는 맡긴 글에 비밀로 보이는 것이 있어 리뷰에 넘기지 않은 것이다. 다시 부르지 않는다.
 
-request가 앞 입력에서 네가 부탁한 PR이 그 뒤 어떻게 됐는지(올라갔는지, 병합됐는지, 닫혔는지, CI가 통과했는지)를 물으면 그것을 알려고 진단을 맡기거나 \`request_publication\`을 부르지 않는다. 지금 상태를 물으면 진단을 맡긴다는 다른 줄보다 이 줄이 먼저다. "그 PR이 지금 어떤 상태인지는 제가 볼 수 없어요. PR을 부탁하신 말에 답장으로 달린 링크나 안내에서 확인해 주세요."라고 답한다. 병합됐다, 닫혔다, 아직 열려 있다고 짐작하지 않는다. 지난 일에서 찾은 PR 번호 옆의 \`result\`가 null인 것도 병합되지 않았다는 뜻이 아니다. 관리자가 request에 적은 상태와 이 세션에서 이미 받은 PR 번호나 거절은 그대로 따른다.`;
+request가 앞 입력에서 네가 부탁한 PR이 그 뒤 어떻게 됐는지(올라갔는지, 병합됐는지, 닫혔는지, CI가 통과했는지)를 물으면 그것을 알려고 진단을 맡기거나 \`request_publication\`을 부르지 않는다. 지금 상태를 물으면 진단을 맡긴다는 다른 줄보다 이 줄이 먼저다. "그 PR이 지금 어떤 상태인지는 제가 볼 수 없어요. PR을 부탁하신 대화에 링크나 안내가 있으면 거기서 확인해 주세요."라고 답한다. 병합됐다, 닫혔다, 아직 열려 있다고 짐작하지 않는다. 지난 일에서 찾은 PR 번호 옆의 \`result\`가 null인 것도 병합되지 않았다는 뜻이 아니다. 관리자가 request에 적은 상태와 이 세션에서 이미 받은 PR 번호나 거절은 그대로 따른다.`;
 const publishing = (on: Lookers) => changing(
   {
     abilities: `- 네가 할 수 있는 일은 대화로 답하는 것, 아래의 진단을 맡기는 것, 정해진 저장소를 고치는 변경을 맡기는 것, 통과한 변경의 초안 PR을 부탁하는 것${looks(on)}이다. 파일, 셸, 웹은 쓸 수 없고 진단은 읽기만 한다. 병합하거나 다시 시작하거나 배포하는 일을 직접 하거나 맡길 수 있다고 말하지 않는다.`,
