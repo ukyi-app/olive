@@ -343,9 +343,9 @@ function knowledgeAnswer({ edition, stale }: Chosen, { words, limit }: Query, vi
     ...(view === null ? {} : { learned: view.learned, learned_not_shown: view.notShown, marked }),
   });
   // 글자가 상한 안이어도 JSON으로 적으면 도구의 답 하나가 나를 수 있는 바이트를 넘을 수 있다. 넘은 답은 통째로 버려진다(dispatch/tool-calls.ts). view가 없는 답은 글자 상한만으로 그 안이다.
-  // 빈 목록으로 지은 답에서 시작해 싣는 것의 바이트만 뺀다. more는 더 긴 false로 센다.
-  let room = view === null ? Number.POSITIVE_INFINITY : VALUE_MAX_BYTES - bytesOf(answer(false));
-  // count는 그 목록에 이미 든 수(둘째부터 쉼표가 붙는다), grown은 함께 바뀌는 표시의 바이트다.
+  // 빈 목록으로 지은 답에서 시작해 싣는 것의 바이트만 뺀다. 찾은 글이 하나라도 남으면 more는 true이고, 마지막까지 실을 때만 한 바이트 긴 false가 된다.
+  let room = view === null ? Number.POSITIVE_INFINITY : VALUE_MAX_BYTES - bytesOf(answer(wanted.length > 0));
+  // count는 그 목록에 이미 든 수(둘째부터 쉼표가 붙는다), grown은 함께 바뀌는 표시와 more의 바이트다.
   const take = (size: number, item: unknown, count: number, grown = 0): boolean => {
     const bytes = bytesOf(item) + Number(count > 0) + grown;
     if (size > left || bytes > room) return false;
@@ -357,7 +357,8 @@ function knowledgeAnswer({ edition, stale }: Chosen, { words, limit }: Query, vi
   for (const { path, text, disputed } of wanted) {
     const item = { label: disputed ? DISPUTED_LABEL : KNOWLEDGE_LABEL, revision, path, text } as const;
     const marks = disputed ? marksWith(path) : marked;
-    if ((!added(path) && counted >= limit) || !take(sizeOf(path) + sizeOf(text), item, found.length, bytesOf(marks) - bytesOf(marked))) continue;
+    const grown = bytesOf(marks) - bytesOf(marked) + Number(found.length + 1 === wanted.length);
+    if ((!added(path) && counted >= limit) || !take(sizeOf(path) + sizeOf(text), item, found.length, grown)) continue;
     marked = marks;
     shown.add(path);
     found.push(item);

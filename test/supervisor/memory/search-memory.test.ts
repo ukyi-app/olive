@@ -898,6 +898,11 @@ test("배운 문장: 첫 읽기의 규칙 글과 색인은 실제 답이 값 하
     }
     const over = await read(`${exact}x`);
     expect([full.bytes, pathsIn(over.after), over.after.paths, over.bytes <= VALUE_MAX_BYTES]).toEqual([VALUE_MAX_BYTES, [`${RULES_FOLDER}a.md`, LEARNED], ["INDEX.md"], true]);
+    // 규칙 글 하나가 답을 꼭 채울 때도 그 글이 먼저다.
+    if (disputed.length === 0) {
+      const alone = await read(head + "\u0001".repeat(8_267) + "x".repeat(5));
+      expect([alone.bytes, pathsIn(alone.after), alone.after.paths, alone.after.more]).toEqual([VALUE_MAX_BYTES, [`${RULES_FOLDER}a.md`], [], true]);
+    }
   }
 });
 
