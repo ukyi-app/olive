@@ -7,13 +7,14 @@ import { EFFECTS_BUNDLE } from "./effects.ts";
 import { EVENT_BUNDLE } from "./events.ts";
 import { INPUT_BUNDLE } from "./inputs.ts";
 import { KNOWLEDGE_BUNDLE } from "./knowledge.ts";
+import { LEARNED_BUNDLE } from "./learned.ts";
 import { OBSERVATION_BUNDLE } from "./observations.ts";
 import { PULL_BUNDLE } from "./pulls.ts";
 import { SOURCE_BUNDLE } from "./sources.ts";
 import { STOP_BUNDLE } from "./stop.ts";
 
 // 동작 표. 본문 묶음은 이 목록에 더한다(첫 자리는 늘 공통부). 표는 여기서 한 번 만들어 얼린다.
-export const FRONTDOOR_CONTRACT = defineContract([COMMON_BUNDLE, STOP_BUNDLE, INPUT_BUNDLE, EVENT_BUNDLE, EFFECTS_BUNDLE, CANDIDATE_BUNDLE, OBSERVATION_BUNDLE, SOURCE_BUNDLE, BASE_BUNDLE, PULL_BUNDLE, KNOWLEDGE_BUNDLE]);
+export const FRONTDOOR_CONTRACT = defineContract([COMMON_BUNDLE, STOP_BUNDLE, INPUT_BUNDLE, EVENT_BUNDLE, EFFECTS_BUNDLE, CANDIDATE_BUNDLE, OBSERVATION_BUNDLE, SOURCE_BUNDLE, BASE_BUNDLE, PULL_BUNDLE, KNOWLEDGE_BUNDLE, LEARNED_BUNDLE]);
 
 export {
   type ActionClass,
@@ -119,6 +120,15 @@ export {
   type KnowledgePiece,
   type KnowledgeUnavailableReason,
 } from "./knowledge.ts";
+export {
+  LEARNED_BUNDLE,
+  LEARNED_FIELD_NAMES,
+  type LearnedBundle,
+  type LearnedChunkReply,
+  type LearnedFetch,
+  type LearnedNote,
+  type LearnedPiece,
+} from "./learned.ts";
 export * as limits from "./limits.ts";
 export { CONTRACT } from "./limits.ts";
 export { FORBIDDEN_FIELD_NAMES, SOURCE_REF, SUPERVISOR_FORBIDDEN_FIELD_NAMES } from "./schema.ts";

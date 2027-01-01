@@ -11,7 +11,7 @@
     "reason": "policy_mismatch"
   },
   "keys": {
-    "supervisor": "rObqm-3It0i7FHbe259wzSlwS71274ZUCTLAGEgbLXU"
+    "supervisor": "1jD1oY_HTXYRvU-2rI_p2ruigLaakF_jX0YreRBUDEg"
   },
   "context": {
     "now": 1795046400000,
@@ -42,7 +42,7 @@
       "request_id": "00000000-0000-4000-8000-0000000000e0",
       "nonce": "000000000000000000000000000000e0"
     },
-    "signature": "4NtxZ3hCpss6uVD1evjUnJB9YgCseFYC2bXlXrDtOYpdXCMpoouaf66O6W0FG6si01eaCryITU9-m9dZAnR4BQ",
+    "signature": "swJ_s3DbCRoqPPmocfG8zr2DrXcX8syGj-asNzQyuu3kP5pKF5-QyfhXcgc3bPTdga576huvjrBElJS3na6WDQ",
     "body": {
       "repository": "example-org/example-app"
     }

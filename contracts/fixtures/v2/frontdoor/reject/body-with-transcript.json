@@ -11,7 +11,7 @@
     "reason": "forbidden_field"
   },
   "keys": {
-    "front-door": "PMuzpUpWdINK3uULLCghX2DXY9GMeHsG21vcoXglHdQ"
+    "front-door": "sIDHANOo1UJPfrFcoBGLgc_PLWH3p7igpxJyXHK5Vv8"
   },
   "context": {
     "now": 1795046400000,
@@ -42,7 +42,7 @@
       "request_id": "00000000-0000-4000-8000-000000000010",
       "nonce": "00000000000000000000000000000001"
     },
-    "signature": "KhBBfevJt2Wptum60Xb7claQU5ey5HQKvR1JPonPXxTaZ6rweml4MrEBHS7aXRNClvFGrGo3KMn6k9w5WxbWCA",
+    "signature": "aVnE5OsyTo3yNgKOLMq0GzqfW1lcZgeZBOeSPECEBcUwDTN0czCsaleV3z8fMsecN0Id9lJroXmj7YfIzHOCBA",
     "body": {
       "policy_revision": "policy-7",
       "transcript": "…"

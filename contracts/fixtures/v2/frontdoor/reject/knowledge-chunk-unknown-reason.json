@@ -11,7 +11,7 @@
     "reason": "body_malformed"
   },
   "keys": {
-    "front-door": "PMuzpUpWdINK3uULLCghX2DXY9GMeHsG21vcoXglHdQ"
+    "front-door": "sIDHANOo1UJPfrFcoBGLgc_PLWH3p7igpxJyXHK5Vv8"
   },
   "context": {
     "now": 1795046400000,
@@ -51,7 +51,7 @@
       "request_id": "00000000-0000-4000-8000-000000000108",
       "nonce": "00000000000000000000000000000108"
     },
-    "signature": "t5QGbwHVIgAna3ZP8zNcqlIH04N_6gb8DjlIsVv_btQKXOpOPwvekc0AVmHH2KaN9aE4w8o4Zs7MRwn3aMGADg",
+    "signature": "kTeuNP03wUZgfcTB-hn8vNGm8JEBmLStpVyv9-N0qwWFSkMLKOQBjdeIoakQnV_ZXuBxSYuUUXB91G0enaMvAg",
     "body": {
       "in_reply_to": "00000000-0000-4000-8000-000000000101",
       "asked_commit": "3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c",
