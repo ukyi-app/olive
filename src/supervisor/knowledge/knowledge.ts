@@ -70,6 +70,8 @@ export interface Knowledge {
   // 다음에 다시 읽는다). roomMs는 부르는 쪽이 기다릴 수 있는 시간이다. briefMs를 주면 그만큼만, 주지 않은 세션의 첫 물음은 KNOWLEDGE_FIRST_WAIT_MS까지만 기다리고,
   // 그때까지 읽지 못했으면 읽기를 둔 채 null이다. briefMs는 읽기 자체의 예산을 줄이지 않는다.
   choose(session: SessionKey, roomMs: number, briefMs?: number): Promise<Chosen | null>;
+  // 이 세션이 이미 고른 판. 아직 고르지 않았으면 null이고, 읽기를 시작하거나 판을 정하지 않는다.
+  chosen(session: SessionKey): Edition | null;
   // 지금의 main을 따로 읽는다. 어느 세션의 판도 아니라서 choose의 답과 앞 판을 바꾸지 않고, 세션의 읽기와 서로 이어받지 않는다. 읽지 못했으면 null이다.
   // 도는 읽기가 있으면 끝난 뒤에 묻고, 그 사이에 세션이 물으면 세션의 읽기가 이것이 끝나기를 기다린다. 기다려도 첫 물음의 상한은 그대로다.
   // 기록은 남기지 않는다: knowledge_read는 세션이 물은 결과다.
@@ -270,6 +272,7 @@ export function createKnowledge(deps: KnowledgeDeps): Knowledge {
       asked = key;
       return within(readingFor(key, Math.min(KNOWLEDGE_BUDGET_MS, roomMs)), waitMs);
     },
+    chosen: (session) => (held?.key === keyOf(session) ? held.edition : null),
     async latest() {
       while (reading !== null || apart !== null) await (reading?.work ?? apart);
       if (ended) return null;
