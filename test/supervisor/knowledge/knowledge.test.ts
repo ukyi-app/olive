@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import type { KnowledgeFetch, KnowledgePiece } from "../../../src/contract/v2/index.ts";
 import type { KnowledgePieceOutcome } from "../../../src/supervisor/frontdoor/link.ts";
-import { createKnowledge, KNOWLEDGE_ATTEMPTS_PER_POSITION, KNOWLEDGE_BUDGET_MS, type KnowledgeNote } from "../../../src/supervisor/knowledge/knowledge.ts";
+import { createKnowledge, KNOWLEDGE_ATTEMPTS_PER_POSITION, KNOWLEDGE_BUDGET_MS, KNOWLEDGE_FIRST_WAIT_MS, type KnowledgeNote } from "../../../src/supervisor/knowledge/knowledge.ts";
 import { GITHUB_TOKEN } from "../../secret-scan/plants.ts";
 import { importersInSrc } from "../frontdoor/symbol-uses.ts";
 import { bundleBytes, CHUNK, commitOf, fullPages, type Page, pieceOf } from "./bundle.ts";
@@ -169,6 +169,32 @@ test("같은 세션이 함께 물으면 현관에는 한 번 묻고 같은 판�
   gate.resolve();
   const [a, b] = await Promise.all([first, second]);
   expect([a!.edition === b!.edition, a!.edition.commit, r.asked.length]).toEqual([true, A, 1]);
+});
+
+test("세션의 첫 물음은 4초 안에 모름으로 끝나고 읽기는 이어진다. 같은 세션의 다음 물음은 그 읽기를 끝까지 기다려 받고, 다음 세션의 첫 물음은 다시 짧게 기다린다", async () => {
+  expect(KNOWLEDGE_FIRST_WAIT_MS).toBeLessThanOrEqual(4_000);
+  const gate = Promise.withResolvers<void>();
+  const signals: AbortSignal[] = [];
+  const bytes = bundleBytes(A, PAGES);
+  const r = rig(async (_, __, { signal }) => (signals.push(signal!), await gate.promise, chunk(pieceOf(A, bytes, 0))));
+  const limits = () => [...r.timers].map(({ ms }) => ms);
+  const first = r.knowledge.choose(ONE, ROOM);
+  expect(limits()).toEqual([KNOWLEDGE_FIRST_WAIT_MS]);
+  const [brief] = r.timers;
+  r.timers.delete(brief!);
+  brief!.fire();
+  expect([await first, signals[0]!.aborted, r.notes]).toEqual([null, false, []]);
+  const second = r.knowledge.choose(ONE, ROOM);
+  expect(limits()).toEqual([ROOM]);
+  gate.resolve();
+  expect([(await second)!.edition.commit, r.asked.length, limits()]).toEqual([A, 1, []]);
+  r.state.respond = () => new Promise(() => {});
+  void r.knowledge.choose(TWO, ROOM);
+  void r.knowledge.choose(TWO, ROOM);
+  expect(limits()).toEqual([KNOWLEDGE_FIRST_WAIT_MS, ROOM]);
+  // 부르는 쪽의 남은 시간이 더 짧으면 그만큼만이다.
+  void r.knowledge.choose({ ...TWO, generation: 3 }, 1_000);
+  expect(limits().at(-1)).toBe(1_000);
 });
 
 test("새 세션은 앞 세션이 읽던 것을 이어받지 않고 버린다: 지우는 병합보다 먼저 시작한 읽기로 지운 글을 고르지 않는다", async () => {
