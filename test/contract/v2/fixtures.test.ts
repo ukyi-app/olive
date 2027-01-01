@@ -53,10 +53,10 @@ test("fixture v2: accept는 모두 통과하고 reject는 모두 정해진 사�
   for (const fixture of fixtures.values()) expect(await replay(fixture), fixture.name).toEqual(fixture.expect);
 });
 
-test("fixture v2: 사례는 통과 90, 거절 193이다(사례를 더하거나 지우면 이 수와 봇 쪽 표본 사본을 함께 고친다)", () => {
+test("fixture v2: 사례는 통과 95, 거절 208이다(사례를 더하거나 지우면 이 수와 봇 쪽 표본 사본을 함께 고친다)", () => {
   const values = [...fixtures.values()];
-  expect([values.filter((f) => f.expect.ok).length, values.filter((f) => !f.expect.ok).length]).toEqual([90, 193]);
-  expect(files).toHaveLength(283);
+  expect([values.filter((f) => f.expect.ok).length, values.filter((f) => !f.expect.ok).length]).toEqual([95, 208]);
+  expect(files).toHaveLength(303);
 });
 
 test("fixture v2: 서명 입력은 머리의 정규 직렬화다", () => {

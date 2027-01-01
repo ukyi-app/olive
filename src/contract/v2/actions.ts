@@ -4,7 +4,7 @@ import type { GenerationRules } from "./generations.ts";
 import type { Header, Party } from "./header.ts";
 import { ACTION_NAME, isPlainObject, literal, object, type Parser, pattern, revision, SchemaError, sha256, uuid } from "./schema.ts";
 
-// handshake: 판·정책 대조. query: 효과 없음(묻기와 그 답). effect: 바깥이나 장부에 무언가를 바꾼다.
+// handshake: 판·정책 대조. query: 효과 없음(묻기와 그 답. learned_fetch의 rejected는 예외다, learned.ts). effect: 바깥이나 장부에 무언가를 바꾼다.
 export type ActionClass = "handshake" | "query" | "effect";
 
 // 답이 가리키는 작업. request_digest는 그 효과 요청 봉투의 body_digest다.

@@ -100,8 +100,8 @@ test("섞인 판: 이 쌍을 모르는 상대는 봉투를 unknown_action으로 
     const back = sender.seal({ sender: "supervisor", recipient: "front-door", action: "handshake_reply", request_id: id(n), issued_at: baseContext("supervisor").now, nonce: nonceOf(n), body: { in_reply_to: hello.header.request_id, policy_revision: OTHER_POLICY } }, keys.supervisor.privateKey);
     expect(await verdict(back, "front-door", { handshake: "none", awaiting: { [hello.header.request_id]: { action: "handshake", job: null } } }, receiver)).toBe("ok");
   }
-  // 그 뒤에 더한 것은 조회 세 쌍뿐이고, 있던 동작의 행은 같은 객체 그대로다.
+  // 그 뒤에 더한 것은 조회 네 쌍뿐이고, 있던 동작의 행은 같은 객체 그대로다.
   const added = Object.keys(FRONTDOOR_CONTRACT.actions).filter((name) => !Object.hasOwn(BEFORE.actions, name));
-  expect(added).toEqual(["base_lookup", "base_reply", "pull_lookup", "pull_reply", "knowledge_fetch", "knowledge_chunk"]);
+  expect(added).toEqual(["base_lookup", "base_reply", "pull_lookup", "pull_reply", "knowledge_fetch", "knowledge_chunk", "learned_fetch", "learned_chunk"]);
   for (const [name, spec] of Object.entries(BEFORE.actions)) expect(FRONTDOOR_CONTRACT.actions[name], name).toEqual(spec);
 });
