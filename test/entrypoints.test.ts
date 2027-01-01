@@ -488,6 +488,15 @@ test("entrypoints: 격리 읽기 역할 프로그램에서 닿는 코드는 듣�
   expect([...files.get(join(root, "src/claude/ask.ts"))!.matchAll(/\bBun\.spawn\(/g)]).toHaveLength(1);
 });
 
+// 본체 지시문은 판마다 바뀐다. 역할 프로그램이 그 파일에 닿으면 지시문만 바뀌어도 역할 이미지의 큰 층이 새로 생긴다.
+test("entrypoints: 역할 프로그램은 본체 지시문 파일에 닿지 않는다", async () => {
+  const reaches = async (entry: string) => (await reachable(entry)).has(join(root, "src/body/config.ts"));
+  expect(await reaches("src/main/body-init.ts")).toBe(true);
+  for (const role of ["author", "diagnosis", "diagnosis-mcp", "reader", "reviewer"]) {
+    expect([role, await reaches(`src/main/${role}.ts`)]).toEqual([role, false]);
+  }
+});
+
 test("entrypoints: observation-relay는 환경이 없으면 첫 이름을 한 줄 찍고 120으로 끝난다", () => {
   const result = run("src/main/observation-relay.ts");
   expect(result.exitCode).toBe(120);

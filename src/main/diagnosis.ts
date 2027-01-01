@@ -3,7 +3,7 @@
 // 인자는 둘이다: Claude Code 실행 파일과 연결기 실행 파일(절대 경로). 작업 폴더는 이 실행만 쓰는 빈 폴더여야 한다.
 // 환경은 셋이다: 관측 중계의 주소, 자격, 있으면 출구 프록시. 값은 어디에도 찍지 않는다.
 import { isAbsolute } from "node:path";
-import { bodyProxyFromEnv, CREDENTIAL_ENV, PROXY_ENV } from "../body/config.ts";
+import { bodyProxyFromEnv, CREDENTIAL_ENV, PROXY_ENV } from "../claude/env.ts";
 import { LIMITS } from "../diagnosis/limits.ts";
 import { QUESTION_MAX_BYTES, relayUrlFrom, RELAY_ENV } from "../diagnosis/settings.ts";
 import { diagnose } from "../diagnosis/run.ts";
