@@ -51,6 +51,16 @@ test("근거가 된 말에는 지금 말이 늘 들고, 때는 그 가운데 가
   expect(judgeOrigin({ sentence: "백업은 일요일에 쉰다.", basis: ["응, 맞아"], words: wordsOf(["고마워", "응, 맞아"]) })).toEqual({ grade: "arranged", sources: ["r0", "r1"], saidAt: 200 });
 });
 
+test("인용 표식이 하나라도 있는 말은 통째로 정리한 말이다", () => {
+  const grade = (request: string) => judgeOrigin({ sentence, basis: [TAUGHT], words: wordsOf([request]) });
+  // 짝이 없어도, 조각과 떨어져 있어도 그렇다.
+  const quoting = [..."`\"“”'‘’《》〈〉«»「」『』❝❞"].map((mark) => `${TAUGHT}. ${mark} 끝`);
+  quoting.push(`> 점검표\n${TAUGHT}`, `${TAUGHT}\n  >>> 점검표`, `${TAUGHT}\n<@1> <@!2> > 점검표`, `네~~ ${TAUGHT}~~`, `${TAUGHT}. the nodes' 점검표`, `${TAUGHT}. 로그의'ok'`);
+  expect(quoting.map((request) => [request, grade(request)])).toEqual(quoting.map((request) => [request, { grade: "arranged", sources: ["r0"], saidAt: 300 }]));
+  const direct = [`${TAUGHT}\n>=90%`, `${TAUGHT}. a > b`, `${TAUGHT}\n<@1> 부탁해`, `${TAUGHT}. don't`, `${TAUGHT}. don’t`, `네~~ ${TAUGHT}`, `네~~~~ ${TAUGHT}`, `${TAUGHT}~ 네~`];
+  expect(direct.map((request) => [request, grade(request)])).toEqual(direct.map((request) => [request, { grade: "said", sources: ["r0"], saidAt: 300 }]));
+});
+
 test("조각 하나라도 없으면 나머지가 맞아도 거절한다", () => {
   for (const missing of ["백업은 일요일에 쉬어", "", " ", "\u200b", "¤"]) {
     expect([missing, judgeOrigin({ sentence, basis: [TAUGHT, missing], words: wordsOf([TAUGHT]) })]).toEqual([missing, { refused: "basis_not_found" }]);
@@ -84,19 +94,30 @@ test("2,000자 말 셋과 조각 셋을 50ms 안에 가른다", () => {
   }
 });
 
-test("결합 문자만 길게 이어진 말도 길이에 비례하는 시간에 가른다", () => {
-  // 결합 차례가 뒤집힌 글자들은 정규화가 차례를 바꾸느라 길이의 제곱만큼 걸린다.
-  const spent = (chars: number) => {
-    const request = "\u0315".repeat(chars / 2) + "\u0300".repeat(chars / 2);
-    const words = wordsOf([request, request, request]);
-    return Math.min(...Array.from({ length: 30 }, () => {
-      const from = performance.now();
-      for (let i = 0; i < 5; i++) judgeOrigin({ sentence: "가나다", basis: ["가나다"], words });
-      return performance.now() - from;
-    }));
+test("길게 이어진 결합 문자와 길이가 모두 다른 백틱 묶음도 길이에 비례하는 시간에 가른다", () => {
+  const shapes: Readonly<Record<string, (chars: number) => string>> = {
+    // 결합 차례가 뒤집힌 글자들은 정규화가 차례를 바꾸느라 길이의 제곱만큼 걸린다.
+    stacked: (chars) => "\u0315".repeat(chars / 2) + "\u0300".repeat(chars / 2),
+    // 짝이 없는 묶음마다 닫는 묶음을 끝까지 찾으면 묶음의 수만큼 더 걸린다.
+    backticks: (chars) => {
+      let text = "";
+      for (let run = 1; text.length + run < chars; run++) text += "`".repeat(run) + " ";
+      return text.padEnd(chars, "a");
+    },
   };
-  spent(2_000);
-  const [short, long] = [spent(500), spent(2_000)];
-  // 비례하면 네 배 안팎이고 제곱이면 열 배를 훌쩍 넘는다.
-  expect([short, long, long < short * 8]).toEqual([short, long, true]);
+  for (const [name, shape] of Object.entries(shapes)) {
+    const spent = (chars: number) => {
+      const request = shape(chars);
+      const words = wordsOf([request, request, request]);
+      return Math.min(...Array.from({ length: 15 }, () => {
+        const from = performance.now();
+        judgeOrigin({ sentence: "가나다", basis: ["가나다"], words });
+        return performance.now() - from;
+      }));
+    };
+    spent(32_000);
+    const [short, long] = [spent(2_000), spent(32_000)];
+    // 비례하면 열여섯 배 안팎이고, 묶음의 수만큼 더 걸리면 예순네 배, 제곱이면 이백 배를 넘는다.
+    expect([name, short, long, long < short * 40]).toEqual([name, short, long, true]);
+  }
 });

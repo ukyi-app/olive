@@ -183,7 +183,8 @@ export function createLearnTool(ports: LearnedPorts): LearnTool {
     }
   }
 
-  // 새것부터 읽고, 조각을 모두 찾으면 앞의 말은 읽지 않는다. 출처 검사도 새것부터 찾으므로 더 읽어도 판정이 같다. 원문을 읽지 못하면 null이다.
+  // 새것부터 읽고, said가 나오면 앞의 말은 읽지 않는다: 출처 검사는 인용이 섞이지 않은 말을 새것부터 먼저 보므로 더 읽어도 판정이 같다. 그 밖의 판정은 앞의 말이
+  // 바꿀 수 있어 끝까지 읽는다: 지금 말에 인용으로 든 조각이 앞의 말에는 직접 한 말로 있을 수 있다. 원문을 읽지 못하면 null이다.
   async function verdictOf({ sentence, basis }: Save, words: readonly { readonly requestId: string; readonly receivedAt: number }[], end: number): Promise<OriginVerdict | null> {
     const read: OriginWord[] = [];
     let verdict: OriginVerdict | null = null;
@@ -192,7 +193,7 @@ export function createLearnTool(ports: LearnedPorts): LearnTool {
       if (request === null) return null;
       read.push({ ...word, request });
       verdict = judgeOrigin({ sentence, basis, words: read });
-      if (!("refused" in verdict)) break;
+      if ("grade" in verdict && verdict.grade === "said") break;
     }
     return verdict;
   }

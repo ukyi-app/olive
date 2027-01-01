@@ -147,7 +147,7 @@ test("병합 전에 쓰는 것은 관리자의 말에서 온 사실과 규칙뿐
   expect(await w.saved({ basis: ["응, 맞아"] })).toMatchObject({ grade: "arranged", used_before_merge: false });
 });
 
-test("앞의 두 말까지 근거가 되고, 기한은 근거 가운데 가장 이른 말부터다. 조각을 모두 찾으면 더 앞의 말은 읽지 않는다", async () => {
+test("앞의 두 말까지 근거가 되고, 기한은 근거 가운데 가장 이른 말부터다. 직접 한 말로 판정하면 더 앞의 말은 읽지 않는다", async () => {
   const w = world();
   const far = w.say("셋 앞의 말이라 근거가 되지 못한다");
   w.time.now += HOUR;
@@ -165,6 +165,17 @@ test("앞의 두 말까지 근거가 되고, 기한은 근거 가운데 가장 �
   w.hook.read = (requestId) => (requestId === third.owner ? undefined : { kind: "unavailable" });
   expect(await w.call({ ...FACT, sentence: REPEAT, basis: [REPEAT] })).toMatchObject({ did: "saved" });
   expect(w.seen.reads).toEqual([third.owner]);
+});
+
+test("지금 말에는 인용으로만 있어도 앞의 말에서 직접 했으면 직접 한 말이다. 그 앞의 말을 읽지 못하면 등급을 낮추지 않고 모름이다", async () => {
+  const w = world();
+  const first = w.say();
+  const now = w.say(`"${SAID}" 이렇게 적어 둬`);
+  expect(await w.saved()).toMatchObject({ grade: "said", used_before_merge: true });
+  expect(w.seen.reads).toEqual([now.owner, first.owner]);
+  const before = w.kept();
+  w.hook.read = (requestId) => (requestId === first.owner ? { kind: "unavailable" } : undefined);
+  expect([await w.call(FACT), w.kept()]).toEqual([UNKNOWN, before]);
 });
 
 test("꼴이 틀린 인자와 저장하지 않는 문장은 까닭과 칸으로 거절하고, 원문을 읽지도 아무것도 남기지도 않는다", async () => {
@@ -206,17 +217,20 @@ test("꼴이 틀린 인자와 저장하지 않는 문장은 까닭과 칸으로 
   expect(await w.call({ ...FACT, sentence: long(200), replaces: undefined })).toMatchObject({ did: "saved", grade: "arranged" });
 });
 
-test("옮겨 온 글, 지난 기록, 붙여 넣은 인용에만 있는 문장은 저장하지 않는다. 경보의 턴에서는 아무것도 하지 않는다", async () => {
+test("옮겨 온 글과 지난 기록에만 있는 문장은 저장하지 않는다. 경보의 턴에서는 아무것도 하지 않는다", async () => {
   const elsewhere: Typed[] = [
     { request: "이거 봐 줘", quoted: [{ text: SAID }] },
     { request: "이거 봐 줘", record: [{ role: "admin", text: SAID }] },
-    { request: `> ${SAID}\n이거 봐 줘` },
   ];
   for (const content of elsewhere) {
     const w = world();
     w.say(content);
     expect([await w.call(FACT), w.kept()], JSON.stringify(content)).toEqual([refused("basis_not_found", "basis"), NONE]);
   }
+  // 직접 친 글 속의 인용은 정리한 말이라 병합 전에 쓰지 않는다.
+  const quoting = world();
+  quoting.say(`> ${SAID}\n이거 봐 줘`);
+  expect(await quoting.saved()).toMatchObject({ grade: "arranged", used_before_merge: false });
   const w = world();
   w.say();
   const { note_id } = await w.saved();
