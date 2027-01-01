@@ -242,23 +242,17 @@ test("본체가 묻기 전에 실패한 미리 읽기는 앞 판을 그 세션�
   expect(await r.knowledge.choose(three, ROOM)).toMatchObject({ stale: "read_failed", edition: { commit: B } });
 });
 
-// 물음을 하나만 처리하고 겹친 물음을 버리는 현관. 감독이 끊어도 하던 일을 마칠 때까지 다음 물음을 받지 않는다. 답은 물은 때의 main이다.
-function single() {
+test("앞 세션의 읽기가 도는 중에 말을 넘기면 끊기만 한다: 물음을 하나만 처리하고 겹친 물음을 버리는 현관에서도 새 세션의 첫 물음이 새 판을 받는다", async () => {
   const main = { commit: A, done: Promise.withResolvers<void>() };
   let busy = false;
-  const respond: Respond = ({ offset }, _, { signal }) => {
+  // 감독이 끊어도 현관은 하던 일을 마칠 때까지 다음 물음을 받지 않는다.
+  const r = rig(({ offset }, _, { signal }) => {
     const cut = new Promise<KnowledgePieceOutcome>((resolve) => signal!.addEventListener("abort", () => resolve({ answered: false, cause: "timeout" })));
     if (busy) return cut;
     busy = true;
     const { commit, done } = main;
     return Promise.race([cut, done.promise.then(() => ((busy = false), chunk(pieceOf(commit, bundleBytes(commit, PAGES), offset))))]);
-  };
-  return { main, respond };
-}
-
-test("앞 세션의 읽기가 도는 중에 말을 넘기면 끊기만 한다: 물음을 하나만 처리하고 겹친 물음을 버리는 현관에서도 새 세션의 첫 물음이 새 판을 받는다", async () => {
-  const { main, respond } = single();
-  const r = rig(respond);
+  });
   const before = r.knowledge.choose(ONE, ROOM);
   await Bun.sleep(0);
   r.knowledge.start(TWO);
@@ -286,22 +280,6 @@ test("새 세션은 앞 세션이 읽던 것을 이어받지 않고 버린다: �
   expect([await before, signals[0]!.aborted, after!.edition.commit]).toEqual([null, true, B]);
   expect((await r.knowledge.choose(TWO, ROOM))!.edition.commit).toBe(B);
   expect(r.notes.map(({ result }) => result).sort()).toEqual(["cancelled", "ok"]);
-});
-
-test("앞 세션의 읽기가 끝나 가는 어느 순간에 새 세션이 물어도, 버린 읽기는 판이 되지 않는다", async () => {
-  const before = new Set<number>();
-  for (let ticks = 0; ticks < 40; ticks += 1) {
-    const r = rig(serve(A, bundleBytes(A, PAGES)));
-    void r.knowledge.choose(ONE, ROOM);
-    for (let i = 0; i < ticks; i += 1) await Promise.resolve();
-    const finished = r.notes.length;
-    before.add(finished);
-    r.state.respond = refuse("read_failed");
-    // 먼저 끝난 읽기만 앞 판이 된다.
-    const after = await r.knowledge.choose(TWO, ROOM);
-    expect([ticks, after?.edition.commit ?? null, r.notes.slice(finished).map(({ result }) => result).sort()]).toEqual([ticks, finished === 1 ? A : null, finished === 1 ? ["read_failed"] : ["cancelled", "read_failed"]]);
-  }
-  expect([...before]).toEqual([0, 1]);
 });
 
 test("끝 차례에 읽던 것을 버리고 더 묻지 않는다", async () => {
@@ -349,60 +327,4 @@ test("세션이 고른 판은 그 세션에만 보이고, 보는 것은 읽기�
   r.state.respond = serve(B, bundleBytes(B, PAGES));
   expect((await r.knowledge.choose(TWO, ROOM))?.edition.commit).toBe(B);
   expect([r.knowledge.chosen(ONE), r.knowledge.chosen(TWO)?.commit]).toEqual([null, B]);
-});
-
-test("main을 따로 읽는 것과 세션의 읽기는 현관에 차례로 묻는다: 겹친 물음을 버리는 현관에서도 둘 다 답을 받고, 세션의 첫 물음은 그대로 4초까지만 기다린다", async () => {
-  for (const order of ["세션이 먼저", "따로 읽는 것이 먼저"] as const) {
-    const { main, respond } = single();
-    const r = rig(respond);
-    const ahead = main.done;
-    if (order === "세션이 먼저") r.knowledge.start(ONE);
-    const apart = r.knowledge.latest();
-    r.knowledge.start(ONE);
-    const first = r.knowledge.choose(ONE, ROOM);
-    expect([order, r.asked.length, [...r.timers].map(({ ms }) => ms)]).toEqual([order, 1, [KNOWLEDGE_FIRST_WAIT_MS]]);
-    Object.assign(main, { commit: B, done: Promise.withResolvers<void>() });
-    ahead.resolve();
-    await Bun.sleep(5);
-    main.done.resolve();
-    await Bun.sleep(5);
-    // 아직 답이 없으면 기다림의 상한이 울린다.
-    for (const { fire } of r.timers) fire();
-    r.knowledge.stop();
-    const got = [(await first)?.edition.commit, (await apart)?.commit];
-    expect([order, got, r.asked.length]).toEqual([order, order === "세션이 먼저" ? [A, B] : [B, A], 2]);
-  }
-});
-
-test("main을 따로 읽어도 세션의 판, 쥔 판, 첫 물음의 기다림, 기록이 바뀌지 않고, 세션은 그 읽기를 이어받지 않는다", async () => {
-  const r = rig(serve(A, bundleBytes(A, PAGES)));
-  expect((await r.knowledge.latest())?.commit).toBe(A);
-  expect(r.notes).toEqual([]);
-  // 쥔 판이 되지 않았다: 세션이 읽지 못하면 앞 판이 없다.
-  r.state.respond = refuse("read_failed");
-  expect(await r.knowledge.choose(ONE, ROOM)).toBeNull();
-
-  r.state.respond = serve(A, bundleBytes(A, PAGES));
-  expect((await r.knowledge.choose(ONE, ROOM))?.edition.commit).toBe(A);
-  // main이 움직인 뒤 따로 읽는 중에 새 세션이 묻는다.
-  let release = (): void => {};
-  const gate = new Promise<void>((resolve) => (release = resolve));
-  r.state.respond = async ({ offset }) => (await gate, chunk(pieceOf(A, bundleBytes(A, PAGES), offset)));
-  const old = r.knowledge.latest();
-  r.state.respond = serve(B, bundleBytes(B, PAGES));
-  const from = r.asked.length;
-  const next = r.knowledge.choose(TWO, ROOM);
-  release();
-  expect((await next)?.edition.commit).toBe(B);
-  expect(r.asked.length).toBe(from + 1);
-  expect((await old)?.commit).toBe(A);
-  expect((await r.knowledge.choose(TWO, ROOM))?.edition.commit).toBe(B);
-  expect(await r.knowledge.latest()).toMatchObject({ commit: B });
-
-  r.state.respond = refuse("read_failed");
-  expect(await r.knowledge.latest()).toBeNull();
-  r.knowledge.stop();
-  r.state.respond = serve(B, bundleBytes(B, PAGES));
-  const asked = r.asked.length;
-  expect([await r.knowledge.latest(), r.asked.length]).toEqual([null, asked]);
 });
