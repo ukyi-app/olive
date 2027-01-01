@@ -1,0 +1,55 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "reject/learned-fetch-repeated",
+  "description": "ask에 같은 번호가 두 번",
+  "base": "accept/learned-fetch",
+  "changed": [
+    "message.body.ask"
+  ],
+  "expect": {
+    "ok": false,
+    "reason": "body_malformed"
+  },
+  "keys": {
+    "front-door": "cqK-EKnZRXCEM4N-LWf6H7lIGdZx_3nV0SfYvleRPGc"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "supervisor",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": false,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {},
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "251336eecaf81c448550ab5a67fecb2204f24f748e3082487d9dc3a5dbc18b43",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "front-door",
+      "recipient": "supervisor",
+      "action": "learned_fetch",
+      "request_id": "00000000-0000-4000-8000-000000000110",
+      "nonce": "00000000000000000000000000000110"
+    },
+    "signature": "R4pv4ENBNZgB9fw7--AzafUPEg9flsuW3w5po0LH9BJo5eQ2ec5p_RJTN3DRwPlo0RUuKA4plebi_od0mZHxCA",
+    "body": {
+      "rejected": [],
+      "ask": [
+        "00000000-0000-4000-8000-000000000118",
+        "00000000-0000-4000-8000-000000000118"
+      ]
+    }
+  },
+  "signing_input": "{\"action\":\"learned_fetch\",\"body_digest\":\"251336eecaf81c448550ab5a67fecb2204f24f748e3082487d9dc3a5dbc18b43\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"00000000000000000000000000000110\",\"recipient\":\"supervisor\",\"request_id\":\"00000000-0000-4000-8000-000000000110\",\"sender\":\"front-door\"}"
+}

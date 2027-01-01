@@ -11,6 +11,7 @@ import {
   FORBIDDEN_FIELD_NAMES,
   FRONTDOOR_CONTRACT,
   INPUT_BUNDLE,
+  KNOWLEDGE_BUNDLE,
   KNOWLEDGE_FIELD_NAMES,
   KNOWLEDGE_UNAVAILABLE_REASONS,
   limits,
@@ -33,7 +34,10 @@ const keys = freshKeys();
 const FIRST = { commit: null, offset: 0 };
 const NEXT = { commit: KNOWLEDGE_COMMIT, offset: CHUNK };
 // 이 쌍을 더하기 전의 계약. 앞 판의 봇과 감독이 쓰는 표다.
-const BEFORE = defineContract([COMMON_BUNDLE, STOP_BUNDLE, INPUT_BUNDLE, EVENT_BUNDLE, EFFECTS_BUNDLE, CANDIDATE_BUNDLE, OBSERVATION_BUNDLE, SOURCE_BUNDLE, BASE_BUNDLE, PULL_BUNDLE]);
+const BUNDLES_BEFORE = [COMMON_BUNDLE, STOP_BUNDLE, INPUT_BUNDLE, EVENT_BUNDLE, EFFECTS_BUNDLE, CANDIDATE_BUNDLE, OBSERVATION_BUNDLE, SOURCE_BUNDLE, BASE_BUNDLE, PULL_BUNDLE];
+const BEFORE = defineContract(BUNDLES_BEFORE);
+// 이 쌍까지 더한 판. 뒤에 다른 묶음이 더해져도 이 쌍의 앞뒤만 견준다.
+const WITH_PAIR = defineContract([...BUNDLES_BEFORE, KNOWLEDGE_BUNDLE]);
 
 let n = 0x1000;
 const fetchMessage = (body: unknown) => envelope(keys, { sender: "supervisor", recipient: "front-door", action: "knowledge_fetch", request_id: id(++n), nonce: nonceOf(n) }, body);
@@ -139,7 +143,7 @@ test("섞인 판: 이 쌍을 모르는 상대는 봉투를 unknown_action으로 
   expect(await verdict(fetchMessage(FIRST), "front-door", {}, BEFORE)).toBe("unknown_action");
   // 앞 판의 감독은 묻지 않는다. 새 현관이 답을 잘못 보내도 버린다.
   expect(await verdict(chunkMessage(replyBody(knowledgePiece(SMALL_KNOWLEDGE, 0), FIRST)), "supervisor", {}, BEFORE)).toBe("unknown_action");
-  const added = Object.keys(FRONTDOOR_CONTRACT.actions).filter((name) => !Object.hasOwn(BEFORE.actions, name));
+  const added = Object.keys(WITH_PAIR.actions).filter((name) => !Object.hasOwn(BEFORE.actions, name));
   expect(added).toEqual(["knowledge_fetch", "knowledge_chunk"]);
   for (const [name, spec] of Object.entries(BEFORE.actions)) expect(FRONTDOOR_CONTRACT.actions[name], name).toEqual(spec);
 });

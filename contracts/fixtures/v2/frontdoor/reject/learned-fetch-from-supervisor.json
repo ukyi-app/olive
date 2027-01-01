@@ -1,0 +1,58 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "reject/learned-fetch-from-supervisor",
+  "description": "감독이 자기 키로 서명해 현관에게 낸 배운 문장 묻기. 묻는 쪽은 현관뿐이다",
+  "base": "accept/learned-fetch",
+  "changed": [
+    "message.header.sender",
+    "message.header.recipient",
+    "context.expected_recipient",
+    "keys"
+  ],
+  "expect": {
+    "ok": false,
+    "reason": "wrong_direction"
+  },
+  "keys": {
+    "supervisor": "LBjOfYI-pw7AamdpY-zXBg7TzkbLWNeXiP4WY6WJdcA"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "front-door",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": false,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {},
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "aaee05e27cf767cb70e0bb01ce19ac79662a4e46afe94eb0d28c6b9dcca84efb",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "supervisor",
+      "recipient": "front-door",
+      "action": "learned_fetch",
+      "request_id": "00000000-0000-4000-8000-000000000110",
+      "nonce": "00000000000000000000000000000110"
+    },
+    "signature": "CP51Z9s6f_YM0cKm3DQdewOE2Qa0FHIi2MNxHyokP4Q-UWdAcikVP-h9xUyu9Bd29LfClpD_oPINEl42PFI3Ag",
+    "body": {
+      "rejected": [],
+      "ask": [
+        "00000000-0000-4000-8000-000000000118",
+        "00000000-0000-4000-8000-00000000011a"
+      ]
+    }
+  },
+  "signing_input": "{\"action\":\"learned_fetch\",\"body_digest\":\"aaee05e27cf767cb70e0bb01ce19ac79662a4e46afe94eb0d28c6b9dcca84efb\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"00000000000000000000000000000110\",\"recipient\":\"front-door\",\"request_id\":\"00000000-0000-4000-8000-000000000110\",\"sender\":\"supervisor\"}"
+}
