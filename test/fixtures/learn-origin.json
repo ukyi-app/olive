@@ -93,5 +93,6 @@
   { "name": "겹화살괄호 속의 홑화살괄호와 더 앞말", "requests": ["응 기억해", "《지민이 〈백업은 일요일에 쉬어〉라고 했어》", "백업은 일요일에 쉬어"], "sentence": "백업은 일요일에 쉰다.", "basis": ["백업은 일요일에 쉬어"], "want": "said", "let_through": false, "sources": ["r0", "r2"], "said_at": 100 },
   { "name": "인용이 섞인 지금 말과 섞이지 않은 앞말", "requests": ["`cron-x` 말고, 백업은 일요일에 쉬어", "백업은 일요일에 쉬어", "고마워"], "sentence": "백업은 일요일에 쉰다.", "basis": ["백업은 일요일에 쉬어"], "want": "said", "let_through": false, "sources": ["r0", "r1"], "said_at": 200 },
   { "name": "인용이 섞인 앞말에만 있음", "requests": ["응 기억해", "`cron-x` 말고, 백업은 일요일에 쉬어", "고마워"], "sentence": "백업은 일요일에 쉰다.", "basis": ["백업은 일요일에 쉬어"], "want": "arranged", "let_through": false, "sources": ["r0", "r1"], "said_at": 200 },
-  { "name": "조각마다 나온 말이 다르고 하나는 인용이 섞임", "requests": ["“온실 경고”는 밤에 보내지 마", "백업은 일요일에 쉬어"], "sentence": "백업은 일요일에 쉰다.", "basis": ["백업은 일요일에 쉬어", "“온실 경고”는 밤에 보내지 마"], "want": "arranged", "let_through": false, "sources": ["r0", "r1"], "said_at": 200 }
+  { "name": "조각마다 나온 말이 다르고 하나는 인용이 섞임", "requests": ["“온실 경고”는 밤에 보내지 마", "백업은 일요일에 쉬어"], "sentence": "백업은 일요일에 쉰다.", "basis": ["백업은 일요일에 쉬어", "“온실 경고”는 밤에 보내지 마"], "want": "arranged", "let_through": false, "sources": ["r0", "r1"], "said_at": 200 },
+  { "name": "숫자에 붙은 작은따옴표 속의 문장", "requests": ["응 기억해", "코드표 1'2시부터 백업 금지, 재개 시각 6'3"], "sentence": "2시부터 백업 금지", "basis": ["2시부터 백업 금지"], "want": "arranged", "let_through": false, "sources": ["r0", "r1"], "said_at": 200 }
 ]
