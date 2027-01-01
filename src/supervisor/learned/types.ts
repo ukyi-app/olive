@@ -19,6 +19,9 @@ export {
   stateOf,
 } from "../../ledger/index.ts";
 
+// 병합된 배운 글의 경로. 줄마다 끝에 문장의 번호가 있다.
+export const LEARNED_PAGE = "lessons/learned.md";
+
 // 문장의 글자(코드 포인트) 수.
 export const LEARN_SENTENCE_CHARS = 200;
 // 그 문장의 UTF-8 바이트 상한.

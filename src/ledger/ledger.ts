@@ -7246,22 +7246,34 @@ export class Ledger {
     };
   }
 
-  // 이 장부의 표식. ledger_id만으로는 모자라다: 사본에서 되살린 장부는 같은 ledger_id를 쓰면서 사본 뒤의 문장을 모른다.
+  // 이 장부의 표식. ledger_id만으로는 모자라다: 사본에서 되살린 장부는 같은 ledger_id를 쓰면서 사본 뒤의 문장을 모른다. 대조를 끝낸 때도 넣는다: 같은 사본을 두 번
+  // 되살리면 첫째가 그 뒤에 배운 문장을 둘째가 모른다.
   #learnedLedger(): string {
     const { ledger_id } = this.#db.query("SELECT ledger_id FROM ledger_identity WHERE id = 1").get() as { ledger_id: string };
-    const snapshot = this.#snapshots ? (this.#db.query("SELECT snapshot_id FROM ledger_snapshots ORDER BY seq DESC LIMIT 1").get() as { snapshot_id: string } | null) : null;
-    return new Bun.CryptoHasher("sha256").update(`${ledger_id}\n${snapshot?.snapshot_id ?? ""}`).digest("hex");
+    const snapshot = this.#snapshots ? (this.#db.query("SELECT snapshot_id, reconciled_at FROM ledger_snapshots ORDER BY seq DESC LIMIT 1").get() as { snapshot_id: string; reconciled_at: number | null } | null) : null;
+    return new Bun.CryptoHasher("sha256").update(`${ledger_id}\n${snapshot?.snapshot_id ?? ""}\n${snapshot?.reconciled_at ?? ""}`).digest("hex");
   }
 
-  // 색인 전부. 나중에 배운 것부터다. held는 사본에서 뜬 장부의 대조가 끝나지 않았다는 뜻이다: 사본 뒤의 잊기를 모르므로 그동안은 내주지 않는다.
+  // 쓸 수 있는 줄과 표시가 남은 줄만, 나중에 배운 것부터. 가릴 번호는 peekLearnedGone이 답한다. held는 사본에서 뜬 장부의 대조가 끝나지 않았다는 뜻이다: 사본 뒤의 잊기를 모르므로 그동안은 내주지 않는다.
   // ledger는 이 장부의 표식이다. 읽는 쪽이 장부가 새것이거나 되살린 것인지 가르는 데 쓴다.
   peekLearned(query: { now: number }): Read<{ held: boolean; ledger: string; entries: learned.LearnedEntry[] }> {
-    time(exact(query, ["now"], "peekLearned").now, "now");
+    const now = time(exact(query, ["now"], "peekLearned").now, "now");
     return this.#peek(() => ({
       held: this.#snapshotHeld(),
       ledger: this.#learnedLedger(),
-      entries: this.#learned ? learned.readEntries(this.#db, this.#learnedSessionForgotten()) : [],
+      entries: this.#learned ? learned.usableEntries(this.#db, this.#learnedSessionForgotten(), now) : [],
     }));
+  }
+
+  // 준 번호 가운데 쓰면 안 되는 것(뺐거나, 바로잡혔거나, 근거가 된 말을 거둔 것). 모르는 번호는 넣지 않는다.
+  peekLearnedGone(query: { noteIds: readonly string[] }): Read<string[]> {
+    const noteIds = learned.idsInput(query, "peekLearnedGone");
+    return this.#peek(() => (this.#learned ? learned.goneEntries(this.#db, this.#learnedSessionForgotten(), noteIds) : []));
+  }
+
+  // 정리가 withdrawn으로 닫을 번호.
+  peekLearnedUnclosed(): Read<string[]> {
+    return this.#peek(() => (this.#learned ? learned.unclosedEntries(this.#db, this.#learnedSessionForgotten()) : []));
   }
 
   // 배울 때 근거로 삼을 수 있는 말: 지금 말과 같은 세션의 바로 앞 관리자 말 둘까지, 새것부터. 경보, 취소, 잊음, 만료는 뺀다. 그 세션이 없거나 지금 말이 그
@@ -7287,19 +7299,25 @@ export class Ledger {
   }
 
   // 문장 하나를 색인에 적는다. 파일을 디스크에 둔 뒤에만 부른다. recorded가 아니면 아무것도 바뀌지 않았으므로 부르는 쪽이 파일을 지운다.
-  // 저장해도 되는지는 이 트랜잭션에서 다시 본다: 원문을 읽는 사이에 잊기나 취소가 왔을 수 있다.
+  // 저장해도 되는지는 이 트랜잭션에서 다시 본다: 원문을 읽는 사이에 잊기나 취소가 왔을 수 있다. 근거가 하나에서 셋이고, 모두 그 세션에서 거두지 않은 관리자의 말이고, 지금
+  // 말이 그 가운데 가장 나중 것이 아니면 withdrawn이다.
   recordLearned(input: learned.LearnedRecordInput): { ok: true; outcome: "recorded" | "full" | "too_many" | "withdrawn" } | Refused {
     const note = learned.recordInput(input);
     return this.#write("learned_record", "aside", () => {
       if (this.#snapshotHeld()) throw new Refuse("snapshot_hold");
       if (!this.#learned) throw new Refuse("invariant_violation");
+      const span = this.#sessionSpans().find((each) => each.sessionId === note.sessionId);
       const words = this.#db
-        .query("SELECT request_id, received_at, cancelled_at, source_forgotten FROM inputs WHERE request_id IN (SELECT value FROM json_each(?)) ORDER BY seq DESC")
-        .all(JSON.stringify(note.sources)) as { request_id: string; received_at: number; cancelled_at: number | null; source_forgotten: number }[];
-      if (words.length !== note.sources.length) throw new Refuse("invariant_violation");
-      if (words.some((word) => word.cancelled_at !== null || word.source_forgotten !== 0) || (note.grade === "arranged" && this.#learnedSessionForgotten()(note.sessionId))) return { ok: true as const, outcome: "withdrawn" as const };
-      if (learned.savedFrom(this.#db, words[0]!.request_id) >= learned.LEARN_PER_INPUT) return { ok: true as const, outcome: "too_many" as const };
-      const waiting = learned.readEntries(this.#db, this.#learnedSessionForgotten()).filter((entry) => learned.stateOf(entry, note.now) === "waiting");
+        .query(
+          `SELECT request_id, received_at FROM inputs
+            WHERE request_id IN (SELECT value FROM json_each(?)) AND seq > ? AND seq <= ? AND source = 'admin' AND cancelled_at IS NULL AND source_forgotten = 0
+            ORDER BY seq DESC`,
+        )
+        .all(JSON.stringify(note.sources), span?.from ?? 0, span?.to ?? 0) as { request_id: string; received_at: number }[];
+      const proven = words.length === note.sources.length && words.length <= learned.LEARN_SOURCES_MAX && words[0]?.request_id === note.requestId;
+      if (!proven || (note.grade === "arranged" && this.#learnedSessionForgotten()(note.sessionId))) return { ok: true as const, outcome: "withdrawn" as const };
+      if (learned.savedFrom(this.#db, note.requestId) >= learned.LEARN_PER_INPUT) return { ok: true as const, outcome: "too_many" as const };
+      const waiting = learned.usableEntries(this.#db, this.#learnedSessionForgotten(), note.now).filter((entry) => learned.stateOf(entry, note.now) === "waiting");
       const old = waiting.find(({ noteId }) => noteId === note.replacing);
       if (note.replacing !== null && old === undefined) throw new Refuse("reference_mismatch");
       // 닫기보다 먼저 센다: full로 끝나는 트랜잭션도 커밋되므로, 먼저 닫으면 새 문장 없이 옛 문장만 사라진다.
@@ -7329,12 +7347,6 @@ export class Ledger {
   mergeLearned(input: { noteIds: readonly string[]; now: number }): { ok: true; merged: string[] } | Refused {
     const merge = learned.mergeInput(input);
     return this.#write("learned_merge", "aside", () => ({ ok: true as const, merged: this.#learned ? learned.mergeEntries(this.#db, merge) : [] }));
-  }
-
-  // 지우는 차례의 마지막 걸음: 파일이 없음을 확인한 줄을 지운다. 지워도 되는 줄인지는 정리(src/supervisor/learned/sweep.ts)가 정한다.
-  eraseLearned(input: { noteIds: readonly string[] }): { ok: true; erased: string[] } | Refused {
-    const noteIds = learned.idsInput(input, "eraseLearned");
-    return this.#write("learned_erase", "aside", () => ({ ok: true as const, erased: this.#learned ? learned.eraseEntries(this.#db, noteIds) : [] }));
   }
 
   // 내준 문장 가운데 잊은 말에서 온 것이 있는가. 정리한 말은 배운 대화의 말을 하나라도 잊었으면 센다. 취소는 세지 않는다.

@@ -16,8 +16,8 @@ export interface Learned {
   readonly stop: () => void;
 }
 
-// 병합된 글을 읽는 부품이 없는 감독. 늘 모름이라 병합된 문장의 파일도, 글 없는 번호의 줄도 남는다.
-const UNREAD: LearnedMerged = { onMain: () => null, inEdition: () => null };
+// 병합된 글을 읽는 부품이 없는 감독. 늘 모름이라 병합된 문장의 파일이 남는다.
+const UNREAD: LearnedMerged = { inEdition: () => null };
 
 export function createLearned({ enabled, ...ports }: LearnedPorts & { readonly enabled: boolean }): Learned {
   const { ledger, files } = ports;
@@ -27,11 +27,12 @@ export function createLearned({ enabled, ...ports }: LearnedPorts & { readonly e
   return {
     sweep: {
       run: createLearnedSweep({ ledger, files, merged: answers?.merged ?? UNREAD }),
-      // 참이면 더 부르지 않아도 된다: 끈 감독이고 줄과 파일이 하나도 없음을 확인했다. 모르면 거짓이다. 줄이 있는지는 때와 상관없어 시계를 읽지 않는다.
+      // 참이면 더 부르지 않아도 된다: 끈 감독이고 아직 닫지 않은 줄과 파일이 하나도 없음을 확인했다. 모르면 거짓이다. 가장 이른 때로 물어 기한이 지난 줄도 열린 것으로
+      // 센다: 그 줄도 나중에 거둘 수 있다.
       finished() {
         if (enabled) return false;
-        const index = ledger.peekLearned({ now: 1 });
-        return index.known && index.value.entries.length === 0 && files.list()?.length === 0;
+        const [index, withdrawn] = [ledger.peekLearned({ now: 1 }), ledger.peekLearnedUnclosed()];
+        return index.known && index.value.entries.length === 0 && withdrawn.known && withdrawn.value.length === 0 && files.list()?.length === 0;
       },
     },
     tool: tool?.handlers,

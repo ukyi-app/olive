@@ -9,7 +9,8 @@
 -- - replaces: 이 문장이 바로잡는 것(배운 문장의 번호나 지식 글의 경로). 차 있는 동안 그 글을 근거로 쓰지 않는다. 문장의 기한이 지나도 남는다.
 -- - replaces_digest: 경로일 때 그 글의 SHA-256. main의 글이 바뀌면 견줌이 어긋나 표시가 저절로 떨어진다.
 -- - merged_at: main의 글에서 이 번호를 처음 본 때. 찬 줄은 기한을 보지 않는다.
--- - closed_at, closed_cause: 쓰지 않기로 한 때와 까닭. 파일은 그 뒤에 지우고, 글 없는 줄은 main에서 그 번호가 사라질 때까지 남긴다.
+-- - closed_at, closed_cause: 쓰지 않기로 한 때와 까닭. 파일은 그 뒤에 지우지만 줄은 지우지 않는다: 그 문장이 늦게 병합되거나 세션이 옛 판을 쥐고 있어도
+--   이 번호로 가린다.
 -- 함정: SQLite의 length()와 GLOB은 첫 NUL에서 멈춘다. 그래서 instr로 NUL을 따로 막는다.
 CREATE TABLE learned_notes (
   note_id TEXT PRIMARY KEY CHECK (length(note_id) = 36 AND note_id NOT GLOB '*[^0-9a-f-]*' AND instr(note_id, char(0)) = 0),

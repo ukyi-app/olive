@@ -11,7 +11,7 @@ export const LEARN_WAITING_MAX = 20;
 // 말 하나에서 저장하는 수.
 export const LEARN_PER_INPUT = 3;
 // 근거로 적는 말의 수.
-const SOURCES_MAX = 3;
+export const LEARN_SOURCES_MAX = 3;
 // 바로잡는 대상의 글자(코드 포인트) 수. 이관 0022의 CHECK와 같다.
 const TARGET_CHARS = 120;
 
@@ -36,7 +36,7 @@ export interface LearnedEntry {
   readonly mergedAt: number | null;
   readonly closedAt: number | null;
   readonly closedCause: LearnCause | null;
-  // 근거가 된 말의 request_id. 오름차순이라 어느 것이 배운 턴의 말인지는 알 수 없다.
+  // 근거가 된 말의 request_id. 받은 차례의 거꾸로라 첫째가 배운 턴의 말이다.
   readonly sources: readonly string[];
   // 근거가 된 말을 취소했거나 잊었다. arranged면 배운 대화의 말을 하나라도 잊은 것도 든다. 참이면 줄이 아직 열려 있어도 닫힌 것으로 본다.
   readonly withdrawn: boolean;
@@ -54,7 +54,9 @@ export interface LearnedRecordInput {
   kind: LearnKind;
   grade: LearnGrade;
   sessionId: string;
-  // 하나에서 셋. 배운 턴의 말은 이 가운데 가장 나중에 받은 것이다.
+  // 배운 턴의 말. sources에 들어 있어야 하고 그 가운데 가장 나중에 받은 것이다.
+  requestId: string;
+  // 하나에서 셋.
   sources: readonly string[];
   // 바로잡는 것: 배운 문장의 번호이거나 지식 글의 경로. 경로면 replacesDigest에 그 글의 SHA-256을 싣는다.
   replaces: string | null;
@@ -76,19 +78,19 @@ function ids(value: unknown, where: string): string[] {
 }
 
 export function recordInput(input: LearnedRecordInput): LearnedRecordInput {
-  const v = exact(input, ["noteId", "kind", "grade", "sessionId", "sources", "replaces", "replacesDigest", "replacing", "now"], "recordLearned");
+  const v = exact(input, ["noteId", "kind", "grade", "sessionId", "requestId", "sources", "replaces", "replacesDigest", "replacing", "now"], "recordLearned");
   const note = {
     noteId: str(v.noteId, UUID, "noteId"),
     kind: oneOf(v.kind, LEARN_KINDS, "kind"),
     grade: oneOf(v.grade, LEARN_GRADES, "grade"),
     sessionId: str(v.sessionId, UUID, "sessionId"),
+    requestId: str(v.requestId, UUID, "requestId"),
     sources: ids(v.sources, "sources"),
     replaces: v.replaces === null ? null : target(v.replaces, "replaces"),
     replacesDigest: strOrNull(v.replacesDigest, SHA256, "replacesDigest"),
     replacing: strOrNull(v.replacing, UUID, "replacing"),
     now: time(v.now, "now"),
   };
-  if (note.sources.length < 1 || note.sources.length > SOURCES_MAX || new Set(note.sources).size !== note.sources.length) throw new LedgerInputError("sources: 서로 다른 1~3개가 아니다");
   // 지문 없는 경로는 어느 글과도 견줄 수 없어 표시가 조용히 걸리지 않는다.
   if ((note.replacesDigest !== null) !== (note.replaces !== null && !UUID.test(note.replaces))) throw new LedgerInputError("replacesDigest: 지식 글의 경로에만, 그때는 반드시 싣는다");
   if (note.grade === "arranged" && (note.replaces !== null || note.replacing !== null)) throw new LedgerInputError("grade: 정리한 말은 다른 글을 바로잡지 못한다");
@@ -135,14 +137,19 @@ function known<const T extends string>(value: string, allowed: readonly T[], whe
   return value as T;
 }
 
-// 색인 전부. 나중에 배운 것부터다.
-export function readEntries(db: Database, sessionForgotten: (sessionId: string) => boolean): LearnedEntry[] {
+type SessionForgotten = (sessionId: string) => boolean;
+
+// 줄은 지우지 않아 세월만큼 쌓인다. 읽을 때마다 필요한 줄만 고른다.
+function readEntries(db: Database, sessionForgotten: SessionForgotten, where: string, ...args: (string | number)[]): LearnedEntry[] {
   const words = new Map<string, { id: string; gone: boolean }[]>();
   for (const row of db
-    .query("SELECT s.note_id, s.request_id, (i.cancelled_at IS NOT NULL OR i.source_forgotten <> 0) AS gone FROM learned_sources s JOIN inputs i ON i.request_id = s.request_id ORDER BY s.request_id")
-    .all() as { note_id: string; request_id: string; gone: number }[])
+    .query(
+      `SELECT s.note_id, s.request_id, (i.cancelled_at IS NOT NULL OR i.source_forgotten <> 0) AS gone FROM learned_sources s JOIN inputs i ON i.request_id = s.request_id
+        WHERE s.note_id IN (SELECT note_id FROM learned_notes WHERE ${where}) ORDER BY i.seq DESC`,
+    )
+    .all(...args) as { note_id: string; request_id: string; gone: number }[])
     words.set(row.note_id, [...(words.get(row.note_id) ?? []), { id: row.request_id, gone: row.gone !== 0 }]);
-  return (db.query("SELECT * FROM learned_notes ORDER BY learned_at DESC, note_id").all() as NoteRow[]).map((row) => {
+  return (db.query(`SELECT * FROM learned_notes WHERE ${where} ORDER BY learned_at DESC, note_id`).all(...args) as NoteRow[]).map((row) => {
     const sources = words.get(row.note_id);
     // 근거가 없는 줄은 잊었는지 물을 데가 없다. 열린 것으로 읽지 않는다.
     if (sources === undefined) throw new LedgerUnavailableError("corrupt", "learned_notes: 근거가 된 말이 없는 줄");
@@ -166,6 +173,22 @@ export function readEntries(db: Database, sessionForgotten: (sessionId: string) 
   });
 }
 
+const GIVEN = "note_id IN (SELECT value FROM json_each(?))";
+
+// 쓸 수 있는 줄(waiting, merged)과 표시가 남은 줄. 나중에 배운 것부터다.
+export const usableEntries = (db: Database, sessionForgotten: SessionForgotten, now: number): LearnedEntry[] =>
+  readEntries(db, sessionForgotten, "(closed_at IS NULL AND (merged_at IS NOT NULL OR expires_at > ?)) OR replaces IS NOT NULL", now).filter((entry) => !entry.withdrawn || entry.replaces !== null);
+
+const idsOf = (entries: readonly LearnedEntry[]): string[] => entries.map(({ noteId }) => noteId).sort();
+
+// 거둔 말의 문장인데 아직 그렇게 닫지 않은 줄. rejected로 닫힌 줄도 든다: 표시가 남아 있어, 거둔 말이 다른 글을 계속 가린다.
+export const unclosedEntries = (db: Database, sessionForgotten: SessionForgotten): string[] =>
+  idsOf(readEntries(db, sessionForgotten, "closed_at IS NULL OR closed_cause = 'rejected'").filter((entry) => entry.withdrawn));
+
+// 준 번호 가운데 쓰면 안 되는 것. rejected는 아니다: 병합 없이 닫았어도 main에 있으면 관리자가 병합한 것이다.
+export const goneEntries = (db: Database, sessionForgotten: SessionForgotten, noteIds: readonly string[]): string[] =>
+  idsOf(readEntries(db, sessionForgotten, GIVEN, JSON.stringify(noteIds)).filter((entry) => entry.withdrawn || (entry.closedCause !== null && entry.closedCause !== "rejected")));
+
 export const savedFrom = (db: Database, requestId: string): number => (db.query("SELECT COUNT(*) AS n FROM learned_sources WHERE request_id = ?").get(requestId) as { n: number }).n;
 
 export function insertNote(db: Database, note: LearnedRecordInput, saidAt: number, mark: Pick<LearnedEntry, "replaces" | "replacesDigest">): void {
@@ -185,9 +208,9 @@ export function insertNote(db: Database, note: LearnedRecordInput, saidAt: numbe
 
 const changed = (db: Database, sql: string, noteIds: readonly string[], ...rest: (string | number)[]): string[] =>
   (db.query(`${sql} RETURNING note_id`).all(...rest, JSON.stringify(noteIds)) as { note_id: string }[]).map((row) => row.note_id).sort();
-const GIVEN = "note_id IN (SELECT value FROM json_each(?))";
 
-// 이번에 바뀐 줄만 낸다. 모르는 번호와 이미 닫힌 줄은 지나친다.
+// 이번에 바뀐 줄만 낸다. 모르는 번호와 이미 닫힌 줄은 지나친다. 함정: 표의 트리거는 닫힌 까닭을 바꾸는 줄 하나에서 문장 전체를 멈추므로, 지나칠 줄을 WHERE에서 빼야
+// 같은 부름의 다른 줄이 닫힌다.
 // - rejected: 이미 병합된 것을 본 줄은 닫지 않는다. 표시는 둔다: 함께 없애면 틀렸다고 한 글이 말없이 되살아난다.
 // - dropped, withdrawn: 표시도 비운다. 먼저 rejected로 닫힌 줄이면 까닭만 바꾼다. 바꾸지 않으면 나중에 병합됐을 때 main에서 지울 것으로 세지 않는다.
 export function closeEntries(db: Database, { noteIds, cause, now }: { noteIds: readonly string[]; cause: LearnCause; now: number }): string[] {
@@ -206,9 +229,6 @@ export const clearMark = (db: Database, noteId: string): boolean => db.query("UP
 
 export const mergeEntries = (db: Database, { noteIds, now }: { noteIds: readonly string[]; now: number }): string[] =>
   changed(db, `UPDATE learned_notes SET merged_at = ? WHERE closed_at IS NULL AND merged_at IS NULL AND ${GIVEN}`, noteIds, now);
-
-// 근거가 된 말의 줄은 외래 키가 함께 지운다.
-export const eraseEntries = (db: Database, noteIds: readonly string[]): string[] => changed(db, `DELETE FROM learned_notes WHERE ${GIVEN}`, noteIds);
 
 // 근거가 된 말을 잊은 문장이 있는가. 취소는 세지 않는다.
 export function anyForgotten(db: Database, noteIds: readonly string[], sessionForgotten: (sessionId: string) => boolean): boolean {
