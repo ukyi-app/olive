@@ -3,7 +3,7 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { rmSync, writeFileSync } from "node:fs";
-import { bodySettingsFromArgv, instructionFor } from "../../../src/body/config.ts";
+import { bodySettingsFromArgv, instructionFor, RULES_FOLDER } from "../../../src/body/config.ts";
 import type { Result } from "../../../src/contract/v1/index.ts";
 import { VALUE_MAX_BYTES } from "../../../src/contract/session-io/index.ts";
 import { type Ledger, loadMigrations } from "../../../src/ledger/index.ts";
@@ -726,6 +726,19 @@ test("지식 글: 낱말이 없으면 색인의 글과 나머지 경로, 있으�
   for (const [field, value] of [["days", 7], ["from", "2027-01-15"], ["to", "2027-01-15"], ["from", null]] as const) expect([field, await w.find({ [field]: value })]).toEqual([field, REFUSED("malformed_argument", field)]);
   // 범위를 고르지 않으면 지식 글이 없다.
   expect(JSON.stringify(await w.search({}, { using: w.using }))).not.toContain("디스크");
+});
+
+test("지식 글: 첫 읽기의 낱말로 그 폴더의 글이 먼저, 색인이 맨 뒤로 함께 온다. 상한을 넘는 글은 경로와 more로 보이고, 폴더가 비었으면 빈 ok다", async () => {
+  const INDEX = "# 지식\n- [이 홈랩의 규칙](lessons/always/house-rules.md)\n- [배운 것](lessons/always/learned.md)\n- [디스크가 찼을 때](runbooks/disk.md)";
+  const house = (size: number): readonly Page[] => [["INDEX.md", INDEX], ["lessons/always/house-rules.md", "가".repeat(size)], ["lessons/always/learned.md", "배운 것"], ["lessons/cache.md", "캐시"], ["runbooks/disk.md", "디스크"]];
+  const w = knowing({ pages: house(1_500) });
+  const answer = await w.known({ words: RULES_FOLDER });
+  expect([answer.found.map(({ path }) => path), answer.paths, answer.more, answer.unseen]).toEqual([["lessons/always/house-rules.md", "lessons/always/learned.md", "INDEX.md"], [], false, 0]);
+  for (const { label, text } of answer.found) expect([label, text.length > 0]).toEqual([KNOWLEDGE_LABEL, true]);
+  const full = await knowing({ pages: house(9_000).map(([path, text]): Page => [path, path.endsWith("learned.md") ? "나".repeat(1_000) : text]) }).known({ words: RULES_FOLDER });
+  expect([full.found.map(({ path }) => path), full.paths, full.more]).toEqual([["lessons/always/house-rules.md", "INDEX.md"], ["lessons/always/learned.md"], true]);
+  expect(full.found.reduce((sum, { path, text }) => sum + [...path].length + [...text].length, 0)).toBeLessThanOrEqual(SEARCH_LIMITS.answerChars);
+  expect(await knowing({ pages: [] }).known({ words: RULES_FOLDER })).toMatchObject({ outcome: "ok", fresh: true, found: [], paths: [], more: false, unseen: 0 });
 });
 
 test("지식 글: 한 세션은 main이 바뀌어도 처음 고른 판이고 다음 세대는 새 판이다. 읽지 못한 세대는 앞 판에 fresh가 거짓이고, 앞 판이 없으면 모름이다", async () => {
