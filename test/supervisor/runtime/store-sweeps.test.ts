@@ -594,7 +594,7 @@ test("만료만 된 입력이 없으면 읽지 못한 묶음이 있어도 게시
   expect(lines.at(-1)).toMatchObject({ sweep: "artifacts", outcome: "ok", deleted: 1, held: 1 });
 });
 
-test("끝난 정리는 시계를 읽기 전에 빠져, 부른 차례와 시계 읽기와 기록이 그 정리가 없는 것과 같다. 끝나지 않은 동안에는 계속 돈다", () => {
+test("끝난 정리는 시계를 읽기 전에 빠져, 부른 차례와 시계 읽기와 기록이 그 정리가 없는 것과 같다. 끝나지 않은 동안에는 계속 돈다. 지우지 못한 배운 문장의 번호는 기록에 싣지 않는다", () => {
   type Extra = { run: () => { deleted: string[]; failed: string[]; held: string[] }; finished: () => boolean };
   const drive = (memos?: Extra, learned?: Extra) => {
     const seen: string[] = [];
@@ -624,4 +624,8 @@ test("끝난 정리는 시계를 읽기 전에 빠져, 부른 차례와 시계 �
   state.done = true;
   late.round();
   expect([state.ran, late.round()]).toEqual([3, none[1]!]);
+
+  const stuck = () => ({ deleted: [], failed: ["번호"], held: [] });
+  const [memos, learned] = [drive({ run: stuck, finished: () => false }), drive(undefined, { run: stuck, finished: () => false })].map((each) => each.round().filter((name) => name.includes('"failed":1')).map((name) => JSON.parse(name)));
+  expect([memos, learned]).toEqual([[expect.objectContaining({ sweep: "memos", refs: "번호" })], [{ sweep: "learned", outcome: "ok", reason: null, deleted: 0, failed: 1, held: 0, refs: null }]]);
 });
