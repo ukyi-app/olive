@@ -5,7 +5,7 @@
 // 작업 결과). 현관의 조회 둘(job_lookup, execution_generation_lookup)에는 장부 읽기 포트(answers)의 값으로 답한다.
 // 검증된 현관의 효과는 처리기 포트(effects)에 넘기고, 돌려받은 작업 결과를 바로 답(job_status)으로 싣는다. 처리기가 던지면 답하지
 // 않는다(현관에는 모름). 효과를 적용하고 작업 기록을 쓰는 것은 처리기(effects.ts)의 일이다. 후보 내용 조회(candidate_fetch)에는 후보 포트
-// (candidates)의 조각으로 답한다. 감독의 출력 효과 하나를 싣고 그 바로 답을 기다리는 길(sendOutput)을 송신기(outputs.ts)에 준다.
+// (candidates)의 조각으로, 배운 문장 묶음의 조회(learned_fetch)에는 그 포트(learned)의 조각으로 답한다. 감독의 출력 효과 하나를 싣고 그 바로 답을 기다리는 길(sendOutput)을 송신기(outputs.ts)에 준다.
 // 입력 원문의 조각 하나를 묻고 그 답을 기다리는 길(fetchSourcePiece)을 원문 요청기(sources.ts)에 준다. 받은 조각은 기록하지 않는다.
 // 저장소 하나의 기준 커밋과 트리를 묻는 길(lookupRepositoryBase)을 기준 조회(repository-base.ts)에 준다.
 // 리뷰할 PR의 두 커밋과 트리를 묻는 길(lookupPullRequest)을 PR 고정 조회(pull-request.ts)에 준다.
@@ -28,6 +28,8 @@ import {
   type KnowledgeChunkReply,
   type KnowledgeFetch,
   type KnowledgePiece,
+  type LearnedFetch,
+  type LearnedPiece,
   type LookupOutcome,
   limits,
   type NoAnswerCause,
@@ -144,7 +146,7 @@ export interface FrontDoorLinkDeps {
   readonly effects: FrontDoorEffects;
   // 후보 내용 조회에 줄 조각. 없으면 그 조회는 unhandled다(답하지 않는다).
   readonly candidates?: FrontDoorCandidates;
-  // 배운 문장 묶음의 물음에 줄 조각(learned/bundle.ts). 없으면 답하지 않는다.
+  // 배운 문장 묶음의 물음에 줄 조각(learned/bundle.ts). 없으면 그 조회는 unhandled다(답하지 않는다). 묻기 상한은 그 포트가 센다.
   readonly learned?: AnswerLearned;
   // ms 뒤에 fire를 한 번 부른다. 돌려준 함수는 취소다.
   readonly setTimer: (ms: number, fire: () => void) => () => void;
@@ -179,11 +181,13 @@ export type KnowledgePieceOutcome = { readonly answered: true; readonly piece: K
 //   전송 연결은 이 모듈이 쥐지 않으므로 조립이 닫는다.
 // - answered: 이 연결에서 기다리던 요청의 답이었다.
 // - late: 답으로 검증됐지만 검증을 마치기 전에 그 기다림이 끝났다(시간 초과·닫힘). 버린다.
-// - replied: 현관의 조회(job_lookup·execution_generation_lookup·candidate_fetch)였다. sent는 답 봉투를 실었는가. false면(실행 세대를 모름,
-//   후보 포트가 답하지 않음, 봉하기·싣기 실패, 그 사이 닫힘) 현관에는 답 없음(모름)이다. 후보 내용과 digest는 싣지 않는다(기록에 남지 않게).
+// - replied: 현관의 조회(job_lookup·execution_generation_lookup·candidate_fetch·learned_fetch)였다. sent는 답 봉투를 실었는가. false면(실행 세대를
+//   모름, 후보나 배운 문장의 포트가 답하지 않음, 봉하기·싣기 실패, 그 사이 닫힘) 현관에는 답 없음(모름)이다. 내용과 digest는 싣지 않는다(기록에
+//   남지 않게).
 // - effect: 현관의 효과였다. status는 처리기가 돌려준 결과이고, null이면 처리하지 못했다(처리기가 던짐, 그 사이 닫힘). sent는 그 결과를
 //   job_status로 실었는가. status가 null이거나 sent가 false면 현관에는 답 없음(모름)이다.
-// - unhandled: 받아도 되는 봉투지만 이 연결에 처리기가 없다(후보 포트 없는 연결의 후보 내용 조회). 답하지 않는다.
+// - unhandled: 받아도 되는 봉투지만 이 연결에 처리기가 없다(후보 포트 없는 연결의 후보 내용 조회, 배우기를 끈 감독의 배운 문장 조회). 답하지
+//   않는다.
 // - closed: 닫힌 연결이라 검증하지 않았다(nonce를 쓰지 않는다).
 // - failed: 검증하다 예외가 났다(nonce 저장소 등). 받지 않은 것으로 본다.
 export type Inbound =
@@ -426,9 +430,11 @@ export function createFrontDoorLink(deps: FrontDoorLinkDeps): FrontDoorLink {
     return { kind: "effect", action, job, status, sent };
   }
 
-  // 이 모듈이 답하는 현관의 조회. 후보 내용 조회(candidate_fetch)는 후보 포트가 있는 연결에서만 답한다.
+  // 이 모듈이 답하는 현관의 조회. 후보 내용 조회(candidate_fetch)와 배운 문장 조회(learned_fetch)는 그 포트가 있는 연결에서만 답한다.
   function isAnsweredQuery(action: string): boolean {
-    return action === "job_lookup" || action === "execution_generation_lookup" || (action === "candidate_fetch" && deps.candidates !== undefined);
+    if (action === "candidate_fetch") return deps.candidates !== undefined;
+    if (action === "learned_fetch") return deps.learned !== undefined;
+    return action === "job_lookup" || action === "execution_generation_lookup";
   }
 
   // 현관의 조회 하나에 줄 답. undefined면 답하지 않는다.
@@ -436,6 +442,7 @@ export function createFrontDoorLink(deps: FrontDoorLinkDeps): FrontDoorLink {
   // execution_generation_lookup: 실행 세대가 1 이상 안전 정수일 때만 답한다. 계약에 모름의 답이 없으므로 모르면 답하지 않는다.
   function answerOf(action: string, body: unknown, inReplyTo: string): QueryAnswer | undefined {
     if (action === "candidate_fetch") return candidateAnswer(body as CandidateFetch, inReplyTo);
+    if (action === "learned_fetch") return learnedAnswer(body as LearnedFetch, inReplyTo);
     if (action === "job_lookup") {
       const asked = body as JobRef;
       const job: JobRef = { job_id: asked.job_id, action: asked.action, request_digest: asked.request_digest };
@@ -490,6 +497,19 @@ export function createFrontDoorLink(deps: FrontDoorLinkDeps): FrontDoorLink {
         return candidateReplyAnswer(asked, inReplyTo, next);
       },
     };
+  }
+
+  // learned_fetch의 답. 포트가 답하지 않거나(null) 던지면 답하지 않는다(모름). 조각의 칸만 옮긴다.
+  function learnedAnswer(asked: LearnedFetch, inReplyTo: string): QueryAnswer | undefined {
+    let piece: LearnedPiece | null;
+    try {
+      piece = deps.learned?.(asked) ?? null;
+    } catch {
+      piece = null;
+    }
+    if (piece === null) return undefined;
+    const copied: LearnedPiece = piece.state === "chunk" ? { state: "chunk", bundle_digest: piece.bundle_digest, chunk_b64url: piece.chunk_b64url } : { state: "unavailable", reason: piece.reason };
+    return { action: "learned_chunk", body: { in_reply_to: inReplyTo, piece: copied } };
   }
 
   // 이 모듈이 기다리는 답 동작. 감독이 보내는 요청은 stop_record_lookup, job_lookup, 출력 효과(sendOutput), source_fetch, base_lookup, pull_lookup, knowledge_fetch이고 job_lookup과

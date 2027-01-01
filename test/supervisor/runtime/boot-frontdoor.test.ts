@@ -6,7 +6,7 @@
 import { describe, expect, test } from "bun:test";
 import { createHash, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { parsePrincipal } from "../../../src/contract/v1/index.ts";
-import { type Envelope, FRONTDOOR_CONTRACT } from "../../../src/contract/v2/index.ts";
+import { type Envelope, FRONTDOOR_CONTRACT, type LearnedBundle } from "../../../src/contract/v2/index.ts";
 import type { FrontDoorLink } from "../../../src/supervisor/frontdoor/link.ts";
 import { frontDoorOriginOf } from "../../../src/supervisor/frontdoor/effects.ts";
 import { replyRequestDigest } from "../../../src/supervisor/frontdoor/reply-candidates.ts";
@@ -661,7 +661,7 @@ describe("실제 현관과 세션 정책", () => {
     return running;
   }
 
-  test("저장된 배운 문장이 있어도 배우기를 끄든 켜든 도구 목록, 지식 글을 찾은 답, 현관에 보낸 것, 부품이 받는 포트가 같다. 지식 글 없이 켜면 기동하지 않는다", async () => {
+  test("저장된 배운 문장이 있어도 배우기를 끄든 켜든 도구 목록, 지식 글을 찾은 답, 현관에 먼저 보낸 것이 같다. 켠 감독만 현관의 배운 문장 물음에 답하고, 그 상한은 다시 붙어도 이어진다. 지식 글 없이 켜면 기동하지 않는다", async () => {
     const COMMIT = commitOf("learned");
     const bytes = bundleBytes(COMMIT, [["INDEX.md", "# 색인"], ["lessons/learned.md", "- 초록색 창고의 열쇠는 서랍에 둔다"], ["lessons/shed.md", "초록색 창고의 사다리는 문 옆에 둔다"]]);
     const seen = [];
@@ -689,10 +689,24 @@ describe("실제 현관과 세션 정책", () => {
       const facts = { runId: live.value.runId, session: { id: t.sessionId, generation: live.value.generation }, inputJobId: t.words[2]!.owner, callId: randomUUID(), receivedAt: f.w.wall };
       const answer = await given!.handlers.search_memory!(facts, { scope: "knowledge", words: "창고" }, 0, () => true);
       for (let i = 0; i < 12; i += 1) await f.w.time.advance(f.w.settings.timing.beatEveryMs);
-      expect([learn, files.list(), f.w.events.filter((e) => e.event === "learning").map((e) => e.fields)]).toEqual([learn, [noteId], learn ? [{ tool: false, search: false, front: false }] : []]);
+      expect([learn, files.list(), f.w.events.filter((e) => e.event === "learning").map((e) => e.fields)]).toEqual([learn, [noteId], learn ? [{ tool: false, search: false, front: true }] : []]);
       const keys = (ports: object) => Object.keys(ports).sort();
       const sent = [...new Set(f.sent.map((envelope) => envelope.header.action))].sort();
-      seen.push({ tools: Object.keys(given!.handlers), answer, sent, input: keys(input), link: keys(f.w.captured.frontLinks![0]!.deps), session: keys(f.w.captured.beatPorts!.session ?? {}) });
+      const link = keys(f.w.captured.frontLinks![0]!.deps);
+      expect(link.includes("learned")).toBe(learn);
+      seen.push({ tools: Object.keys(given!.handlers), answer, sent, input: keys(input), link: link.filter((name) => name !== "learned"), session: keys(f.w.captured.beatPorts!.session ?? {}) });
+      const fetched = () => f.effect("learned_fetch", { rejected: [], ask: [] });
+      if (learn) {
+        expect(await fetched()).toEqual({ kind: "replied", action: "learned_fetch", sent: true });
+        const { piece } = f.sent.at(-1)!.body as { piece: { chunk_b64url: string } };
+        expect((JSON.parse(Buffer.from(piece.chunk_b64url, "base64url").toString("utf8")) as LearnedBundle).notes).toMatchObject([{ note_id: noteId, input_job_ids: [facts.inputJobId], sentence: SENTENCE }]);
+        for (let n = 2; n <= 16; n += 1) expect(await fetched()).toMatchObject({ sent: true });
+        await f.connect();
+        expect(await fetched()).toEqual({ kind: "replied", action: "learned_fetch", sent: false });
+      } else {
+        const before = f.sent.length;
+        expect([await fetched(), f.sent.length]).toEqual([{ kind: "unhandled", action: "learned_fetch", job: null }, before]);
+      }
       expect(await running.stop()).toBe(0);
       expect(JSON.stringify([f.w.events, f.sent, answer])).not.toContain(SENTENCE);
     }
