@@ -823,7 +823,9 @@ test("signals: upstream이 멈추거나 일부만 답하면 0건으로도 온전
     await broken.close();
     upstream.close();
   }
-  const absent = await start(upstream.url);
+  // 닫은 포트는 나란히 도는 다른 시험이 얻어 답할 수 있어, 쥔 채로 연결을 바로 끊는다.
+  using reset = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { open(s) { s.terminate(); }, data() {} } });
+  const absent = await start(`http://127.0.0.1:${reset.port}`);
   try {
     expect(await errorOf(at(INSTANT, { query: "up" }), absent.port)).toEqual([502, "upstream_failed", "network"]);
   } finally {

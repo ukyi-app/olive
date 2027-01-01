@@ -86,6 +86,8 @@ try {
     results.push({ files: lanes[lane]!, exitCode: exitCode ?? 1, signal, xml: (await file.exists()) ? await file.text() : undefined });
   }
 } finally {
+  // 갈래를 다 띄우지 못했으면 이미 실패다. 뜬 갈래가 끝나기를 기다리지 않고 끝내, 멎은 갈래가 그 실패를 가리지 못하게 한다.
+  if (runs.length < lanes.length) for (const run of runs) run.kill("SIGKILL");
   // 함정: 자식이 뜬 뒤 어느 줄에서 예외가 나도 자식은 아직 이 폴더를 쓴다. 자식이 모두 끝난 뒤에만 지운다.
   await Promise.all(runs.map((run) => run.exited));
   rmSync(dir, { recursive: true, force: true });
