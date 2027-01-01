@@ -188,6 +188,18 @@ export {
   type WaitingToolRequest,
   type WorkerSlotPeek,
 } from "./ledger.ts";
+export {
+  LEARN_PER_INPUT,
+  LEARN_RETENTION_MS,
+  LEARN_WAITING_MAX,
+  type LearnCause,
+  type LearnedEntry,
+  type LearnedRecordInput,
+  type LearnGrade,
+  type LearnKind,
+  type LearnState,
+  stateOf,
+} from "./learned.ts";
 export { MEMO_MAX_BYTES, MEMO_RETENTION_MS, type MemoBar, type MemoEntry, type MemoRecordInput, type MemoSource } from "./memos.ts";
 export { loadMigrations, type Migration, MIGRATIONS_DIR } from "./migrate.ts";
 export { SNAPSHOT_FAILURES, type SnapshotFailure } from "./snapshot.ts";
