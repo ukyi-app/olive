@@ -78,11 +78,11 @@ test("요약에는 고장을 가르는 칸이 남고, 중계가 숨긴 글의 �
   const hidden = { message: "[withheld]" };
   expect(ask({ path: PODS }, "Pod", pods).answer.object.items).toEqual([
     {
-      namespace: "web", name: "web-0", phase: "Running", ready: "1/2", restarts: 7, creationTimestamp: AT, conditions: [], initContainerStatuses: [],
+      namespace: "web", name: "web-0", phase: "Running", ready: "1/2", restarts: 7, creationTimestamp: AT, ownerReferences: [], conditions: [], initContainerStatuses: [],
       containerStatuses: [{ name: "app", ready: false, restartCount: 7, state: { waiting: { reason: "CrashLoopBackOff", ...hidden } }, lastState: ended }, { name: "side", ready: true, restartCount: 0, state: { running: { startedAt: AT } }, lastState: {} }],
     },
     {
-      namespace: "web", name: "web-1", phase: "Pending", ready: "0/1", restarts: 0, creationTimestamp: AT, containerStatuses: [],
+      namespace: "web", name: "web-1", phase: "Pending", ready: "0/1", restarts: 0, creationTimestamp: AT, ownerReferences: [], containerStatuses: [],
       conditions: [{ type: "Initialized", status: "False", reason: "ContainersNotInitialized", ...hidden }],
       initContainerStatuses: [{ name: "init", ready: false, restartCount: 0, state: { waiting: { reason: "ImagePullBackOff", ...hidden } }, lastState: {} }],
     },
@@ -157,7 +157,7 @@ test("네임스페이스나 이름을 붙인 답은 글자까지 그대로이고
   for (const [key, value] of [["labelSelector", "app=web"], ["fieldSelector", "status.phase!=Succeeded"]] as const) expect(ask({ path: PODS, [key]: value }, "Pod", items).answer.brief).toStartWith("요약이다");
 });
 
-test("자리가 모자라면 이상한 항목과 애매한 항목을 앞에 두고 자르고, 다 들어가면 받은 차례와 커서를 그대로 둔다", () => {
+test("자리가 모자라면 이상하거나 애매한 항목, 다시 뜬 적만 있는 항목의 차례로 앞에 두고 자르고, 다 들어가면 받은 차례와 커서를 그대로 둔다", () => {
   // 어느 하나도 분명한 고장은 아니거나, 다른 칸은 멀쩡해 보인다.
   const unsure = {
     unready: pod("unready", { containerStatuses: [up("app", { ready: false })] }),
@@ -175,7 +175,10 @@ test("자리가 모자라면 이상한 항목과 애매한 항목을 앞에 두�
     debugged: pod("debugged", { ephemeralContainerStatuses: [{ name: "debug", ready: false, restartCount: 0, state: { running: { startedAt: AT } }, lastState: {} }] }),
     evicted: pod("evicted", { phase: "Failed", reason: "Evicted", containerStatuses: undefined }),
   };
-  const names = Object.keys(unsure);
+  // 지금은 멀쩡하고 다시 뜬 적만 있는 것은 지금 이상한 것의 뒤에 온다.
+  const past = ["restarted", "ended-before", "init-restarted"];
+  const bad = Object.keys(unsure).filter((name) => !past.includes(name));
+  const names = [...bad, ...past];
   const fine = [...Array.from({ length: 80 }, (_, at) => pod(`fine-${at}`)), pod("done", ENDED)];
   const items = [...fine, ...Object.values(unsure)];
   const paged = { complete: false, continue: CURSOR, metadata: { remainingItemCount: 5 } };
@@ -196,7 +199,7 @@ test("자리가 모자라면 이상한 항목과 애매한 항목을 앞에 두�
   for (let maxBytes = 2_000; maxBytes < fits; maxBytes += 397) expect([maxBytes, Buffer.byteLength(ask({ path: PODS }, "Pod", items, { maxBytes }).material.text) <= maxBytes]).toEqual([maxBytes, true]);
   // 차례를 바꾼 답에는 이어 읽을 값을 주지 않는다.
   expect([cut.material.partial, cut.material.next, cut.answer.continue, cut.answer.complete]).toEqual([true, null, null, false]);
-  for (const part of [`전체는 약 ${items.length + 5}개이고 이 답에는 ${shown.length}개가 있다`, "싣지 않은 항목은 보지 못한 것이다", `이상해 보이는 ${names.length}개를 앞에 두었고 그 가운데 ${names.length}개를 실었다`]) expect(cut.answer.brief).toContain(part);
+  for (const part of [`전체는 약 ${items.length + 5}개이고 이 답에는 ${shown.length}개가 있다`, "싣지 않은 항목은 보지 못한 것이다", `지금 이상해 보이는 ${bad.length}개를 맨 앞에 두었고 그 가운데 ${bad.length}개를 실었다`, `다시 뜬 적만 있는 ${past.length}개는 그다음에 두었고 그 가운데 ${past.length}개를 실었다`]) expect(cut.answer.brief).toContain(part);
 
   // kubelet은 이미지를 받지 못해 물러난 것도, CronJob은 실패한 Job을 본 것도, 리더 선출은 자리를 잃은 것도 Normal로 적는다.
   const events = [["Pulled", "Normal"], ["Completed", "Normal"], ["BackOff", "Normal"], ["Killing", "Normal"], ["SawCompletedJob", "Normal"], ["LeaderElection", "Normal"], ["Failed", "Warning"]].map(([reason, type]) => ({ metadata: { name: "a", namespace: "web" }, involvedObject: { kind: "Pod", name: "web-0" }, type, reason, message: "x", count: 1, lastTimestamp: AT }));
@@ -225,7 +228,7 @@ test("중계가 남기는 칸에는 요약이 읽는 칸이 모두 있다", () =
   for (const [path, items] of Object.entries(fine) as [BriefPath, readonly object[]][]) {
     const asked = new Set<string>();
     const reading = (item: object) => briefOf(path, (where) => (asked.add(where), at(item, where)));
-    expect([path, items.map((item) => reading(item).suspect)]).toEqual([path, items.map(() => false)]);
+    expect([path, items.map((item) => reading(item).rank)]).toEqual([path, items.map(() => "fine")]);
     reading({});
     reading(pod("back", { containerStatuses: [up("app", { restartCount: 1 })] }));
     for (const where of asked) {
@@ -245,9 +248,12 @@ test("지금은 멀쩡하고 다시 뜬 적만 있는 파드는 다시 뜬 컨�
   const app = up("app", { ...again, lastState: { terminated: { ...last.terminated, message: "two words" } } });
   const init = up("init", { restartCount: 1, state: { terminated: { exitCode: 0, reason: "Completed", startedAt: ENDED_AT } }, lastState: last });
   const status = { containerStatuses: [app, up("sidecar")], initContainerStatuses: [init, up("calm", { state: { terminated: { exitCode: 0, reason: "Completed" } } })] };
-  const only = (more: object = {}, metadata: object = {}) => ask({ path: PODS }, "Pod", [pod("web-0", { ...status, ...more }, metadata)]).answer.object.items[0];
+  const only = (more: object = {}, metadata: object = {}) =>
+    ask({ path: PODS }, "Pod", [pod("web-0", { ...status, ...more }, { ownerReferences: [{ apiVersion: "apps/v1", kind: "ReplicaSet", name: "web-abc", uid: "0a", controller: true }], ...metadata })]).answer.object.items[0];
+  // 지시문이 배포하며 다시 뜬 것을 가를 때 ReplicaSet을 찾는 자리다.
+  const ownerReferences = [{ kind: "ReplicaSet", name: "web-abc" }];
   expect(only()).toEqual({
-    namespace: "web", name: "web-0", phase: "Running", ready: "2/2", restarts: 3, creationTimestamp: AT,
+    namespace: "web", name: "web-0", phase: "Running", ready: "2/2", restarts: 3, creationTimestamp: AT, ownerReferences,
     containerStatuses: [{ name: "app", ...again, lastState: { terminated: { ...end, message: "[withheld]" } } }],
     initContainerStatuses: [{ name: "init", restartCount: 1, state: init.state, lastState: { terminated: end } }],
   });
@@ -263,5 +269,15 @@ test("지금은 멀쩡하고 다시 뜬 적만 있는 파드는 다시 뜬 컨�
     debugged: [{ ephemeralContainerStatuses: [up("debug")] }],
     deleting: [{}, { deletionTimestamp: AT }],
   };
-  for (const [name, [more, metadata]] of Object.entries(unsure)) expect([name, only(more, metadata)]).toEqual([name, expect.objectContaining({ conditions: expect.any(Array) })]);
+  for (const [name, [more, metadata]] of Object.entries(unsure)) expect([name, only(more, metadata)]).toEqual([name, expect.objectContaining({ conditions: expect.any(Array), ownerReferences })]);
+});
+
+test("거의 모든 파드가 다시 뜬 큰 목록에서도 맨 끝의 지금 고장이 맨 앞에 실린다", () => {
+  const back = ["app", "sidecar", "proxy"].map((name) => up(name, { restartCount: 1, lastState: { terminated: { exitCode: 255, reason: "Unknown", finishedAt: AT } } }));
+  const broken = pod("zz-broken", { containerStatuses: [up("app", { ready: false, restartCount: 9, state: { waiting: { reason: "CrashLoopBackOff" } } })] });
+  const { answer } = ask({ path: PODS }, "Pod", [pod("fine"), ...Array.from({ length: 90 }, (_, at) => pod(`back-${at}`, { containerStatuses: back })), broken]);
+  const names = answer.object.items.map(({ name }: { name: string }) => name);
+  expect(names).toEqual(["zz-broken", ...Array.from({ length: names.length - 1 }, (_, at) => `back-${at}`)]);
+  expect(names.length).toBeLessThan(91);
+  for (const part of ["지금 이상해 보이는 1개를 맨 앞에 두었고 그 가운데 1개를 실었다", `다시 뜬 적만 있는 90개는 그다음에 두었고 그 가운데 ${names.length - 1}개를 실었다`]) expect(answer.brief).toContain(part);
 });

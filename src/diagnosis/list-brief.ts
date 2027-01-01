@@ -16,6 +16,8 @@ interface Brief {
   readonly fields: (read: Read) => Json;
   readonly details: (read: Read) => Json;
   readonly fine: (read: Read) => boolean;
+  // 이상이 지나간 것만 남은 항목인가. fine이 아닌 항목에만 묻는다.
+  readonly past?: (read: Read) => boolean;
 }
 
 const isObject = (value: unknown): value is Json => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -49,6 +51,9 @@ const containerBrief = (one: unknown) => (isObject(one) ? { name: one.name, read
 // 끝까지 돈 파드에서는 False인 것이 정상인 조건. 노드가 꺼지며 끝낸 파드도 Succeeded일 수 있고, 그것은 DisruptionTarget에만 드러난다.
 const FALSE_WHEN_ENDED: readonly unknown[] = ["PodReadyToStartContainers", "Ready", "ContainersReady"];
 
+// 지시문은 배포하며 다시 뜬 파드를 만든 ReplicaSet을 이 자리에서 찾는다.
+const ownersOf = (read: Read): Json => ({ ownerReferences: listOf(read("metadata.ownerReferences")).map((one) => (isObject(one) ? { kind: one.kind, name: one.name } : one)) });
+
 // 컨테이너가 떴고, 지우는 중이거나 까닭이 적힌 파드가 아니다.
 const isPlain = (read: Read) => containersOf(read).length > 0 && debuggersOf(read).length === 0 && isEmpty(read("status.reason")) && isEmpty(read("metadata.deletionTimestamp"));
 // 지금은 멀쩡하고 다시 뜬 적만 있다. 노드가 다시 뜨면 거의 모든 파드가 이렇게 남는다.
@@ -67,11 +72,11 @@ const restartOf = (one: unknown): unknown => {
 const restartsIn = (read: Read): Json => {
   const restarted = (all: readonly unknown[]) => all.filter((one) => !neverRestarted(one)).map(restartOf);
   const groups = { containerStatuses: restarted(containersOf(read)), initContainerStatuses: restarted(initsOf(read)) };
-  return { ...named(read, ["metadata.creationTimestamp"]), ...Object.fromEntries(Object.entries(groups).filter(([, some]) => some.length > 0)) };
+  return { ...named(read, ["metadata.creationTimestamp"]), ...ownersOf(read), ...Object.fromEntries(Object.entries(groups).filter(([, some]) => some.length > 0)) };
 };
 
 const POD: Brief = {
-  reads: [...WHO, ...AGE, "status.phase", "status.reason", "status.message", "status.conditions", "status.containerStatuses", "status.initContainerStatuses", "status.ephemeralContainerStatuses"],
+  reads: [...WHO, ...AGE, "metadata.ownerReferences", "status.phase", "status.reason", "status.message", "status.conditions", "status.containerStatuses", "status.initContainerStatuses", "status.ephemeralContainerStatuses"],
   counted: ["spec.containers"],
   fields: (read) => {
     const containers = containersOf(read);
@@ -88,6 +93,7 @@ const POD: Brief = {
       ? restartsIn(read)
       : {
           ...named(read, [...AGE, "status.reason", "status.message"]),
+          ...ownersOf(read),
           conditions: badConditions(read),
           containerStatuses: containersOf(read).map(containerBrief),
           initContainerStatuses: initsOf(read).map(containerBrief),
@@ -99,6 +105,7 @@ const POD: Brief = {
     if (read("status.phase") === "Succeeded") return containers.every(isDone) && badConditions(read).every((one) => isObject(one) && FALSE_WHEN_ENDED.includes(one.type));
     return read("status.phase") === "Running" && containers.every(isUp) && badConditions(read).length === 0;
   },
+  past: isBackUp,
 };
 
 // 바라는 수와 같아야 하는 수들. API 서버는 0인 수를 대개 적지 않으므로 없는 수는 0이다.
@@ -191,15 +198,18 @@ export function onlyRead(path: BriefPath, item: unknown): Json {
   return out;
 }
 
+// 자를 때 앞에 두는 차례다. bad는 지금 이상한 것(애매한 것도), past는 지금은 멀쩡하고 다시 뜬 적만 있는 것이다.
+export const RANKS = ["bad", "past", "fine"] as const;
+
 export interface Row {
   readonly item: unknown;
-  readonly suspect: boolean;
+  readonly rank: (typeof RANKS)[number];
 }
 
 export function briefOf(path: BriefPath, read: Read): Row {
-  const { fields, details, fine } = BRIEFS[path];
-  const suspect = !fine(read);
-  return { item: suspect ? { ...fields(read), ...details(read) } : fields(read), suspect };
+  const { fields, details, fine, past } = BRIEFS[path] as Brief;
+  if (fine(read)) return { item: fields(read), rank: "fine" };
+  return { item: { ...fields(read), ...details(read) }, rank: past?.(read) ? "past" : "bad" };
 }
 
 // 목록 전체의 항목 수와 그 수를 어디까지 믿는지. 이어 읽는 쪽이면 앞쪽을 뺀 수다.
@@ -213,18 +223,19 @@ export interface Counts {
   readonly continued: boolean;
   readonly shown: number;
   // 자리가 모자라 잘랐을 때만 있다.
-  readonly suspects?: { readonly shown: number; readonly all: number };
+  readonly cut?: Readonly<Record<"bad" | "past", { readonly shown: number; readonly all: number }>>;
 }
 
 // 모델이 빠진 칸이나 항목을 "없다"로 읽지 않게 답의 맨 앞에 싣는 글.
-export function briefNotice({ total, continued, shown, suspects }: Counts): string {
+export function briefNotice({ total, continued, shown, cut }: Counts): string {
   const exact = total.known === "exactly";
   const all = `${continued ? "이 쪽부터 끝까지" : exact ? "모두" : "전체는"} ${{ exactly: "", about: "약 ", at_least: "적어도 " }[total.known]}${total.count}개이고`;
   return [
     "요약이다. 항목마다 고른 칸만 남겼고 이상이 보이지 않는 항목은 더 짧다. 여기 없는 칸은 요약에서 뺐을 수 있으니 없다고 읽지 않는다",
     `${all} 이 답에는 ${shown}개가 있다`,
-    ...(exact && shown === total.count && suspects === undefined ? [] : ["싣지 않은 항목은 보지 못한 것이다"]),
-    ...(suspects === undefined ? [] : [`이상해 보이는 ${suspects.all}개를 앞에 두었고 그 가운데 ${suspects.shown}개를 실었다`]),
+    ...(exact && shown === total.count && cut === undefined ? [] : ["싣지 않은 항목은 보지 못한 것이다"]),
+    ...(cut === undefined ? [] : [`지금 이상해 보이는 ${cut.bad.all}개를 맨 앞에 두었고 그 가운데 ${cut.bad.shown}개를 실었다`]),
+    ...(cut === undefined || cut.past.all === 0 ? [] : [`지금은 멀쩡하고 다시 뜬 적만 있는 ${cut.past.all}개는 그다음에 두었고 그 가운데 ${cut.past.shown}개를 실었다`]),
     "더 보려면 path에 네임스페이스나 이름을 붙이거나 pick을 준다",
   ].join(". ");
 }
