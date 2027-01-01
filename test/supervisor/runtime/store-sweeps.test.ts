@@ -595,13 +595,14 @@ test("만료만 된 입력이 없으면 읽지 못한 묶음이 있어도 게시
 });
 
 test("끝난 정리는 시계를 읽기 전에 빠져, 부른 차례와 시계 읽기와 기록이 그 정리가 없는 것과 같다. 끝나지 않은 동안에는 계속 돈다", () => {
-  const drive = (memos?: { run: () => { deleted: string[]; failed: string[]; held: string[] }; finished: () => boolean }) => {
+  type Extra = { run: () => { deleted: string[]; failed: string[]; held: string[] }; finished: () => boolean };
+  const drive = (memos?: Extra, learned?: Extra) => {
     const seen: string[] = [];
     const time = { mono: 5_000, wall: NOW };
     const made = createFileResultBackend({ dir: tempDir(), maxRecordBytes: 32_768 });
     if (made.status !== "ok") throw new Error("보관소");
     const ledger = new Proxy(ready(open(tempPath())), { get: (target, name) => { const value = Reflect.get(target, name); return typeof value === "function" ? (seen.push(String(name)), value.bind(target)) : value; } });
-    const sweeps = createStoreSweeps({ ledger, backend: made.backend, ...(memos === undefined ? {} : { memos }), clock: { read: () => (seen.push("clock"), { state: "ok", at: time.wall }) }, monoNow: () => (seen.push("mono"), time.mono), log: (_, fields) => void seen.push(JSON.stringify(fields)) });
+    const sweeps = createStoreSweeps({ ledger, backend: made.backend, ...(memos === undefined ? {} : { memos }), ...(learned === undefined ? {} : { learned }), clock: { read: () => (seen.push("clock"), { state: "ok", at: time.wall }) }, monoNow: () => (seen.push("mono"), time.mono), log: (_, fields) => void seen.push(JSON.stringify(fields)) });
     const round = () => {
       time.mono += SWEEP_EVERY_MS;
       time.wall += SWEEP_EVERY_MS;
@@ -614,7 +615,8 @@ test("끝난 정리는 시계를 읽기 전에 빠져, 부른 차례와 시계 �
   const rounds = (d: ReturnType<typeof drive>) => [d.round(), d.round(), (d.leap(), d.round()), d.round()];
   const none = rounds(drive());
   expect(none[0]!.filter((each) => each === "clock")).toHaveLength(NAMES.length);
-  expect(rounds(drive({ run: () => { throw new Error("부르지 않는다"); }, finished: () => true }))).toEqual(none);
+  const over: Extra = { run: () => { throw new Error("부르지 않는다"); }, finished: () => true };
+  for (const ended of [[over], [undefined, over], [over, over]] as const) expect(rounds(drive(...ended))).toEqual(none);
 
   const state = { ran: 0, done: false };
   const late = drive({ run: () => ((state.ran += 1), { deleted: [], failed: [], held: [] }), finished: () => { if (state.ran === 1) throw new Error("모름"); return state.done; } });

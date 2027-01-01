@@ -915,7 +915,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 
 ### 환경
 
-빈 값은 없는 것과 같다. 경로 칸은 절대 경로여야 한다. 꼴이 틀린 값도 91이다. 차례는 진입점이 보는 차례다(`test/supervisor/runtime/entry.test.ts`가 대조한다). 마지막 서른여섯 줄(`OLIVE_ACCOUNT_NAME`·`OLIVE_ACCOUNT_REVISION`·`OLIVE_PROFILE_REVISIONS`·`OLIVE_TEST_JOBS`·`OLIVE_TEST_FRONTDOOR`·`OLIVE_LIVE_FRONTDOOR`·`OLIVE_FRONTDOOR_NAMESPACE`·`OLIVE_FRONTDOOR_KEY_FILE`·`OLIVE_V2_SIGNING_KEY_FILE`·`OLIVE_TEST_REPLY`·`OLIVE_LEDGER_COPY_NAMESPACE`·`OLIVE_ACCOUNT_REGISTRY_FILE`·`OLIVE_ACCOUNT_RECORD`·`OLIVE_ACCOUNT_SWITCHING`·`OLIVE_ACCOUNT_REVISIONS`·`OLIVE_MEMO_KEEP`·`OLIVE_SEARCH_MEMORY`·`OLIVE_KNOWLEDGE`·`OLIVE_REPLY_START`·`OLIVE_CARD_PATHS`·`OLIVE_CHANGE_NOTES`, `OLIVE_DIAGNOSIS_*` 일곱, `OLIVE_AUTHOR_*` 둘, `OLIVE_REVIEW_*` 둘, `OLIVE_READER_*` 둘, `OLIVE_PULL_REVIEW_*` 둘)만 없어도 된다. `OLIVE_DIAGNOSIS_*`는 모두 있거나 모두 비어야 하고(아래 "진단 배정"), `OLIVE_AUTHOR_*`, `OLIVE_REVIEW_*`, `OLIVE_READER_*`, `OLIVE_PULL_REVIEW_*`도 저마다 그렇다(아래 "작성 배정", "자체 리뷰 배정", "격리 읽기 배정", "공개 PR 리뷰 배정"). 그중 `OLIVE_FRONTDOOR_NAMESPACE`·`OLIVE_FRONTDOOR_KEY_FILE`·`OLIVE_V2_SIGNING_KEY_FILE`은 실제 현관을 고를 때만 읽고 그때는 필수다.
+빈 값은 없는 것과 같다. 경로 칸은 절대 경로여야 한다. 꼴이 틀린 값도 91이다. 차례는 진입점이 보는 차례다(`test/supervisor/runtime/entry.test.ts`가 대조한다). 마지막 서른일곱 줄(`OLIVE_ACCOUNT_NAME`·`OLIVE_ACCOUNT_REVISION`·`OLIVE_PROFILE_REVISIONS`·`OLIVE_TEST_JOBS`·`OLIVE_TEST_FRONTDOOR`·`OLIVE_LIVE_FRONTDOOR`·`OLIVE_FRONTDOOR_NAMESPACE`·`OLIVE_FRONTDOOR_KEY_FILE`·`OLIVE_V2_SIGNING_KEY_FILE`·`OLIVE_TEST_REPLY`·`OLIVE_LEDGER_COPY_NAMESPACE`·`OLIVE_ACCOUNT_REGISTRY_FILE`·`OLIVE_ACCOUNT_RECORD`·`OLIVE_ACCOUNT_SWITCHING`·`OLIVE_ACCOUNT_REVISIONS`·`OLIVE_MEMO_KEEP`·`OLIVE_SEARCH_MEMORY`·`OLIVE_KNOWLEDGE`·`OLIVE_LEARN`·`OLIVE_REPLY_START`·`OLIVE_CARD_PATHS`·`OLIVE_CHANGE_NOTES`, `OLIVE_DIAGNOSIS_*` 일곱, `OLIVE_AUTHOR_*` 둘, `OLIVE_REVIEW_*` 둘, `OLIVE_READER_*` 둘, `OLIVE_PULL_REVIEW_*` 둘)만 없어도 된다. `OLIVE_DIAGNOSIS_*`는 모두 있거나 모두 비어야 하고(아래 "진단 배정"), `OLIVE_AUTHOR_*`, `OLIVE_REVIEW_*`, `OLIVE_READER_*`, `OLIVE_PULL_REVIEW_*`도 저마다 그렇다(아래 "작성 배정", "자체 리뷰 배정", "격리 읽기 배정", "공개 PR 리뷰 배정"). 그중 `OLIVE_FRONTDOOR_NAMESPACE`·`OLIVE_FRONTDOOR_KEY_FILE`·`OLIVE_V2_SIGNING_KEY_FILE`은 실제 현관을 고를 때만 읽고 그때는 필수다.
 
 | 이름 | 뜻 | 출처 | 없을 때 |
 |---|---|---|---|
@@ -948,6 +948,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 | `OLIVE_MEMO_KEEP` | `on`이면 완료된 진단의 메모를 부탁받은 때부터 30일 남긴다. `purge`면 담지 않고 남은 메모를 모두 지운다. `off`는 없는 것과 같다(아래 "진단 메모 보관") | 차트(메모를 남기기 시작할 때) | 담지 않는다. 이미 담긴 메모의 만료와 잊기는 그대로 돈다. `on`·`off`·`purge`가 아닌 값은 91 |
 | `OLIVE_SEARCH_MEMORY` | `on`이면 본체가 지난 진단과 장애를 찾는 도구 `search_memory`를 잇는다. `off`는 없는 것과 같다(아래 "지난 일 찾기") | 차트(지난 일을 찾게 할 때. 본체 init의 인자보다 먼저) | 찾지 않는다(`unknown_tool`). `on`·`off`가 아닌 값은 91 |
 | `OLIVE_KNOWLEDGE` | `on`이면 `search_memory`가 관리자가 병합한 지식 글도 찾는다(범위 `knowledge`). 글은 현관에 물어 감독의 메모리에만 둔다. `off`는 없는 것과 같다(아래 "지식 글 찾기"). **`on`은 `OLIVE_SEARCH_MEMORY=on`일 때만 받는다** | 차트(현관이 지식 글을 내줄 수 있게 된 뒤) | 그 범위를 모르는 값으로 거절하고(`malformed_argument`, `field`는 `scope`) 현관에 묻지 않는다. `on`·`off`가 아닌 값, 찾기가 꺼졌는데 `on`이면 91 |
+| `OLIVE_LEARN` | 대화에서 배운 문장을 쓰는 스위치. **이 판에는 배우는 도구가 없어 `on`이어도 새로 배우거나 내주지 않는다**(아래 "대화에서 배우기"). `off`는 없는 것과 같다. **`on`은 `OLIVE_KNOWLEDGE=on`일 때만 받는다** | 차트(배우는 도구가 든 이미지를 올린 뒤) | 배우지 않는다. 이미 저장된 문장의 취소, 잊기, 기한은 그대로 지킨다. `on`·`off`가 아닌 값, 지식 글 찾기가 꺼졌는데 `on`이면 91 |
 | `OLIVE_REPLY_START` | `on`이면 본체가 시작 알림이라고 적은 글을 현관에 `purpose: "start"`로 낸다. `off`는 없는 것과 같다(아래 "시작 알림의 목적"). **현관이 `start`를 받는 판일 때만 켠다** | 차트(시작 알림과 답을 가르기 시작할 때) | 모든 글을 `answer`로 낸다. 본체가 적은 목적은 보지 않는다. `on`·`off`가 아닌 값은 91 |
 | `OLIVE_CARD_PATHS` | `on`이면 현관이 확인 카드로 물을 보호 파일(`src/author/protected-paths.json`의 `card_files`와 저장소마다의 `REPOSITORY_PROTECTED`)을 고친 변경도 현관까지 낸다. `off`는 없는 것과 같다(아래 "보호 파일과 확인 카드"). **두 실행기의 이미지를 먼저 올린다** | 차트(현관의 확인 카드를 켠 뒤) | 보호 파일을 건드린 변경을 모두 거절한다. `on`·`off`가 아닌 값은 91 |
 | `OLIVE_CHANGE_NOTES` | `on`이면 통과한 변경의 답에 바뀐 파일의 이름과 작성 모델의 제목, 설명을 확인하지 않은 글이라고 표시해 싣는다. `off`는 없는 것과 같다(아래 "고친 내용을 답에 넣기"). **본체 init의 `change-notes`를 먼저 켠다** | 차트(본체의 인자를 켠 뒤) | 답은 상태와 파일 수, 변경의 digest뿐이다. `on`·`off`가 아닌 값은 91 |
@@ -1080,7 +1081,7 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 - **결과 볼륨이 꽉 차 감독이 94(`result_dir:unwritable`)로 뜨지 못하면** `purge` 로 띄운다. 쓰기 시험이 실패할 때 메모부터 50개씩 지우고 다시 시험한다. 지우지 못한 메모가 있어도 나머지를 한 번씩 해 보므로, 뜨는 시간이 남은 메모의 수만큼 는다. 그래도 94면 볼륨을 채운 것이 메모가 아니거나, 메모를 지우지 못하거나, 장부에도 쓰지 못하는 것이다: 볼륨을 늘리거나 다른 파일을 치운다.
 - **메모를 다시 켜면** 지운 메모 가운데 원문의 기한이 남은 진단은 다시 담긴다.
 - **본체 이미지를 되돌리기 전에** 인자 `memos` 부터 뺀다. 이 인자를 모르는 앞 판의 본체 init은 81로 끝나 뜨지 않는다.
-- **장부 판 20까지만 아는 감독 이미지로는 되돌리지 못한다:** 메모의 색인이 든 감독이 한 번 뜨면 켜지 않았어도 장부가 판 21이 되고, 판 20까지만 아는 감독은 `too_new` 로 뜨지 못한다(`src/ledger/ledger.md` "마이그레이션").
+- **장부 판 20까지만 아는 감독 이미지로는 되돌리지 못한다:** 메모의 색인이 든 감독이 한 번 뜨면 켜지 않았어도 장부가 판 21 이상이 되고, 판 20까지만 아는 감독은 `too_new` 로 뜨지 못한다(`src/ledger/ledger.md` "마이그레이션"). 지금 감독이 올리는 판과 되돌릴 수 있는 이미지는 아래 "대화에서 배우기"에 있다.
 
 ### 지난 일 찾기
 
@@ -1106,8 +1107,19 @@ init 컨테이너(`bun src/main/agent-install.ts`, 올리브 이미지)가 역�
 - **지식 글 찾기를 켠 채 첫 읽기 재시도를 도입할 때는 감독을 먼저 올리고, 되돌릴 때는 본체를 먼저 내린다.** 앞 판 감독은 두 번째 규칙 조회에 4초 상한을 적용하지 않는다.
 - **물어 본 세션은 그 뒤 병합된 글을 다음 세션까지 보지 못한다.** 첫 읽기가 있어 대개 그날의 첫 말 뒤에 병합한 글이 그렇다. 세션은 매일 04:00에 바뀐다.
 - **병합된 글을 지우려면** 지우는 PR을 병합한 다음 그 지식 글을 물은 대화의 말에 답장으로 "잊어 줘"라고 한다. **봇의 `FRONT_FORGET`이 켜져 있을 때만 듣는다:** 꺼져 있으면 본체가 지울 수 없다고 답한다. 급하면 감독을 다시 띄운다.
-- **되돌리기:** 장부에 남는 것이 없어 이미지를 앞 판으로 되돌릴 수 있다. 앞 판의 감독은 `OLIVE_KNOWLEDGE`를 읽지 않는다. 본체는 인자부터 뺀다: 이 인자를 모르는 앞 판의 본체는 81로 끝나 뜨지 않는다.
+- **되돌리기:** 지식 글 찾기는 장부에 남기는 것이 없다. 감독 이미지는 장부의 판이 막지 않는 데까지만 되돌린다(아래 "대화에서 배우기"). 이 환경을 모르는 앞 판의 감독은 `OLIVE_KNOWLEDGE`를 읽지 않는다. 본체는 인자부터 뺀다: 이 인자를 모르는 앞 판의 본체는 81로 끝나 뜨지 않는다.
 - **종단 시험:** `test/e2e/diagnosis-roundtrip.test.ts`의 "지식 글 찾기".
+
+### 대화에서 배우기
+
+**이 판의 감독은 새 문장을 배우지 않는다. 이미 저장된 문장을 닫고 지우는 일만 한다.** 저장하는 도구, 찾기의 답, 현관에 주는 답이 없어서 `OLIVE_LEARN` 을 켜도 본체의 도구와 답은 그대로이고, 기동 기록 `learning` 의 세 칸이 모두 `false` 다.
+
+- **저장된 문장의 정리는 스위치와 상관없이 1분마다 돈다.** 근거가 된 말을 취소하거나 잊은 문장과 그 말을 받은 때부터 30일이 된 문장의 글을 지운다. 무엇이 언제 사라지는지는 `src/supervisor/learned/learned.md` 에 있다.
+- **장부 판 21까지만 아는 감독 이미지로는 되돌리지 못한다:** 이 감독이 한 번 뜨면 켜지 않았어도 장부가 판 22가 되고, 판 21까지만 아는 감독은 `too_new` 로 뜨지 못한다(`src/ledger/ledger.md` "마이그레이션"). **되돌릴 이미지는 판 22를 아는 것이어야 한다.**
+- **배우는 이미지에서 이 판으로 되돌리면** 저장된 문장은 더 쓰이지 않는다. 취소, 잊기, 30일은 그대로 지킨다. 병합된 문장의 파일은 남는다: 이 판은 지금 대화가 그 글을 읽었는지 몰라 지워도 되는지 모른다.
+- **병합된 배운 글(`lessons/learned.md`)은 지식 글 찾기에 나오지 않고, 배운 줄이 하나라도 있으면 `unseen` 으로 센다.** 스위치와 상관없다. 병합 뒤에 빼거나 잊은 문장이 그 글에 남아 있을 수 있는데 이 판은 어느 줄을 가려야 하는지 모른다.
+- **번호와 날짜는 장부에 남는다.** 글은 지워도 번호는 지우지 않는다: 늦게 병합된 PR에서 지운 문장이 되살아나지 않게 한다.
+- **`OLIVE_KNOWLEDGE` 만 빼면 감독이 91로 뜨지 않는다.** 둘을 함께 빼거나 `OLIVE_LEARN` 을 먼저 뺀다.
 
 ### 기억해 달라는 말
 
