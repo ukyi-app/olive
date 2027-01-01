@@ -1,0 +1,53 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "accept/learned-fetch",
+  "description": "현관이 배운 문장의 묶음을 묻고, 지워야 하는지 알고 싶은 번호 둘을 ask에 싣는다. 감독의 접수가 닫혀 있어도 받는다(조회)",
+  "base": null,
+  "changed": [],
+  "expect": {
+    "ok": true,
+    "handshake_after": null
+  },
+  "keys": {
+    "front-door": "cqK-EKnZRXCEM4N-LWf6H7lIGdZx_3nV0SfYvleRPGc"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "supervisor",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": false,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {},
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "aaee05e27cf767cb70e0bb01ce19ac79662a4e46afe94eb0d28c6b9dcca84efb",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "front-door",
+      "recipient": "supervisor",
+      "action": "learned_fetch",
+      "request_id": "00000000-0000-4000-8000-000000000110",
+      "nonce": "00000000000000000000000000000110"
+    },
+    "signature": "vTk4550j9kGrAg1N42VGbnT_8Iz3Qsct4aXND2fK-T0QEw8vbmaAgrn0p_2ZVlnluknv204LPXp1khVVRA2IDw",
+    "body": {
+      "rejected": [],
+      "ask": [
+        "00000000-0000-4000-8000-000000000118",
+        "00000000-0000-4000-8000-00000000011a"
+      ]
+    }
+  },
+  "signing_input": "{\"action\":\"learned_fetch\",\"body_digest\":\"aaee05e27cf767cb70e0bb01ce19ac79662a4e46afe94eb0d28c6b9dcca84efb\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"00000000000000000000000000000110\",\"recipient\":\"supervisor\",\"request_id\":\"00000000-0000-4000-8000-000000000110\",\"sender\":\"front-door\"}"
+}

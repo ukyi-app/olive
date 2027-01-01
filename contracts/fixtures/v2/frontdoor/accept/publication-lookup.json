@@ -9,7 +9,7 @@
     "handshake_after": null
   },
   "keys": {
-    "supervisor": "rObqm-3It0i7FHbe259wzSlwS71274ZUCTLAGEgbLXU"
+    "supervisor": "LBjOfYI-pw7AamdpY-zXBg7TzkbLWNeXiP4WY6WJdcA"
   },
   "context": {
     "now": 1795046400000,
@@ -44,7 +44,7 @@
       "request_id": "00000000-0000-4000-8000-000000000066",
       "nonce": "00000000000000000000000000000066"
     },
-    "signature": "NL7fHHby5_WiQRYiAFnvVCqbNxAX8QcA88PRTG_jWmbSgdzhC2UcG5q4UTXjNH2f1iJQRl5qmzBkXVF8jyeXBg",
+    "signature": "hCxsMbqLEvAXA6RkPkwYtychuKU3Uc0l8Oj5BMQL-9Uf0WsKTIxPgh_zSvu3tsdUsskwn7efCVjWeeoFlvwECA",
     "body": {
       "job_id": "00000000-0000-4000-8000-000000000072",
       "action": "publication_candidate",

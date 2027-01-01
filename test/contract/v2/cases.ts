@@ -8,6 +8,7 @@ import { buildCandidateCases } from "./cases-candidates.ts";
 import { buildEffectsCases } from "./cases-effects.ts";
 import { buildInputCases } from "./cases-inputs.ts";
 import { buildKnowledgeCases } from "./cases-knowledge.ts";
+import { buildLearnedCases } from "./cases-learned.ts";
 import { buildObservationCases } from "./cases-observations.ts";
 import { buildPullCases } from "./cases-pulls.ts";
 import { buildSourceCases } from "./cases-sources.ts";
@@ -24,7 +25,7 @@ const HANDSHAKE_REQ = id(0x10);
 const HANDSHAKE_REPLY_REQ = id(0x11);
 
 export function buildCases(keys: Keys): V2Case[] {
-  return [...commonCases(keys), ...buildStopCases(keys), ...buildInputCases(keys), ...buildEffectsCases(keys), ...buildCandidateCases(keys), ...buildObservationCases(keys), ...buildSourceCases(keys), ...buildBaseCases(keys), ...buildPullCases(keys), ...buildKnowledgeCases(keys)];
+  return [...commonCases(keys), ...buildStopCases(keys), ...buildInputCases(keys), ...buildEffectsCases(keys), ...buildCandidateCases(keys), ...buildObservationCases(keys), ...buildSourceCases(keys), ...buildBaseCases(keys), ...buildPullCases(keys), ...buildKnowledgeCases(keys), ...buildLearnedCases(keys)];
 }
 
 function commonCases(keys: Keys): V2Case[] {

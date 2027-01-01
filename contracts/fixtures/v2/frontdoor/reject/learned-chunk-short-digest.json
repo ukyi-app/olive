@@ -1,0 +1,61 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "reject/learned-chunk-short-digest",
+  "description": "묶음의 digest가 63자다. 소문자 16진 64자 전부여야 한다",
+  "base": "accept/learned-chunk",
+  "changed": [
+    "message.body.piece.bundle_digest"
+  ],
+  "expect": {
+    "ok": false,
+    "reason": "body_malformed"
+  },
+  "keys": {
+    "supervisor": "LBjOfYI-pw7AamdpY-zXBg7TzkbLWNeXiP4WY6WJdcA"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "front-door",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": true,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {
+      "00000000-0000-4000-8000-000000000110": {
+        "action": "learned_fetch",
+        "job": null
+      }
+    },
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "8c5d90be38675112f80bb1bf590eed0e35e616ff6fbb80ee0d043ea54684f8ef",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "supervisor",
+      "recipient": "front-door",
+      "action": "learned_chunk",
+      "request_id": "00000000-0000-4000-8000-000000000112",
+      "nonce": "00000000000000000000000000000112"
+    },
+    "signature": "RUw1yITt98a7yrlbjwlUcjEju0flrzYA73guQ1pcmvj2GmqZ260VOSvN5sUjkbg_v1ci8iZCGNg1nPUhEYYbBA",
+    "body": {
+      "in_reply_to": "00000000-0000-4000-8000-000000000110",
+      "piece": {
+        "state": "chunk",
+        "bundle_digest": "52f14e9ce7a2fce86bdaaae1b874a44c9e0b89ea47fb28696b9bd02764f17e2",
+        "chunk_b64url": "eyJ2IjoxLCJsZWRnZXIiOiI1ZTVlNWU1ZTVlNWU1ZTVlNWU1ZTVlNWU1ZTVlNWU1ZTVlNWU1ZTVlNWU1ZTVlNWU1ZTVlNWU1ZTVlNWU1ZTVlIiwibm90ZXMiOlt7Im5vdGVfaWQiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAxMTkiLCJpbnB1dF9qb2JfaWRzIjpbIjAwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDExYyJdLCJzYWlkX2F0IjoxNzk1MDM5MjAwMDAwLCJleHBpcmVzX2F0IjoxNzk3NjMxMjAwMDAwLCJraW5kIjoiZmFjdCIsImdyYWRlIjoiYXJyYW5nZWQiLCJyZXBsYWNlcyI6bnVsbCwic2VudGVuY2UiOiLsmIjsi5wg7JWx7J2AICfspIDruYTrkJDrgpjsmpQ_J-udvOuKlCDsp4jrrLjsl5DripQg8J-fouuhnCDri7XtlZzri6QuIn0seyJub3RlX2lkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMTE4IiwiaW5wdXRfam9iX2lkcyI6WyIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAxMWUiLCIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAxMWQiXSwic2FpZF9hdCI6MTc5NTA0MjgwMDAwMCwiZXhwaXJlc19hdCI6MTc5NzYzNDgwMDAwMCwia2luZCI6InJ1bGUiLCJncmFkZSI6InNhaWQiLCJyZXBsYWNlcyI6InJ1bmJvb2tzL2V4YW1wbGUtYXBwLm1kIiwic2VudGVuY2UiOiLsmIjsi5wg7JWx7J2YIOyVjOumvOydgCAxMOu2hCDrhJjqsowg66mI7LeE7J2EIOuVjOunjCDrs7Trgrjri6QuIn1dLCJlcmFzZSI6WyIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAxMWEiXX0"
+      }
+    }
+  },
+  "signing_input": "{\"action\":\"learned_chunk\",\"body_digest\":\"8c5d90be38675112f80bb1bf590eed0e35e616ff6fbb80ee0d043ea54684f8ef\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"00000000000000000000000000000112\",\"recipient\":\"front-door\",\"request_id\":\"00000000-0000-4000-8000-000000000112\",\"sender\":\"supervisor\"}"
+}

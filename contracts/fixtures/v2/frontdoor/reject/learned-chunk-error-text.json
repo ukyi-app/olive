@@ -1,0 +1,61 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "reject/learned-chunk-error-text",
+  "description": "줄 수 없음에 오류의 글(detail). 원문을 싣는 칸은 없다",
+  "base": "accept/learned-chunk-held",
+  "changed": [
+    "message.body.piece.detail"
+  ],
+  "expect": {
+    "ok": false,
+    "reason": "unknown_field"
+  },
+  "keys": {
+    "supervisor": "LBjOfYI-pw7AamdpY-zXBg7TzkbLWNeXiP4WY6WJdcA"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "front-door",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": true,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {
+      "00000000-0000-4000-8000-000000000110": {
+        "action": "learned_fetch",
+        "job": null
+      }
+    },
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "b31f534a8915dd1bf48a6fca173c146079b343aa3e831201e371ee837973950e",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "supervisor",
+      "recipient": "front-door",
+      "action": "learned_chunk",
+      "request_id": "00000000-0000-4000-8000-000000000114",
+      "nonce": "00000000000000000000000000000114"
+    },
+    "signature": "eu2K2RnT6pArxflWW2Efcpi3Guv4rYvBJAwv0f3nS6M7RYnQJ3lrIX3QvnKl8B-pJwYqN_hFl2FBEiccWxwCCw",
+    "body": {
+      "in_reply_to": "00000000-0000-4000-8000-000000000110",
+      "piece": {
+        "state": "unavailable",
+        "reason": "held",
+        "detail": "ledger is not reconciled"
+      }
+    }
+  },
+  "signing_input": "{\"action\":\"learned_chunk\",\"body_digest\":\"b31f534a8915dd1bf48a6fca173c146079b343aa3e831201e371ee837973950e\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"00000000000000000000000000000114\",\"recipient\":\"front-door\",\"request_id\":\"00000000-0000-4000-8000-000000000114\",\"sender\":\"supervisor\"}"
+}

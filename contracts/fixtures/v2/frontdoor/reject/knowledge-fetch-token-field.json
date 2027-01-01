@@ -11,7 +11,7 @@
     "reason": "forbidden_field"
   },
   "keys": {
-    "supervisor": "rObqm-3It0i7FHbe259wzSlwS71274ZUCTLAGEgbLXU"
+    "supervisor": "LBjOfYI-pw7AamdpY-zXBg7TzkbLWNeXiP4WY6WJdcA"
   },
   "context": {
     "now": 1795046400000,
@@ -42,7 +42,7 @@
       "request_id": "00000000-0000-4000-8000-000000000100",
       "nonce": "00000000000000000000000000000100"
     },
-    "signature": "xcQCttt_Z87SyhgG_jhNwQsfqJZPrq7BpSm4fI8WTIkQ-FKgTlNDRrPtTAdCDxZGfHIYEPZuz0NAu1-F5NrEDg",
+    "signature": "LU_8BfQQuiHgriy9Rx-fluYk3N3bgGGjcaaXS9K0_CtsPg97wIr2kfiaMrnlZ2D9FXOOlqVidtJHwLG4LyPUBA",
     "body": {
       "commit": null,
       "offset": 0,

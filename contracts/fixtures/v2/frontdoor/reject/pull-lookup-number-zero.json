@@ -11,7 +11,7 @@
     "reason": "body_malformed"
   },
   "keys": {
-    "supervisor": "rObqm-3It0i7FHbe259wzSlwS71274ZUCTLAGEgbLXU"
+    "supervisor": "LBjOfYI-pw7AamdpY-zXBg7TzkbLWNeXiP4WY6WJdcA"
   },
   "context": {
     "now": 1795046400000,
@@ -42,7 +42,7 @@
       "request_id": "00000000-0000-4000-8000-0000000000f0",
       "nonce": "000000000000000000000000000000f0"
     },
-    "signature": "LsK6dbxhZEmSpnGxrpQyTG0mR9eCAcB8gcqcGVIEyAcPbSAZpUjt4r2VGLjLbCpQ-l96wVo2RxR4QrNG3wsgBg",
+    "signature": "onDJwEvCJSK_V7ntoVgr4_02kmzMu9WBo9A0G3637FSLxoSdl4gz1VBc4lBua-v8ThV0gm9lr4aPFu8448yMAA",
     "body": {
       "repository": "example-org/example-app",
       "number": 0
