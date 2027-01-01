@@ -6,7 +6,7 @@ import { generateKeyPairSync, getRandomValues } from "node:crypto";
 import { closeSync, constants, existsSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createMcpServer, MODEL_CALL_META, NUDGE, TURN_END, TURN_START } from "../../src/body/mcp.ts";
+import { createMcpServer, MODEL_CALL_META, NUDGE, NUDGE_STARTED, TURN_END, TURN_START } from "../../src/body/mcp.ts";
 import type { BodySwitches } from "../../src/body/config.ts";
 import { podLog, switchesOn } from "../../src/main/body-mcp.ts";
 import { STOP_FAILURE_ERRORS } from "../../src/contract/v1/index.ts";
@@ -679,7 +679,7 @@ test("실패 알림: 모델이 까닭 칸을 쓴 답은 제어에 넘기지 않�
   expect(JSON.stringify([TOOLS, AUTHOR_TOOLS, PUBLISH_TOOLS, withReading(PUBLISH_TOOLS)])).not.toContain("turn_failure");
 });
 
-test("시작 알림의 목적을 끈 본체: 목적이 든 답은 제어에 넘기지 않고 감독이 모르는 칸에 내는 거절을 글자까지 같게 돌려주며 답 호출로 세지 않는다. 켠 본체의 같은 호출은 답으로 센다", async () => {
+test("시작 알림의 목적을 끈 본체: 목적이 든 답은 제어에 넘기지 않고 감독이 모르는 칸에 내는 거절을 글자까지 같게 돌려주며 답 호출로 세지 않는다", async () => {
   const refusedFor = (field: string) => `{"outcome":"refused","tool":"request_reply","reason":"unknown_field","field":"${field}"}`;
   const cases: [Record<string, unknown>, string][] = [
     [{ text: "조사를 시작했어요", purpose: "start" }, "purpose"], [{ text: "답", purpose: "answer" }, "purpose"], [{ text: "답", purpose: null }, "purpose"], [{ purpose: "start" }, "purpose"],
@@ -703,12 +703,62 @@ test("시작 알림의 목적을 끈 본체: 목적이 든 답은 제어에 넘�
     replies: {} as never,
   });
   expect(JSON.stringify((await supervisor.call({}, { text: "답", x: 1, purpose: "start" })).answer)).toBe(refusedFor("x"));
+});
 
-  const on = connector(undefined, { starts: true });
-  await on.submit("p1");
-  await on.model("request_reply", cases[0]![0]);
-  expect(on.calls).toEqual([{ name: "request_reply", args: cases[0]![0] }]);
-  expect(await on.stop("p1")).toEqual({});
+const START_NOTE = { text: "조사를 시작했어요", purpose: "start" };
+const BLOCK_STARTED = { decision: "block", reason: NUDGE_STARTED };
+
+test("시작 알림만 보낸 턴: 게시됐는지 몰라도 결과를 받아 답하라고 한 번만 되돌리고, 답 없이 다시 끝나면 놓아준다. 다음 턴에는 남지 않는다", async () => {
+  expect(NUDGE_STARTED).toContain("worker_result로 받고, 그 답을 purpose 없이 request_reply 도구로 보내라.");
+  expect(NUDGE_STARTED).toContain("그 알림에 이미 답을 담았거나, 이 말이 취소됐거나 기한이 지났으면 더 보내지 말고 끝내라.");
+  for (const reply of [said({ outcome: "ok" }), said({ outcome: "unknown" }), { kind: "error", code: "timeout" }] as const) {
+    const name = JSON.stringify(reply);
+    const c = connector(async () => structuredClone(reply), { starts: true });
+    await c.submit("p1");
+    await c.model("request_reply", START_NOTE);
+    expect(await c.stop("p1"), name).toEqual(BLOCK_STARTED);
+    expect(await c.stop("p1"), name).toEqual({});
+    expect(c.reports, name).toEqual([]);
+    await c.model("request_reply", START_NOTE);
+    expect(await c.stop("p1", true), name).toEqual({});
+    expect(c.reports, name).toEqual([null]);
+    expect(c.logs.at(-1), name).toBe("턴을 놓아준다(답 호출 0번, 되돌린 뒤)");
+    await c.submit("p2");
+    expect(await c.stop("p2"), name).toEqual(BLOCK);
+  }
+});
+
+test("시작 알림을 보낸 턴: 답을 하나라도 보냈으면 차례와 상관없이 되돌리지 않는다", async () => {
+  const answers = [{ text: "답" }, { text: "답", purpose: "answer" }];
+  for (const order of answers.flatMap((answer) => [[START_NOTE, answer], [answer, START_NOTE]])) {
+    const c = connector(undefined, { starts: true });
+    await c.submit("p1");
+    for (const args of order) await c.model("request_reply", args);
+    expect(await c.stop("p1"), JSON.stringify(order)).toEqual({});
+    expect(c.reports).toEqual([null]);
+  }
+});
+
+test("게시 전에 거절된 시작 알림은 보낸 것으로 세지 않는다: 아무것도 보내지 않은 턴처럼 되돌리고, 오류로 끝나면 연결기가 실패 글을 하나 보낸다", async () => {
+  const c = connector(async () => said({ outcome: "refused", tool: "request_reply", reason: "malformed_argument", field: null }), { starts: true });
+  await c.submit("p1");
+  await c.model("request_reply", START_NOTE);
+  expect(await c.stop("p1")).toEqual(BLOCK);
+  await c.fail("p1");
+  expect(c.calls).toEqual([{ name: "request_reply", args: START_NOTE }, LOGIN_FAILED]);
+});
+
+test("시작 알림의 답을 기다리는 동안 턴이 끝나도 한 번 되돌리고, 오류로 끝나면 실패 글은 제어에 맡긴다", async () => {
+  const pending = Promise.withResolvers<ToolReply>();
+  const c = connector(() => pending.promise, { starts: true });
+  await c.submit("p1");
+  const waiting = c.model("request_reply", START_NOTE);
+  expect(await c.stop("p1")).toEqual(BLOCK_STARTED);
+  const ending = c.fail("p1");
+  pending.resolve({ kind: "error", code: "timeout" });
+  await Promise.all([waiting, ending]);
+  expect(c.calls).toEqual([{ name: "request_reply", args: START_NOTE }]);
+  expect(c.reports).toEqual(["authentication_failed"]);
 });
 
 test("실패 알림: 감독의 답이 늦어도 훅에는 바로 답한다", async () => {

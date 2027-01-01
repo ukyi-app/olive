@@ -28,6 +28,8 @@
 //   버린 탓에 끝을 알리지 못한 턴은 제어가 기다린 뒤 까닭 모름으로 다룬다(src/session/input.ts).
 // - TURN_END(Stop): 이번 턴의 답 호출이 0번이고 아직 되돌리지 않았으면 block으로 한 번 되돌린다. 호출은 답을 받은 때가 아니라 온 때 센다:
 //   실패했거나 기다리는 호출도 이미 게시됐을 수 있어 되돌리면 두 번 답한다. 게시 전 거절이 확실한 호출(notPosted)만 그 답을 받은 때 도로 뺀다.
+//   시작 알림(purpose가 start)은 답이 아니라 따로 센다. 그것만 보낸 턴은 결과를 받아 답하라는 글(NUDGE_STARTED)로 되돌린다.
+//   함정: 취소된 말이나 답을 start로 잘못 적은 말도 시작 알림만 보낸 턴으로 보인다. 연결기는 가르지 못해 그때는 그대로 끝내라고 글에 적는다.
 //   되돌린 뒤의 Stop은 stop_hook_active가 참이다(2.1.348 실측). 되돌렸는데 참이 아니면 되돌린 그 훅이 다시 온 것이라 턴의 끝으로 보지 않는다.
 //   함정: 턴 도중에 연결기가 죽으면 Claude Code는 이 훅을 부르며 새로 띄우고(2.1.348 실측), 새 연결기는 앞 호출을 모른다. 그래서 뜬 뒤 턴의
 //   시작도 끝도 보지 못했으면 되돌리지 않는다. 앞 연결기가 되돌린 그 훅이 다시 온 것일 수도 있어 성공으로 알리지도 않는다: 알리면 뒤이은
@@ -36,6 +38,8 @@
 // - TURN_END(StopFailure): Claude Code는 이 훅의 답을 무시하고 그 턴을 다시 하지 않는다. 모델이 답할 수 없으므로, 답 호출이 0번이면 연결기가
 //   request_reply로 정한 글(FAILURE_NOTICES)과 그 오류 이름(noticeArgs)을 보낸다. TURN_START로 시작을 본 턴의 첫 StopFailure에만 보낸다: 시작을 보지 못한 턴은 앞의 답
 //   호출을 모르거나 사람의 입력이 연 턴이 아닐 수 있어, 보내면 한 입력에 글이 둘 나갈 수 있다.
+//   시작 알림을 보낸 턴에는 보내지 않는다: 맡긴 일이 남은 말의 실패 글은 제어가 낸다(src/session/word.ts). 연결기가 먼저 보내면 제어는 내지 않고,
+//   다시 부탁하라거나 GitHub에서 확인하라는 말이 빠진다.
 //   함정: 제어는 호출을 받은 때 마지막으로 넣은 입력에 답을 묶는다. 늦게 보내면 다음 입력의 답이 되므로 이 훅 안에서 바로 보낸다.
 // - 턴이 시작할 때와 끝날 때(놓아준 Stop과 모든 StopFailure, 위의 알리지 않는 Stop은 빼고) 제어에 알린다(TURN_REPORT). 제어는 이것으로
 //   본체에 다음 말을 넣을지, 세션을 새로 열지 정한다(src/session/input.ts, src/session/failed-turns.ts). 함정: 실패를 알리는 글의 답을 받은 뒤에 알린다. 먼저 알리면 제어가 세션을 끝내면서 그 글을 거절할 수 있다.
@@ -74,6 +78,8 @@ export const MODEL_CALL_META = "claudecode/toolUseId";
 const REPLY_TOOL = "request_reply" satisfies ToolName;
 const START_TOOL = "start_worker" satisfies ToolName;
 export const NUDGE = "방금 쓴 글은 사람에게 보이지 않는다. 그 답을 request_reply 도구로 보내라.";
+export const NUDGE_STARTED =
+  "시작 알림은 답이 아니다. 맡긴 일의 결과를 아직 받지 않았으면 worker_result로 받고, 그 답을 purpose 없이 request_reply 도구로 보내라. 그 알림에 이미 답을 담았거나, 이 말이 취소됐거나 기한이 지났으면 더 보내지 말고 끝내라.";
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const isId = (value: unknown): value is Id => typeof value === "string" || (typeof value === "number" && Number.isInteger(value));
@@ -103,14 +109,15 @@ export function createMcpServer(deps: McpDeps) {
   const answer = (id: Id | null, result: unknown) => deps.write(JSON.stringify({ jsonrpc: "2.0", id, result }));
   const error = (id: Id | null, code: number, message: string) => deps.write(JSON.stringify({ jsonrpc: "2.0", id, error: { code, message } }));
 
-  // 이번 턴의 prompt_id(훅이 아직 알리지 않았으면 null), 끝난 턴의 prompt_id, 이번 턴에 온 답 호출 수(게시 전에 거절된 것은 뺀다)와 되돌렸는지.
+  // 이번 턴의 prompt_id(훅이 아직 알리지 않았으면 null), 끝난 턴의 prompt_id, 이번 턴에 온 답 호출 수와 시작 알림 수(게시 전에 거절된 것은 뺀다), 되돌렸는지.
   let turn: string | null = null;
   const ended = new Set<string>();
   // 시작을 보지 못한 채 놓아주고 끝을 알리지 않은 턴. 끝난 턴에 들어 있어도 실패나 되돌린 뒤의 Stop이 오면 그때 알린다.
   let unreported: string | null = null;
-  let marks = { replies: 0, nudged: false };
+  const unmarked = () => ({ replies: 0, starts: 0, nudged: false });
+  let marks = unmarked();
   const clearTurn = () => {
-    marks = { replies: 0, nudged: false };
+    marks = unmarked();
   };
   // 줄 서 있던 입력의 턴은 TURN_START 없이 이어서 시작한다. 그래서 끝날 때 지우고, 다음 턴의 id는 처음 온 훅에서 안다.
   const endTurn = (prompt: string) => {
@@ -122,6 +129,8 @@ export function createMcpServer(deps: McpDeps) {
 
   // 이번 턴의 앞부분을 이 연결기가 보지 못했다(턴 도중에 떴거나 첫 TURN_START가 닿지 않았다). 앞의 답 호출이 있었는지 모른다.
   const blind = () => turn === null && ended.size === 0;
+  // 함정: 턴 끝의 줄은 homelab의 Vector(platform/observability/stack/vector/vector.yaml의 olive_turns)가 글자 그대로 읽어 경보로 바꾼다.
+  // 시작 알림 수를 더하면 그 턴의 실패와 복구가 조용히 버려지므로 되돌리는 줄에만 적는다.
   const counted = (unseen: boolean) => (unseen ? `턴의 시작을 보지 못해 앞의 답 호출은 모름, 본 답 호출 ${marks.replies}번` : `답 호출 ${marks.replies}번`);
 
   // 훅의 답은 글 하나의 JSON이다. 빈 객체는 "그대로 간다"이다.
@@ -158,7 +167,7 @@ export function createMcpServer(deps: McpDeps) {
     if (late) unreported = null;
     if (error !== null) {
       deps.log(`턴이 오류로 끝났다(StopFailure ${known ?? "모르는 이름"}, ${counted(unseen)})`);
-      const unanswered = mine && !late && turn === prompt && marks.replies === 0;
+      const unanswered = mine && !late && turn === prompt && marks.replies === 0 && marks.starts === 0;
       if (mine) endTurn(prompt);
       if (unanswered) deps.log("답 없이 끝난 턴이라 실패를 알리는 글을 보낸다");
       const sent = unanswered ? forward(REPLY_TOOL, noticeArgs(FAILURE_NOTICES[FAILURE_KINDS[error]], error)) : null;
@@ -174,8 +183,9 @@ export function createMcpServer(deps: McpDeps) {
     if (marks.replies === 0 && !active && !blind()) {
       marks.nudged = true;
       turn = prompt;
-      deps.log("답 호출 없이 턴이 끝나 한 번 되돌린다");
-      return hookAnswer(id, { decision: "block", reason: NUDGE });
+      const started = marks.starts > 0;
+      deps.log(`${started ? "시작 알림만 보내고 " : ""}답 호출 없이 턴이 끝나 한 번 되돌린다`);
+      return hookAnswer(id, { decision: "block", reason: started ? NUDGE_STARTED : NUDGE });
     }
     deps.log(`턴을 놓아준다(${counted(unseen)}${active ? ", 되돌린 뒤" : ""}${unseen && !active ? ", 끝은 알리지 않는다" : ""})`);
     if (mine) endTurn(prompt);
@@ -220,9 +230,11 @@ export function createMcpServer(deps: McpDeps) {
       return error(id, RPC.params, "unknown tool");
     }
     // 답이 온 때는 다른 턴일 수 있어, 센 턴의 표시를 쥐고 그것만 고친다.
-    const asked = name === REPLY_TOOL ? marks : { replies: 0 };
-    asked.replies += 1;
-    const uncount = () => void (asked.replies -= 1);
+    const asked = name === REPLY_TOOL ? marks : unmarked();
+    // 끈 본체가 목적을 적은 호출은 아래에서 거절하며 도로 뺀다.
+    const kind = isRecord(args) && args.purpose === "start" ? "starts" : "replies";
+    asked[kind] += 1;
+    const uncount = () => void (asked[kind] -= 1);
     if (!isRecord(args)) {
       uncount();
       deps.log(`도구 ${name}: 인자가 객체가 아니다`);
