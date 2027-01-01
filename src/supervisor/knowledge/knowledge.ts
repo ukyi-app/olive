@@ -71,6 +71,7 @@ export interface Knowledge {
   // 그때까지 읽지 못했으면 읽기를 둔 채 null이다. briefMs는 읽기 자체의 예산을 줄이지 않는다.
   choose(session: SessionKey, roomMs: number, briefMs?: number): Promise<Chosen | null>;
   // 지금의 main을 따로 읽는다. 어느 세션의 판도 아니라서 choose의 답과 앞 판을 바꾸지 않고, 세션의 읽기와 서로 이어받지 않는다. 읽지 못했으면 null이다.
+  // 도는 읽기가 있으면 끝난 뒤에 묻고, 그 사이에 세션이 물으면 세션의 읽기가 이것이 끝나기를 기다린다. 기다려도 첫 물음의 상한은 그대로다.
   // 기록은 남기지 않는다: knowledge_read는 세션이 물은 결과다.
   latest(): Promise<Edition | null>;
   // 읽던 것을 버리고 더 읽지 않는다.
@@ -129,6 +130,8 @@ export function createKnowledge(deps: KnowledgeDeps): Knowledge {
   let reading: { readonly key: string; readonly work: Promise<Chosen | null>; readonly stop: AbortController } | null = null;
   // 마지막으로 물은 세션. 그 세션의 첫 물음인지 가른다.
   let asked: string | null = null;
+  // 어느 세션의 것도 아닌 읽기. 현관은 지식 글 물음을 한 번에 하나만 처리하고 겹친 물음에는 답하지 않아, 세션의 읽기와 차례로 묻는다.
+  let apart: Promise<unknown> | null = null;
   let ended = false;
   const ending = new AbortController();
 
@@ -216,7 +219,8 @@ export function createKnowledge(deps: KnowledgeDeps): Knowledge {
 
   async function read(key: string, budgetMs: number, signal: AbortSignal): Promise<Chosen | null> {
     const from = deps.elapsed();
-    const result = await fetched(from + budgetMs, signal);
+    if (apart !== null) await apart;
+    const result = signal.aborted ? "cancelled" : await fetched(from + budgetMs, signal);
     // 읽기가 끝나고 여기서 이어지는 사이에도 새 세션이 이 읽기를 버릴 수 있다.
     const got = signal.aborted ? "cancelled" : result;
     const tookMs = Math.round(deps.elapsed() - from);
@@ -267,8 +271,12 @@ export function createKnowledge(deps: KnowledgeDeps): Knowledge {
       return within(readingFor(key, Math.min(KNOWLEDGE_BUDGET_MS, roomMs)), waitMs);
     },
     async latest() {
+      while (reading !== null || apart !== null) await (reading?.work ?? apart);
       if (ended) return null;
-      const got = await fetched(deps.elapsed() + KNOWLEDGE_BUDGET_MS, ending.signal).catch(() => null);
+      const work = fetched(deps.elapsed() + KNOWLEDGE_BUDGET_MS, ending.signal).catch(() => null);
+      apart = work;
+      const got = await work;
+      apart = null;
       return ending.signal.aborted || got === null || typeof got === "string" ? null : got.edition;
     },
     stop() {
