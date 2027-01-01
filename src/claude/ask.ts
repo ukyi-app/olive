@@ -3,10 +3,10 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { BUILTIN_PLUGINS } from "../author/claude-settings.ts";
-import { CLAUDE_PATH, CREDENTIAL_ENV } from "../body/config.ts";
 import { tokensOfBytes } from "../diagnosis/limits.ts";
 import { relayUrlFrom } from "../diagnosis/settings.ts";
 import { AskStream, type Failure, type StreamEnd } from "./ask-stream.ts";
+import { CLAUDE_PATH, CREDENTIAL_ENV } from "./env.ts";
 import type { OnUsage } from "./role-usage.ts";
 import { CLAUDE_VERSION } from "./version.ts";
 

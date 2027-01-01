@@ -4,6 +4,7 @@ import { isAbsolute } from "node:path";
 import { TARGET_NAMES, TARGETS } from "../author/request.ts";
 import { READ_TARGET_NAMES, READ_TARGETS } from "../reader/targets.ts";
 import { ASK_FORGET_TOOL } from "../session/tool-wire.ts";
+import { RESULT_MARKS, THREAD_RECORD } from "./marks.ts";
 
 // 본체에 켠 일. 지시, 도구 목록, 연결기가 거절하는 부탁이 모두 이 값을 따른다. 없는 칸은 꺼진 것이다.
 // 감독의 배정과 함께 켠다: 본체만 켜면 맡길 수 있다고 말하고 늘 거절당한다.
@@ -60,10 +61,9 @@ export const NO_RESEND_ERRORS = ["timeout", "supervisor_unavailable", "control_u
 export const REPLY_SHORTEN_CHARS = 5000;
 // 진단 답의 목표 글자 수. Discord 글 하나의 상한(2,000자)에 들고, 휴대폰 한 화면에서 읽히는 길이다. 코드는 재지 않는다.
 export const DIAGNOSIS_ANSWER_CHARS = 600;
-// 진단을 맡길 때의 역할과 목적, 그리고 감독이 결과의 본문 대신 또는 끝에 넣는 글. 감독 코드의 사본이다: 본체 실행 파일에 감독 코드를 넣지 않는다.
-// 원천은 src/supervisor/runtime/diagnosis-assign.ts와 src/supervisor/scheduler/result-release.ts이고 test/body/init.test.ts가 대조한다.
+// 진단을 맡길 때의 역할과 목적. 감독 코드의 사본이다: 본체 실행 파일에 감독 코드를 넣지 않는다.
+// 원천은 src/supervisor/runtime/diagnosis-assign.ts이고 test/body/init.test.ts가 대조한다.
 export const DIAGNOSIS = { role: "diagnosis", purpose: "diagnose" } as const;
-export const RESULT_MARKS = { withheld: "비밀로 보이는 글이 있어 내주지 않음", cut: "…[뒤가 잘림]", masked: "[masked:" } as const;
 // 부탁은 받았지만 맡을 작업자가 없다는 답(workers 칸)과, 아직 아무도 맡지 않은 단계(phase 칸). 단계가 이것일 때만 부탁을 거둔다: worker_result는 배정을
 // 기다리는 것과 도는 것을 똑같이 result_not_ready로 답하므로, 단계를 보지 않고 거두면 늦게 붙은 작업자가 하던 조사를 버린다.
 // 원천은 src/supervisor/scheduler/tools.ts의 ATTACHED_WORKERS와 PHASES이고 같은 시험이 대조한다.
@@ -124,10 +124,6 @@ export const CHANGE_ASK_MAX = 60;
 // 리뷰의 결과를 묻는 횟수의 상한. 배정의 기한(review-assign.ts의 REVIEW_DEADLINE_MIN_MS보다 길다)에 앞 작업을 기다리는 몫을 더한 만큼이다.
 export const REVIEW_ASK_MAX = 40;
 const named = (names: readonly string[]) => names.map((name) => `\`${name}\``).join(", ");
-// 현관(봇)이 붙이는 앞 대화 기록의 글자. 봇이 만든다. 입력 자료 v1은 기록을 quoted 앞쪽에 실어 본체가 이 글자로만 알아보고, v2는 record 칸에
-// 싣는다. 꼴의 설명은 src/contract/v2.md의 "현관 기록"이고, 봇과 함께 쓰는 표본(contracts/fixtures/thread-context/samples.json)을
-// test/body/thread-context.test.ts가 이 값과 대조한다.
-export const THREAD_RECORD = { mark: "[현관 기록", noReplies: "(올리브의 답은 붙이지 않음)", unread: "(앞 대화를 읽지 못함)", unconfirmed: "(답을 확인하지 못함)" } as const;
 
 // Claude의 시스템 프롬프트 끝에 붙는 지시. Claude Code의 기본 시스템 프롬프트는 도구 밖의 글이 터미널에서 사용자에게 보인다고 알려 주는데,
 // 본체의 화면은 중계 터미널에만 있고 사람에게 가는 길은 request_reply 하나다. 이 지시가 없으면 모델이 글로만 답하고 턴을 끝낼 수 있다.
@@ -592,37 +588,6 @@ export function claudeFirstRunState(work: string) {
 
 // Claude의 화면 크기(고정, 설계 2.1의 중계 터미널 200×50).
 export const PTY_SIZE = { cols: 200, rows: 50 } as const;
-
-// Claude에 주는 PATH와 자격 환경 이름. 다른 인증 변수(API 키 등)는 OAuth보다 앞설 수 있어 넣지 않는다.
-export const CLAUDE_PATH = "/usr/local/bin:/usr/bin:/bin";
-export const CREDENTIAL_ENV = "CLAUDE_CODE_OAUTH_TOKEN";
-
-// 세션 ns의 바깥 길인 출구 프록시(CONNECT). 이름은 차트가 본체 컨테이너에 주는 그대로다(homelab session-deployment.yaml의 body env).
-// Claude Code는 https_proxy, HTTPS_PROXY, http_proxy, HTTP_PROXY 차례로 처음 있는 값을 쓴다(code.claude.com/docs/en/network-config).
-// Claude의 환경은 새로 만들어 다른 꼴이 섞이지 않으므로 이 이름 하나로 된다. NO_PROXY는 넘기지 않는다: 본체 쪽 연결은 경로 유닉스
-// 소켓(자격·중계·도구)과 MCP 연결기의 stdio뿐이고, Claude Code는 루프백 WebSocket을 프록시로 보내지 않는다(같은 문서).
-export const PROXY_ENV = "HTTPS_PROXY";
-
-// 출구 프록시 값을 읽은 결과. absent는 이름이 없음(Claude에 넘기지 않는다), refused는 꼴이 틀림(본체 init이 81로 끝난다).
-// 값은 로그에 남기지 않는다: 틀린 값에는 자격이 들어 있을 수 있다.
-export type BodyProxy =
-  | { readonly kind: "absent" }
-  | { readonly kind: "set"; readonly url: string }
-  | { readonly kind: "refused"; readonly problem: "unparsable" | "scheme" | "credentials" | "path" };
-
-// 받는 꼴: http://<호스트>:<포트> 하나(차트의 olive.sessionEgress.proxyURL). 자격(user:pass@)·경로·질의·조각이 있으면 거절한다.
-// Claude에는 검사한 그 값을 URL 파서로 다시 맞춘 꼴(http://<호스트>[:<포트>])로 넘긴다.
-export function bodyProxyFromEnv(env: Readonly<Record<string, string | undefined>>): BodyProxy {
-  const raw = env[PROXY_ENV];
-  if (raw === undefined) return { kind: "absent" };
-  // 함정: URL 파서는 앞뒤 공백·탭·줄바꿈을 지우고 읽는다. 공백·제어 문자가 든 값은 파싱 전에 거절한다.
-  if (!/^[\x21-\x7e]+$/.test(raw) || !URL.canParse(raw)) return { kind: "refused", problem: "unparsable" };
-  const url = new URL(raw);
-  if (url.protocol !== "http:" || url.hostname === "") return { kind: "refused", problem: "scheme" };
-  if (url.username !== "" || url.password !== "" || raw.includes("@")) return { kind: "refused", problem: "credentials" };
-  if (url.pathname !== "/" || url.search !== "" || url.hash !== "" || raw.includes("?") || raw.includes("#")) return { kind: "refused", problem: "path" };
-  return { kind: "set", url: `${url.protocol}//${url.host}` };
-}
 
 // 기다림의 고정 값.
 // - pollMs: 자격·중계 소켓이 생겼는지 다시 보는 간격.

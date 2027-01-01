@@ -2,7 +2,7 @@
 // Claude를 PTY에서 그 값의 환경으로 띄워 PTY와 중계의 바이트를 잇는다. SIGTERM이면 Claude를 끝내고 5초 안에 끝난다(J3).
 //
 // - 실행 이름: 중계 폴더에서 자격 소켓이 있는 실행 폴더(RUN_NAME) 하나를 찾는다. 둘 이상이면 고르지 않고 끝난다.
-// - Claude의 환경은 고정 값과 자격(CREDENTIAL_ENV), 진입점이 검사한 출구 프록시(PROXY_ENV, config.ts)뿐이다. 이 프로세스의 다른 환경은 넘기지 않는다.
+// - Claude의 환경은 고정 값과 자격(CREDENTIAL_ENV), 진입점이 검사한 출구 프록시(PROXY_ENV, src/claude/env.ts)뿐이다. 이 프로세스의 다른 환경은 넘기지 않는다.
 // - 자격 값은 메모리·소켓·Claude의 환경(CREDENTIAL_ENV)에만 있다. 디스크·로그·이 프로세스의 argv·환경에 두지 않고, 띄운 뒤 받은 배열을
 //   0으로 채운다. 로그에는 단계와 결과 이름만 남긴다.
 // - 중계가 끊겨도 Claude를 끝내지 않고 다시 붙지도 않는다. 끊김은 제어 쪽이 보고한다(relay_lost, SE4). Claude가 스스로 끝나면
@@ -14,11 +14,12 @@
 //   다음 실행이 다시 지운다.
 import { mkdir, readdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { CLAUDE_PATH, CREDENTIAL_ENV, PROXY_ENV } from "../claude/env.ts";
 import type { PeerOf } from "../session/credential-socket.ts";
 import { CREDENTIAL_SOCKET, RELAY_SOCKET, RUN_NAME } from "../session/relay-layout.ts";
 import { BODY_EXIT, type BodyExitCode } from "./exit.ts";
 import { type AUTH_WATCH, watchAuth } from "./auth-watch.ts";
-import { AUTH_LOG_FILE, CLAUDE_PATH, CLAUDE_STATE_FILE, CREDENTIAL_ENV, PROXY_ENV, PTY_SIZE, claudeArgvFor, claudeFirstRunState, type BodySettings } from "./config.ts";
+import { AUTH_LOG_FILE, CLAUDE_STATE_FILE, PTY_SIZE, claudeArgvFor, claudeFirstRunState, type BodySettings } from "./config.ts";
 import { type ConnectorWatchOptions, findConnector, lookAtConnector, watchConnector } from "./connector.ts";
 import { type BodyProgram, spawnProgram } from "./program.ts";
 import { attachRelay, receiveCredential, type Relay } from "./socket.ts";

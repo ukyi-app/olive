@@ -1,7 +1,8 @@
 // 입력 자료 v1과 v2(src/contract/v2.md의 "B-F05")를 감독의 원문 검사와 본체가 보는 글에 대조한다. 표본은 봇 저장소가 사본으로 두고 제가 만든
 // 바이트와 견준다. 모델이 지시를 따르는지는 여기서 보지 못한다.
 import { expect, test } from "bun:test";
-import { BODY_INSTRUCTION, THREAD_RECORD } from "../../src/body/config.ts";
+import { BODY_INSTRUCTION } from "../../src/body/config.ts";
+import { THREAD_RECORD } from "../../src/body/marks.ts";
 import { SOURCE_MAX_BYTES, SOURCE_QUOTED_MAX } from "../../src/contract/v2/limits.ts";
 import { isInputContent, sourceDigestOf } from "../../src/contract/v2/sources.ts";
 import { sendRequest } from "../../src/session/body-port.ts";
