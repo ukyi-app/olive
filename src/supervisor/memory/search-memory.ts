@@ -57,8 +57,7 @@ export const SEARCH_LIMITS = {
   // 답 하나에 싣는 표시(marked)의 수.
   marked: 20,
 } as const;
-// 표시 하나가 차지할 수 있는 바이트와, 칸의 이름처럼 글이 아닌 것의 바이트. 넉넉히 잡은 값이다.
-const MARK_BYTES = 600;
+// 칸의 이름처럼 글이 아닌 것의 바이트. 넉넉히 잡은 값이다.
 const FRAME_BYTES = 2_000;
 // 도구의 답은 세션 실행기의 기다림(src/session/tools.ts의 TOOL_WAIT_MS) 안에 닿아야 한다. 이미 쓴 시간이 길면 그만큼 덜 찾는다.
 export const SEARCH_ANSWER_BY_MS = 50_000;
@@ -325,7 +324,13 @@ function knowledgeAnswer({ edition, stale }: Chosen, { words, limit }: Query, vi
     : files.filter(({ path }) => path === KNOWLEDGE_INDEX);
   let left = view === null ? SEARCH_LIMITS.answerChars : SEARCH_LIMITS.learnedAnswerChars - view.learned.reduce((sum, note) => sum + charsOf(note), 0);
   // 글자가 상한 안이어도 JSON으로 적으면 도구의 답 하나가 나를 수 있는 바이트를 넘을 수 있다. 넘은 답은 통째로 버려진다(dispatch/tool-calls.ts). view가 없는 답은 글자 상한만으로 그 안이다.
-  let room = view === null ? Number.POSITIVE_INFINITY : VALUE_MAX_BYTES - FRAME_BYTES - SEARCH_LIMITS.marked * MARK_BYTES - bytesOf(view.learned);
+  // 어느 표시가 실릴지는 글을 고른 뒤에 정해진다. 큰 것부터 상한의 수만큼 잡으면 어느 것이 실려도 그 안이다.
+  const markBytes = (view?.marked ?? [])
+    .map((mark) => bytesOf(mark) + 1)
+    .toSorted((a, b) => b - a)
+    .slice(0, SEARCH_LIMITS.marked)
+    .reduce((sum, size) => sum + size, 0);
+  let room = view === null ? Number.POSITIVE_INFINITY : VALUE_MAX_BYTES - FRAME_BYTES - markBytes - bytesOf(view.learned);
   const take = (size: number, item: unknown): boolean => {
     const bytes = bytesOf(item) + 1;
     if (size > left || bytes > room) return false;
@@ -535,8 +540,7 @@ export function createSearchMemory(deps: SearchMemoryDeps): SearchMemory {
     if ("outcome" in still) return still;
     if (chosen === null) return UNKNOWN;
     if (deps.learned === undefined) return knowledgeAnswer(chosen, query, null);
-    const now = nowAt();
-    const view = now === null ? null : deps.learned.view(chosen, facts.runId, now);
+    const view = deps.learned.view(chosen, facts.runId, nowAt);
     // 가릴 줄과 다르게 말한 글을 모르는 채 글을 내주지 않는다.
     return view === null ? UNKNOWN : knowledgeAnswer(chosen, query, view);
   }

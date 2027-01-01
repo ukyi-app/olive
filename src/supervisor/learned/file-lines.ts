@@ -6,16 +6,14 @@ const LINE =
 // 정규식의 점이 받는 것 가운데 문장에 있으면 안 되는 것. 주석 표시가 있으면 두 줄이 붙은 것일 수 있다: 그대로 읽으면 앞 문장의 번호를 잃어 가리지 못한다.
 const UNFIT = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]|<!--|-->/;
 
-// Date는 2월 30일을 3월로 넘긴다. 다시 적어 견준다.
+// Date는 2월 30일을 3월로 넘긴다. 다시 적어 견준다. 0년은 Date에는 있지만 지식 저장소의 검사(파이썬의 date)에는 없다.
 const onCalendar = (day: string): boolean => {
   const at = Date.parse(`${day}T00:00:00Z`);
-  return !Number.isNaN(at) && new Date(at).toISOString().startsWith(day);
+  return !day.startsWith("0000-") && !Number.isNaN(at) && new Date(at).toISOString().startsWith(day);
 };
 
 // 번호마다의 문장. 한 줄이라도 어긋나면 null이다: 번호를 읽지 못한 줄이 있으면 그 줄을 가릴 수도, 어느 번호가 없다고 말할 수도 없다.
 export function sentencesIn(text: string): ReadonlyMap<string, string> | null {
-  // 문장이 없으면 머리 글의 마지막 빈 줄이 글의 끝과 겹쳐 지워질 수 있다.
-  if (text.trimEnd() === TOP.trimEnd()) return new Map();
   if (!text.startsWith(TOP)) return null;
   const lines = text.slice(TOP.length).split("\n");
   // 마지막 줄의 줄바꿈이 없으면 봇이 더하는 줄이 거기에 붙는다.

@@ -43,7 +43,7 @@ function world(words = 3) {
     edition: { commit: commitOf(id()), files: [DISK, ...(lines === null ? [] : [{ path: LEARNED_PAGE, text: typeof lines === "string" ? lines : pageOf(...lines) }])], leftOut },
     stale,
   });
-  const view = (chosen: Chosen, by = answers) => by.search.view(chosen, RUN, state.now);
+  const view = (chosen: Chosen, by = answers, nowAt: () => number | null = () => state.now) => by.search.view(chosen, RUN, nowAt);
   return { dir, state, ledger, files, served, logs, make, answers, edition, view, talk: t, save: (over?: Parameters<typeof save>[3], sentence?: string) => save(ledger, files, t, over, sentence), row: (noteId: string) => rowOf(ledger, noteId) };
 }
 const ids = (view: { learned: readonly { note_id: string }[] } | null) => view!.learned.map(({ note_id }) => note_id).sort();
@@ -87,9 +87,21 @@ test("다르게 말한 글은 그 글의 지문이 같은 동안만 표시하고
   const seen = (chosen = w.edition(null)) => [w.view(chosen)!.marked, w.view(chosen)!.files[0]!.disputed];
   const shown = (by: string) => [[{ target: DISK.path, by, said_on: "2027-01-15" }], true];
   expect(seen()).toEqual(shown(newer));
-  must(w.ledger.closeLearned({ noteIds: [older, newer], cause: "rejected", now: AT }));
+  // 표시가 남은 문장은 거절되거나 기한이 지나도 장부의 색인에 남는다. 정리가 파일을 지운 뒤에도 못 본 것으로 세지 않는다.
+  const corrected = () => {
+    const view = w.view(w.edition(null))!;
+    return [ids(view).filter((noteId) => noteId === older || noteId === newer), view.notShown];
+  };
+  expect(corrected()).toEqual([[older, newer].sort(), 0]);
   w.state.now = EXPIRED;
-  expect(seen()).toEqual(shown(newer));
+  expect(corrected()).toEqual([[], 0]);
+  w.state.now = AT;
+  must(w.ledger.closeLearned({ noteIds: [older, newer], cause: "rejected", now: AT }));
+  expect(corrected()).toEqual([[], 0]);
+  for (const noteId of [older, newer]) expect(w.files.remove(noteId)).toBe(true);
+  expect(corrected()).toEqual([[], 0]);
+  w.state.now = EXPIRED;
+  expect([seen(), corrected()]).toEqual([shown(newer), [[], 0]]);
   const fixed = w.edition(null);
   expect(seen({ ...fixed, edition: { ...fixed.edition, files: [{ ...DISK, text: "고친 디스크 절차" }] } })).toEqual([[], false]);
   must(w.ledger.unmarkLearned({ noteId: newer }));
@@ -143,6 +155,33 @@ test("병합됐던 문장이 새 판에 없으면 닫고 그 답부터 내주지
   const view = w.view(w.edition([]))!;
   expect([ids(view), view.files[0]!.disputed, w.row(gone)]).toEqual([[waiting], false, { closedAt: AT, closedCause: "dropped", replaces: null, replacesDigest: null }]);
   expect(w.logs).toEqual([["learned_count", { event: "merged" }], ["learned_page", { result: "malformed" }], ["learned_count", { event: "dropped" }]]);
+});
+
+test("머리 뒤의 여분 빈 줄은 삭제의 근거가 아니다", () => {
+  const w = world();
+  const gone = w.save();
+  w.view(w.edition([[gone, SENTENCE]]));
+  expect(pageIn(w.view(w.edition(`${pageOf()}\n`)))).toBeUndefined();
+  expect(w.row(gone)!.closedAt).toBeNull();
+});
+
+test("읽는 사이에 기한이 지난 문장은 답에도 내준 것에도 없고 못 본 것으로도 세지 않는다. 표시와 병합된 문장은 남는다. 끝의 시각을 읽지 못하면 모름이다", () => {
+  const w = world();
+  const [merged, waiting] = [w.save({}, "병합된 문장"), w.save({ replaces: DISK.path, replacesDigest: digest(DISK.text) })];
+  const old = w.edition([]);
+  w.view(old);
+  w.view(w.edition([[merged, "병합된 문장"]]));
+  // 첫 물음은 기한의 1밀리초 전이고 그 뒤는 정각이다.
+  const passing = (late: number | null) => {
+    const times = [EXPIRED - 1];
+    return () => times.pop() ?? late;
+  };
+  w.served.length = 0;
+  expect(ids(w.view(old, w.answers, passing(EXPIRED - 1)))).toEqual([merged, waiting].sort());
+  const view = w.view(old, w.answers, passing(EXPIRED))!;
+  expect([ids(view), view.notShown, view.marked.map(({ by }) => by), view.files[0]!.disputed]).toEqual([[merged], 0, [waiting], true]);
+  expect(w.view(old, w.answers, passing(null))).toBeNull();
+  expect(w.served.map(([, noteIds]) => [...noteIds].sort())).toEqual([[merged, waiting].sort(), [merged]]);
 });
 
 test("꼴이 틀린 글은 통째로 빼고, 거기 있을 수 있는 병합된 문장을 따로 싣지 않는다. 기다리는 문장은 그대로 나간다", () => {

@@ -29,6 +29,7 @@ test("한 줄이라도 꼴이 다르면 글 전체를 읽지 않는다", () => {
   const bad: Record<string, string> = {
     "번호 없는 줄": "- 손으로 더한 줄\n",
     "빈 줄": "\n",
+    "0년": line("가", { day: "0000-01-01" }),
     "빈 문장": line(""),
     "201자": line("가".repeat(201)),
     "모르는 종류": line("가", { kind: "소문" }),
@@ -46,5 +47,6 @@ test("한 줄이라도 꼴이 다르면 글 전체를 읽지 않는다", () => {
     "끝 줄바꿈 없음": line("가").trimEnd(),
   };
   for (const [name, text] of Object.entries(bad)) expect([name, sentencesIn(TOP + good + text)]).toEqual([name, null]);
-  for (const text of ["", TOP.replace("배운 것", "배운것") + good, good, `\ufeff${SAMPLE}`]) expect(sentencesIn(text)).toBeNull();
+  // 문장이 하나도 없어도 머리 뒤의 여분은 틀린 꼴이다. 빈 글로 읽으면 병합된 문장이 모두 지워진 것이 된다.
+  for (const text of [`${TOP}\n`, `${TOP}  `, TOP.trimEnd(), "", TOP.replace("배운 것", "배운것") + good, good, `\ufeff${SAMPLE}`]) expect(sentencesIn(text)).toBeNull();
 });

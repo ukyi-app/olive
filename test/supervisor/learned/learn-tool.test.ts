@@ -589,7 +589,7 @@ test("병합된 배운 글의 줄은 지식 저장소의 꼴만 읽는다. 한 �
   const [a, b] = ["3f2b8c1e-5a47-4c0d-9b1e-7d2a6f4e8c90", "a1c4e7f0-2b3d-4e5f-8a9b-0c1d2e3f4a5b"];
   const lines = [`- 크론잡은 5분 늦게 시작해도 정상이다. (운영 규칙, 관리자의 말, 2027-01-01) <!-- ${a} -->`, `- 온실 알림은 습도가 90%를 넘을 때만 알린다. (운영 규칙, 관리자의 말, 2027-01-02, 고칠 글: runbooks/greenhouse.md) <!-- ${b} -->`];
   expect(sentencesIn(`${HEAD}${lines.join("\n")}\n`)).toEqual(new Map([[a, "크론잡은 5분 늦게 시작해도 정상이다."], [b, "온실 알림은 습도가 90%를 넘을 때만 알린다."]]));
-  for (const empty of [HEAD, HEAD.trimEnd(), `${HEAD.trimEnd()}\n`]) expect(sentencesIn(empty)).toEqual(new Map());
-  const bad = ["", lines.join("\n"), `${HEAD}${lines[0]}\n\n${lines[1]}`, `${HEAD}${lines[0]}\n${lines[0]}`, `${HEAD}- 번호가 없다 (사실, 관리자의 말, 2027-01-01)`, `${HEAD}${lines[0]} `, HEAD.replace("아침", "저녁"), `${HEAD}${lines[0]!.replace("운영 규칙", "소문")}`];
+  expect(sentencesIn(HEAD)).toEqual(new Map());
+  const bad = ["", HEAD.trimEnd(), `${HEAD.trimEnd()}\n`, lines.join("\n"), `${HEAD}${lines[0]}\n\n${lines[1]}`, `${HEAD}${lines[0]}\n${lines[0]}`, `${HEAD}- 번호가 없다 (사실, 관리자의 말, 2027-01-01)`, `${HEAD}${lines[0]} `, HEAD.replace("아침", "저녁"), `${HEAD}${lines[0]!.replace("운영 규칙", "소문")}`];
   for (const text of bad) expect(sentencesIn(text), text).toBeNull();
 });

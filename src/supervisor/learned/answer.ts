@@ -41,8 +41,8 @@ export interface LearnedView {
 }
 export interface LearnedSearch {
   // null이면 장부를 읽지 못했거나 사본의 대조를 기다린다(held). 부르는 쪽은 답 전체를 모름으로 한다: 가릴 것을 모르는 채 내주면 안 된다.
-  // now는 그 찾기의 시계가 낸 시각이다. 낱말에 맞지 않아 답에 실리지 않을 배운 글의 줄도 그 실행에 내준 것으로 적는다. 부른 뒤 답까지 쉬지 않는다.
-  view(chosen: Chosen, runId: string, now: number): LearnedView | null;
+  // nowAt은 그 찾기의 시계다. 시각을 읽지 못해도 null이다. 낱말에 맞지 않아 답에 실리지 않을 배운 글의 줄도 그 실행에 내준 것으로 적는다. 부른 뒤 답까지 쉬지 않는다.
+  view(chosen: Chosen, runId: string, nowAt: () => number | null): LearnedView | null;
 }
 
 export interface LearnedAnswers {
@@ -87,7 +87,9 @@ export function createLearnedSearch({ ledger, files, log, serve }: LearnedPorts 
     }
   }
 
-  function view({ edition, stale }: Chosen, runId: string, now: number): LearnedView | null {
+  function view({ edition, stale }: Chosen, runId: string, nowAt: () => number | null): LearnedView | null {
+    const now = nowAt();
+    if (now === null) return null;
     const index = ledger.peekLearned({ now });
     if (!index.known || index.value.held) return null;
 
@@ -124,7 +126,7 @@ export function createLearnedSearch({ ledger, files, log, serve }: LearnedPorts 
       marks.set(entry.replaces, { target: entry.replaces, by: entry.noteId, said_on: koreanDay(entry.saidAt) });
     }
 
-    const learned: FoundLearned[] = [];
+    const picked: { readonly entry: LearnedEntry; readonly note: FoundLearned }[] = [];
     let notShown = 0;
     let left = LEARNED_CHARS;
     for (const entry of entries) {
@@ -141,8 +143,12 @@ export function createLearnedSearch({ ledger, files, log, serve }: LearnedPorts 
         continue;
       }
       left -= size;
-      learned.push({ label: isMerged ? MERGED_LABEL : WAITING_LABEL, note_id: noteId, said_on: koreanDay(saidAt), kind, replaces, sentence });
+      picked.push({ entry, note: { label: isMerged ? MERGED_LABEL : WAITING_LABEL, note_id: noteId, said_on: koreanDay(saidAt), kind, replaces, sentence } });
     }
+    // 장부와 파일을 읽는 동안에도 시간은 흐른다. 그사이 기한이 지난 문장은 못 본 것이 아니라 없는 것이라 notShown에 세지 않는다.
+    const end = nowAt();
+    if (end === null) return null;
+    const learned = picked.filter(({ entry, note }) => note.label === MERGED_LABEL || stateOf(entry, end) === "waiting").map(({ note }) => note);
 
     const hidden = new Set([...gone.value, ...marks.keys()]);
     serve!(runId, [...learned.map(({ note_id }) => note_id), ...[...(present ?? [])].filter((noteId) => !hidden.has(noteId))]);

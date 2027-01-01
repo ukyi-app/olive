@@ -6,7 +6,7 @@ import { rmSync, writeFileSync } from "node:fs";
 import { bodySettingsFromArgv, instructionFor, RULES_FOLDER } from "../../../src/body/config.ts";
 import type { Result } from "../../../src/contract/v1/index.ts";
 import { VALUE_MAX_BYTES } from "../../../src/contract/session-io/index.ts";
-import { type Ledger, loadMigrations } from "../../../src/ledger/index.ts";
+import { LEARN_RETENTION_MS, LEARN_WAITING_MAX, type Ledger, loadMigrations } from "../../../src/ledger/index.ts";
 import { TOOL_WAIT_MS } from "../../../src/session/tools.ts";
 import { KNOWLEDGE_SEARCH_TOOL, SEARCH_TOOL } from "../../../src/session/tool-wire.ts";
 import { RECEIPT_WAIT_MS } from "../../../src/supervisor/dispatch/tool-calls.ts";
@@ -710,7 +710,10 @@ function knowing({ source = "admin" as "admin" | "alert", pages = PAGES, leftOut
   });
   const learnedFiles = openLearnedFiles(w.dir, createFileResultBackend);
   const served: string[][] = [];
-  const serve = (_: string, noteIds: readonly string[]) => void served.push([...noteIds].sort());
+  const serve = (runId: string, noteIds: readonly string[]) => {
+    expect(w.ledger.liveSession()).toMatchObject({ known: true, value: { runId } });
+    served.push([...noteIds].sort());
+  };
   const learned = learn ? createLearnedSearch({ ledger: w.ledger, files: learnedFiles, log: () => {}, serve } as unknown as Parameters<typeof createLearnedSearch>[0])!.search : undefined;
   const using = createSearchMemory({ ...w.deps, knowledge, ...(learned === undefined ? {} : { learned }) });
   // 지금 묻는 말에서 배운 문장 하나. 말 하나에서 셋까지다.
@@ -864,6 +867,54 @@ test("배운 문장: 답 전체의 글자 상한은 배운 문장까지 합친 �
   }
 });
 
+test("배운 문장: 표시가 없으면 이모지가 많은 문장이 가득해도 첫 읽기의 규칙 글은 잇지 않은 감독과 똑같이 나온다", async () => {
+  const rules = [0, 1].map((n): Page => [`${RULES_FOLDER}${n}.md`, "🪴".repeat(4_700)]);
+  const pages = inOrder(["INDEX.md", "# 지식"], [LEARNED, pageOf()], ...rules);
+  const [off, w] = [knowing({ pages }), knowing({ pages, learn: true })];
+  for (let n = 0; n < LEARN_WAITING_MAX; n += 1) {
+    if (n > 0 && n % 3 === 0) w.nextWord();
+    w.teach(String(n).padEnd(10, "가") + "🪴".repeat(140));
+  }
+  const [before, after] = [await off.known({ words: RULES_FOLDER }), await w.known({ words: RULES_FOLDER })];
+  expect([pathsIn(before).slice(0, 2), after.found.slice(0, 2), after.learned!.length, after.marked]).toEqual([rules.map(([path]) => path), before.found.slice(0, 2), LEARN_WAITING_MAX, []]);
+  expect(Buffer.byteLength(JSON.stringify(after))).toBeLessThanOrEqual(VALUE_MAX_BYTES);
+});
+
+test("배운 문장: 표시가 상한만큼 실리고 이모지가 많은 문장이 가득해도 답은 값 하나의 상한을 넘지 않는다", async () => {
+  const wrong = Array.from({ length: SEARCH_LIMITS.marked / 2 }, () => id());
+  let [most, tightest] = [0, 0];
+  for (let fill = 560; fill <= 820; fill += 20) {
+    const disputed = wrong.map((_, n): Page => [`lessons/${n}${"a".repeat(90)}.md`, `긴글${"\u0001".repeat(fill)}`]);
+    const w = knowing({ pages: inOrder(["INDEX.md", "# 색인"], [LEARNED, pageOf(...wrong.map((noteId) => [noteId, "틀린 문장"] as const))], ...disputed), learn: true });
+    const targets = [...disputed.map(([path, text]) => ({ replaces: path, replacesDigest: digest(text) })), ...wrong.map((replaces) => ({ replaces, replacesDigest: null }))];
+    for (const [n, target] of targets.entries()) {
+      if (n > 0 && n % 3 === 0) w.nextWord();
+      w.teach("🪴".repeat(75), target);
+    }
+    const answer = await w.known({ words: "긴글", limit: 10 });
+    const bytes = Buffer.byteLength(JSON.stringify(answer));
+    expect([fill, answer.learned!.length, bytes <= VALUE_MAX_BYTES]).toEqual([fill, LEARN_WAITING_MAX, true]);
+    [most, tightest] = [Math.max(most, answer.marked!.length), Math.max(tightest, bytes)];
+  }
+  // 표시가 모두 실린 답과 상한에 다가간 답을 실제로 보았다.
+  expect([most, tightest > VALUE_MAX_BYTES * 0.9]).toEqual([SEARCH_LIMITS.marked, true]);
+});
+
+test("배운 문장: 찾기는 읽는 동안 흐른 시각을 본다. 그사이 기한이 지난 문장은 답에 없다", async () => {
+  const w = knowing({ learn: true });
+  const noteId = w.teach("기한이 다 된 문장");
+  w.time.now += LEARN_RETENTION_MS - 1;
+  w.nextWord();
+  expect((await w.known()).learned).toMatchObject([{ note_id: noteId }]);
+  const gone = w.ledger.peekLearnedGone.bind(w.ledger);
+  w.ledger.peekLearnedGone = (query) => {
+    w.time.now += 1;
+    return gone(query);
+  };
+  expect(await w.known()).toMatchObject({ learned: [], learned_not_shown: 0 });
+  expect(w.served).toEqual([[noteId], []]);
+});
+
 test("지식 글: 첫 읽기가 실패한 세션도 다음 말에서 규칙 글을 받는다. 다시 하는 첫 읽기는 4초까지만, 지식 글을 직접 찾는 물음은 도구의 남은 시간까지 기다린다", async () => {
   expect(KNOWLEDGE_RULES).toBe(RULES_FOLDER);
   const w = knowing({ pages: [["INDEX.md", "# 색인"], [`${RULES_FOLDER}house.md`, "화분에는 아침에 물을 준다."]] });
@@ -880,19 +931,21 @@ test("지식 글: 첫 읽기가 실패한 세션도 다음 말에서 규칙 글�
   expect((await w.known({ words: RULES_FOLDER })).found[0]).toEqual(item(`${RULES_FOLDER}house.md`, "화분에는 아침에 물을 준다."));
 });
 
-test("지식 글: 규칙 글을 읽는 물음은 영수증을 기다린 시간까지 합쳐 4초다. 영수증에 다 썼으면 기다리지 않지만 읽기는 이어진다", async () => {
-  const w = knowing({ pages: [["INDEX.md", "# 색인"], [`${RULES_FOLDER}house.md`, "화분에는 아침에 물을 준다."]] });
-  w.main.down = true;
-  await w.find({ words: RULES_FOLDER });
-  w.nextWord();
-  for (const waited of [1_500, KNOWLEDGE_FIRST_WAIT_MS - 1]) await w.find({ words: RULES_FOLDER }, { waited });
-  // 지식 글을 직접 찾는 물음은 도구의 남은 시간에서만 뺀다.
-  await w.find({ words: "화분" }, { waited: 1_500 });
-  expect(w.waits).toEqual([KNOWLEDGE_FIRST_WAIT_MS, KNOWLEDGE_FIRST_WAIT_MS - 1_500, 1, SEARCH_ANSWER_BY_MS - 1_500]);
-  w.main.down = false;
-  expect(await w.find({ words: RULES_FOLDER }, { waited: RECEIPT_WAIT_MS })).toEqual(UNKNOWN);
-  await Bun.sleep(5);
-  expect([w.notes.at(-1)!.result, (await w.find({ words: RULES_FOLDER }, { waited: RECEIPT_WAIT_MS })).outcome]).toEqual(["ok", "ok"]);
+test("지식 글: 규칙 글을 읽는 물음은 영수증을 기다린 시간까지 합쳐 4초다. 영수증에 다 썼으면 기다리지 않지만 읽기는 이어진다. 배우기를 켠 감독도 같다", async () => {
+  for (const learn of [false, true]) {
+    const w = knowing({ learn, pages: [["INDEX.md", "# 색인"], [`${RULES_FOLDER}house.md`, "화분에는 아침에 물을 준다."]] });
+    w.main.down = true;
+    await w.find({ words: RULES_FOLDER });
+    w.nextWord();
+    for (const waited of [1_500, KNOWLEDGE_FIRST_WAIT_MS - 1]) await w.find({ words: RULES_FOLDER }, { waited });
+    // 지식 글을 직접 찾는 물음은 도구의 남은 시간에서만 뺀다.
+    await w.find({ words: "화분" }, { waited: 1_500 });
+    expect(w.waits).toEqual([KNOWLEDGE_FIRST_WAIT_MS, KNOWLEDGE_FIRST_WAIT_MS - 1_500, 1, SEARCH_ANSWER_BY_MS - 1_500]);
+    w.main.down = false;
+    expect(await w.find({ words: RULES_FOLDER }, { waited: RECEIPT_WAIT_MS })).toEqual(UNKNOWN);
+    await Bun.sleep(5);
+    expect([w.notes.at(-1)!.result, (await w.find({ words: RULES_FOLDER }, { waited: RECEIPT_WAIT_MS })).outcome]).toEqual(["ok", "ok"]);
+  }
 });
 
 test("지식 글: 말을 넘길 때의 읽기는 판이 없는 동안 말마다 한 번이다. 같은 말을 다시 넘겨도, 판이 생긴 뒤의 말에도 묻지 않는다", async () => {
