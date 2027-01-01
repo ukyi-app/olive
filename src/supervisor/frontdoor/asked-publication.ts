@@ -5,14 +5,14 @@
 import type { AskedPullDeps } from "./pull-request.ts";
 
 // 떼어 낸 자리에 두는 글자. 양옆의 낱말이 이어져 새 부탁이 되지 않게 한다.
-const CUT = "¤";
+export const CUT = "¤";
 // 영어 낱말 속의 작은따옴표(don't)는 따옴표가 아니다.
 const MARK = /`+|["“”‘「」『』]|(?<![a-z0-9])['’]|['’](?![a-z0-9])/g;
 const PAIRS = "“”‘’「」『』";
 
 // 따옴표와 코드 속의 글은 고칠 글이라 부탁으로 세지 않는다. 여는 표식과 종류도 수도 같은 표식에서만 닫고, 코드 속의 따옴표는 글자로 본다.
 // 어디까지가 인용인지 모르면 null이다: 짝이 없거나, 엇갈리거나, 여닫는 꼴이 같은 표식이 낱말에 붙어 열리거나 빈칸 뒤에서 닫힌다("예시 "이것" 끝").
-function outside(text: string): string | null {
+export function outside(text: string): string | null {
   const open: string[] = [];
   let kept = "";
   let from = 0;
