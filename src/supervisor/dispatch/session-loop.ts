@@ -40,6 +40,8 @@ export interface SessionLoopPorts {
   readonly sink: InstructionSink;
   // 세션 입력 송신기의 것. 송신기가 없으면 보낸 말도 없어 빈 목록이다.
   readonly unsettled: (runId: string, now: number) => readonly number[];
+  // 잊은 말에서 배운 문장을 받아 간 세션인가(session-source.ts). 배우기를 끈 감독에는 없다.
+  readonly served?: (runId: string) => boolean;
   // 자기 실패로 계정이 막혀 더 답하지 않는 세션이고 지금 끝내도 되는가(accounts/record.ts의 sessionBlocked). 적힌 상태로 계정을 고르지 않는 감독에는 없다.
   readonly accountBlocked?: (runId: string, now: number) => boolean;
   // 박자 유효 문. 빠지면 늘 유효다(이 부품 단독의 쓰임). 조립은 반드시 넘긴다.
@@ -297,7 +299,7 @@ function stopCause(ports: SessionLoopPorts, run: Run, now: number, broken: boole
   if (run.state === "unknown_running") return "unknown_running";
   if (run.state === "running") {
     if (!isTime(startedAt)) return "instruction_times";
-    if (sessionForgotten(ports.ledger, run.runId, ports.unsettled(run.runId, now))) return "input_forgotten";
+    if (sessionForgotten(ports.ledger, run.runId, ports.unsettled(run.runId, now), ports.served)) return "input_forgotten";
     if (rotationDue(startedAt, now)) return "daily_rotation";
     return ports.accountBlocked?.(run.runId, now) === true ? "account_blocked" : null;
   }

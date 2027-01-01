@@ -117,7 +117,7 @@ function world(path = tempPath()) {
   const notes: SessionInputNote[] = [];
   const intake = { open: true, generation: 0 as number | null };
   // 넘긴 말을 받는 쪽. 시험이 바꿔 끼운다.
-  const after = { handed: (_: unknown): void => {} };
+  const after = { handed: (_: unknown): void => {}, served: (_: string): boolean => false };
   const make = () =>
     createSessionInput({
       ledger,
@@ -140,6 +140,7 @@ function world(path = tempPath()) {
       random: { bytes: (n) => getRandomValues(new Uint8Array(n)) },
       observe: (note) => notes.push(note),
       handed: (word) => after.handed(word),
+      served: (runId) => after.served(runId),
     });
   const built = {
     after,
@@ -812,6 +813,22 @@ for (const [when, arm] of [
     expect(await w.loop()).toMatchObject({ kind: "idle", reason: "session_live", runId: next.runId });
   });
 }
+
+test("잊은 말에서 배운 문장을 받아 간 세션에는 말을 넣지 않는다. 넣은 말의 잊음을 읽지 못해도 그렇고, 받아 간 것을 읽지 못하면 그대로 보낸다", async () => {
+  for (const unreadable of [false, true]) {
+    const w = world();
+    const s = await running(w);
+    const a = said(w, "다음 말");
+    w.state.unreadable = unreadable;
+    w.after.served = (runId) => runId === s.runId;
+    expect(await w.sender.tick(POLICY)).toEqual({ kind: "not_sent", inputJobId: a.jobId, reason: "input_forgotten" });
+    expect(w.wire.handed).toEqual([]);
+    w.after.served = () => {
+      throw new Error("읽기 오류");
+    };
+    expect(await w.sender.tick(POLICY)).toMatchObject({ kind: "sent", inputJobId: a.jobId });
+  }
+});
 
 test("그 세션에 잊은 말이 있는지 읽지 못하면 잊은 말이 없는 것으로 보고 뒷말을 바로 보낸다. 잊은 말이 있으면 읽히는 박자에 세션을 바꾼다", async () => {
   const w = world();
