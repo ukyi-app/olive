@@ -12,6 +12,9 @@ interface Sample {
   readonly want: "said" | "arranged" | "basis_not_found";
   // 막지 못하는 것을 알고 적은 표본이다. want는 바라는 답이 아니라 지금의 답이다.
   readonly let_through: boolean;
+  // 적은 표본은 근거가 된 말과 그 때까지 견준다. 등급만 보면 다른 말에서 찾은 것이 드러나지 않는다.
+  readonly sources?: readonly string[];
+  readonly said_at?: number;
 }
 const samples = JSON.parse(await readText("test/fixtures/learn-origin.json")) as readonly Sample[];
 
@@ -25,6 +28,11 @@ function gradeOf({ requests, sentence, basis }: Sample): string {
 
 test("표본마다 판정이 정한 대로다", () => {
   expect(samples.map((sample) => [sample.name, gradeOf(sample)])).toEqual(samples.map(({ name, want }) => [name, want]));
+  const placed = samples.filter(({ sources }) => sources !== undefined);
+  expect(placed.length).toBeGreaterThan(0);
+  expect(placed.map(({ name, sentence, basis, requests }): unknown => [name, judgeOrigin({ sentence, basis, words: wordsOf(requests) })])).toEqual(
+    placed.map(({ name, want, sources, said_at }) => [name, { grade: want, sources, saidAt: said_at }]),
+  );
   // 막지 못한다고 적은 것은 모두 said로 지나가는 것이다. 막게 되면 표시를 뗀다.
   expect(samples.filter(({ let_through, want }) => let_through && want !== "said")).toEqual([]);
 });
@@ -37,6 +45,8 @@ test("근거가 된 말에는 지금 말이 늘 들고, 때는 그 가운데 가
   expect(judgeOrigin({ sentence, basis: [TAUGHT], words: wordsOf(["고마워", "안녕", TAUGHT]) })).toEqual({ grade: "said", sources: ["r0", "r2"], saidAt: 100 });
   // 여러 말에 있으면 가장 새 말의 것이다.
   expect(judgeOrigin({ sentence, basis: [TAUGHT], words: wordsOf(["고마워", TAUGHT, TAUGHT]) })).toEqual({ grade: "said", sources: ["r0", "r1"], saidAt: 200 });
+  // 앞말 둘이 모두 근거면 둘 다 들고, 때는 더 앞말의 것이다.
+  expect(judgeOrigin({ sentence: "백업은 일요일에 쉰다.", basis: ["백업은", "일요일에 쉬어"], words: wordsOf(["응 기억해", "백업은", "일요일에 쉬어"]) })).toEqual({ grade: "said", sources: ["r0", "r1", "r2"], saidAt: 100 });
   // 정리한 말도 같은 근거를 적는다.
   expect(judgeOrigin({ sentence: "백업은 일요일에 쉰다.", basis: ["응, 맞아"], words: wordsOf(["고마워", "응, 맞아"]) })).toEqual({ grade: "arranged", sources: ["r0", "r1"], saidAt: 200 });
 });
@@ -72,4 +82,21 @@ test("2,000자 말 셋과 조각 셋을 50ms 안에 가른다", () => {
       expect([unit, end, spent, spent < 50]).toEqual([unit, end, spent, true]);
     }
   }
+});
+
+test("결합 문자만 길게 이어진 말도 길이에 비례하는 시간에 가른다", () => {
+  // 결합 차례가 뒤집힌 글자들은 정규화가 차례를 바꾸느라 길이의 제곱만큼 걸린다.
+  const spent = (chars: number) => {
+    const request = "\u0315".repeat(chars / 2) + "\u0300".repeat(chars / 2);
+    const words = wordsOf([request, request, request]);
+    return Math.min(...Array.from({ length: 30 }, () => {
+      const from = performance.now();
+      for (let i = 0; i < 5; i++) judgeOrigin({ sentence: "가나다", basis: ["가나다"], words });
+      return performance.now() - from;
+    }));
+  };
+  spent(2_000);
+  const [short, long] = [spent(500), spent(2_000)];
+  // 비례하면 네 배 안팎이고 제곱이면 열 배를 훌쩍 넘는다.
+  expect([short, long, long < short * 8]).toEqual([short, long, true]);
 });
