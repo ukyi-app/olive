@@ -749,11 +749,30 @@ test("지식 글: 첫 읽기가 실패한 세션도 다음 말에서 규칙 글�
   const w = knowing({ pages: [["INDEX.md", "# 색인"], [`${RULES_FOLDER}house.md`, "화분에는 아침에 물을 준다."]] });
   w.main.down = true;
   expect(await w.find({ words: RULES_FOLDER })).toEqual(UNKNOWN);
-  w.nextWord();
+  const inputJobId = w.nextWord();
+  w.using.wordHanded({ session: w.live(), inputJobId });
   expect([await w.find({ words: RULES_FOLDER }), await w.find({ words: "화분" }), await w.find()]).toEqual([UNKNOWN, UNKNOWN, UNKNOWN]);
   expect(w.waits).toEqual([KNOWLEDGE_FIRST_WAIT_MS, KNOWLEDGE_FIRST_WAIT_MS, SEARCH_ANSWER_BY_MS, SEARCH_ANSWER_BY_MS]);
+  w.nextSession();
+  expect(await w.find({ words: RULES_FOLDER })).toEqual(UNKNOWN);
   w.main.down = false;
+  w.using.wordHanded({ inputJobId: w.nextWord(), session: w.live() });
   expect((await w.known({ words: RULES_FOLDER })).found[0]).toEqual(item(`${RULES_FOLDER}house.md`, "화분에는 아침에 물을 준다."));
+});
+
+test("지식 글: 규칙 글을 읽는 물음은 영수증을 기다린 시간까지 합쳐 4초다. 영수증에 다 썼으면 기다리지 않지만 읽기는 이어진다", async () => {
+  const w = knowing({ pages: [["INDEX.md", "# 색인"], [`${RULES_FOLDER}house.md`, "화분에는 아침에 물을 준다."]] });
+  w.main.down = true;
+  await w.find({ words: RULES_FOLDER });
+  w.nextWord();
+  for (const waited of [1_500, KNOWLEDGE_FIRST_WAIT_MS - 1]) await w.find({ words: RULES_FOLDER }, { waited });
+  // 지식 글을 직접 찾는 물음은 도구의 남은 시간에서만 뺀다.
+  await w.find({ words: "화분" }, { waited: 1_500 });
+  expect(w.waits).toEqual([KNOWLEDGE_FIRST_WAIT_MS, KNOWLEDGE_FIRST_WAIT_MS - 1_500, 1, SEARCH_ANSWER_BY_MS - 1_500]);
+  w.main.down = false;
+  expect(await w.find({ words: RULES_FOLDER }, { waited: RECEIPT_WAIT_MS })).toEqual(UNKNOWN);
+  await Bun.sleep(5);
+  expect([w.notes.at(-1)!.result, (await w.find({ words: RULES_FOLDER }, { waited: RECEIPT_WAIT_MS })).outcome]).toEqual(["ok", "ok"]);
 });
 
 test("지식 글: 말을 넘길 때의 읽기는 판이 없는 동안 말마다 한 번이다. 같은 말을 다시 넘겨도, 판이 생긴 뒤의 말에도 묻지 않는다", async () => {

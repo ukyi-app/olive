@@ -11,7 +11,7 @@
 import { type Ledger, MEMO_RETENTION_MS, type MemoEntry } from "../../ledger/index.ts";
 import { scanText } from "../../secret-scan/scan.ts";
 import type { ToolCallFacts, ToolHandler } from "../dispatch/tool-calls.ts";
-import { type Chosen, KNOWLEDGE_INDEX, type Knowledge, type KnowledgeFailure, type LeftOut } from "../knowledge/knowledge.ts";
+import { type Chosen, KNOWLEDGE_FIRST_WAIT_MS, KNOWLEDGE_INDEX, type Knowledge, type KnowledgeFailure, type LeftOut } from "../knowledge/knowledge.ts";
 import { admit, type AdmitPorts, type AdmitRefusal, isPlainObject } from "../frontdoor/reply-tool.ts";
 import type { MemoFiles } from "../memos/files.ts";
 import { listMemos, readMemo } from "../memos/memos.ts";
@@ -478,7 +478,9 @@ export function createSearchMemory(deps: SearchMemoryDeps): SearchMemory {
     // 잇지 않은 감독은 scopes에 이 범위가 없어 여기에 오지 않는다.
     // 규칙 글을 읽는 물음은 무엇을 물은 말이든 그 답 앞에 온다. 다시 읽을 때도 짧게 기다리지 않으면 현관이 멎은 동안 인사의 답이 도구의 남은 시간만큼 늦어진다.
     const rules = query.words.length === 1 && query.words[0] === KNOWLEDGE_RULES;
-    const chosen = await deps.knowledge!.choose(facts.session, SEARCH_ANSWER_BY_MS - waitedMs, rules);
+    // 영수증을 기다린 시간도 그 답이 늦어진 시간이다.
+    const briefMs = rules ? Math.max(0, KNOWLEDGE_FIRST_WAIT_MS - waitedMs) : undefined;
+    const chosen = await deps.knowledge!.choose(facts.session, SEARCH_ANSWER_BY_MS - waitedMs, briefMs);
     if (ending || !connected()) return UNKNOWN;
     // 기다리는 사이에 정지했거나, 말을 거뒀거나, 세션이 바뀌었을 수 있다. 여기부터 답까지는 쉬지 않는다.
     const still = allowed(facts, owner, nowAt);

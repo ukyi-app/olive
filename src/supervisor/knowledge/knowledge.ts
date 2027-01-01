@@ -1,6 +1,6 @@
 // 관리자가 병합한 지식 글을 현관에 물어 한 판(커밋 하나의 글 전부)으로 짓고, 세션이 고른 판을 메모리에만 쥔다. 설명은 knowledge.md다.
 //
-// - 글과 경로를 장부, 디스크, 기록, 예외에 두지 않는다. 기록은 결과 이름, 파일 수, 바이트 수뿐이다.
+// - 글과 경로를 장부, 디스크, 기록, 예외에 두지 않는다. 기록에는 KnowledgeNote가 정한 결과 이름과 수치만 남긴다.
 // - 전제: 감독이 다시 뜨면 본체의 세션도 새로 열리고(dispatch/session-loop.md), 부르는 쪽은 복원이 앞 세션을 끝내기 전에 link를 주지 않는다. 어느 하나라도
 //   깨지면 고른 판을 메모리에만 두는 것으로는 한 세션이 두 판을 보게 된다.
 // - 함정: 읽기를 다른 세션과 나누면 안 된다. 앞 세션의 읽기는 지우는 병합보다 먼저 시작했을 수 있어, 새 세션이 그것을 이어받으면 지운 글을 다시 고른다.
@@ -63,12 +63,13 @@ export interface KnowledgeDeps {
 type SessionKey = { readonly id: string; readonly generation: number };
 export interface Knowledge {
   // 이 세션의 판이 아직 없으면 읽기를 시작하고 바로 돌아온다. 본체가 부르기를 기다리면 첫 물음의 상한 안에 읽기가 끝나지 않는다. 뒤에 온 choose가 이 읽기에 얹힌다.
+  // choose가 오기 전에 실패하면 판을 정하지 않고, 다른 세션의 읽기가 도는 중이면 그것을 끊기만 한다.
   // 함정: 이 세션에 말이 온 뒤에만 부른다. 처음 읽은 판이 그 세션의 판이라, 먼저 부르면 말이 오기 전에 병합한 글을 그 세션 내내 모른다.
   start(session: SessionKey): void;
   // 이 세션(ID와 세대)의 판. 처음 부를 때 새로 읽어 정하고 그 세션 동안 바꾸지 않는다. 읽지 못하면 앞 판이고, 앞 판도 없으면 null이다(정해지지 않아
-  // 다음에 다시 읽는다). roomMs는 부르는 쪽이 기다릴 수 있는 시간이다. 세션의 첫 물음과 brief인 물음은 KNOWLEDGE_FIRST_WAIT_MS까지만 기다리고, 그때까지 읽지 못했으면
-  // 읽기를 둔 채 null이다.
-  choose(session: SessionKey, roomMs: number, brief?: boolean): Promise<Chosen | null>;
+  // 다음에 다시 읽는다). roomMs는 부르는 쪽이 기다릴 수 있는 시간이다. briefMs를 주면 그만큼만, 주지 않은 세션의 첫 물음은 KNOWLEDGE_FIRST_WAIT_MS까지만 기다리고,
+  // 그때까지 읽지 못했으면 읽기를 둔 채 null이다. briefMs는 읽기 자체의 예산을 줄이지 않는다.
+  choose(session: SessionKey, roomMs: number, briefMs?: number): Promise<Chosen | null>;
   // 읽던 것을 버리고 더 읽지 않는다.
   stop(): void;
 }
@@ -212,7 +213,8 @@ export function createKnowledge(deps: KnowledgeDeps): Knowledge {
     }
     if (signal.aborted) result = "cancelled";
     note({ result, files: result === "ok" ? edition!.files.length : 0, bytes: typeof got === "string" || result !== "ok" ? 0 : got.bytes.length, tookMs: Math.round(deps.elapsed() - from) });
-    if (result === "cancelled") return null;
+    // 아직 묻지 않은 세션의 실패로 앞 판을 정하면, 첫 물음 전에 현관이 나아져도 지운 글이 그 세션 내내 나온다.
+    if (result === "cancelled" || (result !== "ok" && asked !== key)) return null;
     if (result === "ok") held = { key, edition: edition!, stale: null };
     else if (held !== null) held = { key, edition: held.edition, stale: result };
     return held;
@@ -243,13 +245,16 @@ export function createKnowledge(deps: KnowledgeDeps): Knowledge {
   return {
     start(session) {
       const key = keyOf(session);
-      if (!ended && held?.key !== key) void readingFor(key, KNOWLEDGE_BUDGET_MS);
+      if (ended || held?.key === key) return;
+      // 현관은 지식 글 물음을 한 번에 하나만 처리하고 겹친 물음에는 답하지 않는다. 끊어도 현관의 일은 이어지므로, 바로 물으면 그 물음이 버려진다.
+      if (reading !== null && reading.key !== key) return reading.stop.abort();
+      void readingFor(key, KNOWLEDGE_BUDGET_MS);
     },
-    choose(session, roomMs, brief = false) {
+    choose(session, roomMs, briefMs) {
       const key = keyOf(session);
       if (ended) return Promise.resolve(null);
       if (held?.key === key) return Promise.resolve(held);
-      const waitMs = asked === key && !brief ? roomMs : Math.min(KNOWLEDGE_FIRST_WAIT_MS, roomMs);
+      const waitMs = Math.min(roomMs, briefMs ?? (asked === key ? roomMs : KNOWLEDGE_FIRST_WAIT_MS));
       asked = key;
       return within(readingFor(key, Math.min(KNOWLEDGE_BUDGET_MS, roomMs)), waitMs);
     },
