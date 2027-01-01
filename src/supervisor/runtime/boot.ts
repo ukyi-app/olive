@@ -1595,6 +1595,7 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
         wire: live,
         clock: shared,
         random: deps.random,
+        handed: (word) => searchMemory?.wordHanded(word),
       });
       const { diagnosis } = settings;
       const cardPaths = settings.cardPaths === true;
