@@ -1,6 +1,7 @@
 // 클러스터 전체 목록의 항목을 요약 칸으로 줄인다. 어느 목록을 줄이는지, 무엇을 남기는지, 무엇을 이상하게 보는지는 여기서만 정한다.
 // 이상이 보이지 않는 항목은 짧게, 그 밖의 항목은 까닭을 가르는 칸까지 싣는다. 애매하면 이상한 쪽이다: 멀쩡한 항목이 길어지는 것이 고장이 숨는 것보다 낫다.
 // 가려진 표시는 어느 비교와도 맞지 않아 이상한 쪽이 되고, 칸의 값으로는 그대로 남는다.
+// 관측 중계도 이 표를 쓴다: 쪽을 자르기 전에 요약이 읽는 칸만 남긴다(onlyRead). 그래서 이 파일은 실행할 때 다른 모듈을 부르지 않는다.
 import type { KUBE_PATHS } from "./relay-routes.ts";
 
 type Json = Record<string, unknown>;
@@ -8,6 +9,10 @@ type Json = Record<string, unknown>;
 export type Read = (path: string) => unknown;
 
 interface Brief {
+  // 아래 셋이 읽는 자리. 여기 없는 칸은 중계가 덜어 내므로 읽으면 늘 없는 것으로 보인다. 묶음이나 배열을 적으면 통째로 남는다.
+  readonly reads: readonly string[];
+  // 항목의 수만 세는 배열. 중계는 자리만 남기고 속을 비운다.
+  readonly counted?: readonly string[];
   readonly fields: (read: Read) => Json;
   readonly details: (read: Read) => Json;
   readonly fine: (read: Read) => boolean;
@@ -32,15 +37,42 @@ const initsOf = (read: Read) => listOf(read("status.initContainerStatuses"));
 // 임시 컨테이너의 실패는 파드의 phase와 조건에 드러나지 않는다.
 const debuggersOf = (read: Read) => listOf(read("status.ephemeralContainerStatuses"));
 const neverRestarted = (one: unknown): one is Json => isObject(one) && one.restartCount === 0 && isEmpty(one.lastState);
-const isUp = (one: unknown) => neverRestarted(one) && one.ready === true && isObject(one.state) && isObject(one.state.running);
+const runs = (one: unknown) => isObject(one) && one.ready === true && isObject(one.state) && isObject(one.state.running);
+const isUp = (one: unknown) => neverRestarted(one) && runs(one);
 // 자식 프로세스만 메모리 초과로 죽으면 종료 코드는 0이고 까닭이 OOMKilled다.
-const isDone = (one: unknown) => neverRestarted(one) && isObject(one.state) && isObject(one.state.terminated) && one.state.terminated.exitCode === 0 && one.state.terminated.reason === "Completed";
+const finished = (one: unknown) => isObject(one) && isObject(one.state) && isObject(one.state.terminated) && one.state.terminated.exitCode === 0 && one.state.terminated.reason === "Completed";
+const isDone = (one: unknown) => neverRestarted(one) && finished(one);
+// 몇 번 다시 떴고 앞에서 어떻게 끝났는지 읽을 수 있다.
+const isCounted = (one: unknown) => isObject(one) && Number.isSafeInteger(one.restartCount) && (isEmpty(one.lastState) || isObject(one.lastState));
 const containerBrief = (one: unknown) => (isObject(one) ? { name: one.name, ready: one.ready, restartCount: one.restartCount, state: one.state, lastState: one.lastState } : one);
 
 // 끝까지 돈 파드에서는 False인 것이 정상인 조건. 노드가 꺼지며 끝낸 파드도 Succeeded일 수 있고, 그것은 DisruptionTarget에만 드러난다.
 const FALSE_WHEN_ENDED: readonly unknown[] = ["PodReadyToStartContainers", "Ready", "ContainersReady"];
 
+// 컨테이너가 떴고, 지우는 중이거나 까닭이 적힌 파드가 아니다.
+const isPlain = (read: Read) => containersOf(read).length > 0 && debuggersOf(read).length === 0 && isEmpty(read("status.reason")) && isEmpty(read("metadata.deletionTimestamp"));
+// 지금은 멀쩡하고 다시 뜬 적만 있다. 노드가 다시 뜨면 거의 모든 파드가 이렇게 남는다.
+const isBackUp = (read: Read) =>
+  isPlain(read) && isEmpty(read("status.message")) && read("status.phase") === "Running" && badConditions(read).length === 0 &&
+  [...containersOf(read), ...initsOf(read)].every(isCounted) && containersOf(read).every(runs) && initsOf(read).every((one) => runs(one) || finished(one));
+// 다시 뜬 컨테이너만 남긴다. 진단의 지시문(prompt.ts)은 배포하며 다시 뜬 것을 파드를 만든 때, 지금 뜬 때(state), 앞의 끝(lastState)으로 가르므로 이 셋은 빼지 않는다.
+// ready는 파드의 ready로 이미 알고, 앞 컨테이너가 뜬 때와 ID는 네임스페이스를 붙여 물으면 나온다.
+const restartOf = (one: unknown): unknown => {
+  if (!isObject(one)) return one;
+  const { name, restartCount, state, lastState } = one;
+  if (!isObject(lastState) || !isObject(lastState.terminated)) return { name, restartCount, state, lastState };
+  const { startedAt: _started, containerID: _id, ...end } = lastState.terminated;
+  return { name, restartCount, state, lastState: { ...lastState, terminated: end } };
+};
+const restartsIn = (read: Read): Json => {
+  const restarted = (all: readonly unknown[]) => all.filter((one) => !neverRestarted(one)).map(restartOf);
+  const groups = { containerStatuses: restarted(containersOf(read)), initContainerStatuses: restarted(initsOf(read)) };
+  return { ...named(read, ["metadata.creationTimestamp"]), ...Object.fromEntries(Object.entries(groups).filter(([, some]) => some.length > 0)) };
+};
+
 const POD: Brief = {
+  reads: [...WHO, ...AGE, "status.phase", "status.reason", "status.message", "status.conditions", "status.containerStatuses", "status.initContainerStatuses", "status.ephemeralContainerStatuses"],
+  counted: ["spec.containers"],
   fields: (read) => {
     const containers = containersOf(read);
     const counts = [...containers, ...initsOf(read)].map((one) => (isObject(one) ? one.restartCount : one));
@@ -51,16 +83,19 @@ const POD: Brief = {
       ...(counts.every((count) => typeof count === "number") ? { restarts: counts.reduce((sum: number, count) => sum + (count as number), 0) } : {}),
     };
   },
-  details: (read) => ({
-    ...named(read, [...AGE, "status.reason", "status.message"]),
-    conditions: badConditions(read),
-    containerStatuses: containersOf(read).map(containerBrief),
-    initContainerStatuses: initsOf(read).map(containerBrief),
-    ...(debuggersOf(read).length === 0 ? {} : { ephemeralContainerStatuses: debuggersOf(read).map(containerBrief) }),
-  }),
+  details: (read) =>
+    isBackUp(read)
+      ? restartsIn(read)
+      : {
+          ...named(read, [...AGE, "status.reason", "status.message"]),
+          conditions: badConditions(read),
+          containerStatuses: containersOf(read).map(containerBrief),
+          initContainerStatuses: initsOf(read).map(containerBrief),
+          ...(debuggersOf(read).length === 0 ? {} : { ephemeralContainerStatuses: debuggersOf(read).map(containerBrief) }),
+        },
   fine: (read) => {
     const containers = containersOf(read);
-    if (containers.length === 0 || debuggersOf(read).length > 0 || !isEmpty(read("status.reason")) || !isEmpty(read("metadata.deletionTimestamp")) || !initsOf(read).every((one) => isUp(one) || isDone(one))) return false;
+    if (!isPlain(read) || !initsOf(read).every((one) => isUp(one) || isDone(one))) return false;
     if (read("status.phase") === "Succeeded") return containers.every(isDone) && badConditions(read).every((one) => isObject(one) && FALSE_WHEN_ENDED.includes(one.type));
     return read("status.phase") === "Running" && containers.every(isUp) && badConditions(read).length === 0;
   },
@@ -68,9 +103,11 @@ const POD: Brief = {
 
 // 바라는 수와 같아야 하는 수들. API 서버는 0인 수를 대개 적지 않으므로 없는 수는 0이다.
 function workload(desired: string, ready: string, counts: readonly string[], { more = [], settled = () => true, zero = false }: { readonly more?: readonly string[]; readonly settled?: (read: Read) => boolean; readonly zero?: boolean } = {}): Brief {
+  const rest = [...more, "spec.paused", "metadata.generation", "status.observedGeneration", ...AGE];
   return {
+    reads: [...WHO, desired, ready, ...counts, ...rest, "status.conditions"],
     fields: (read) => ({ ...named(read, WHO), desired: read(desired), ready: read(ready) ?? 0 }),
-    details: (read) => ({ ...named(read, counts, 0), ...named(read, [...more, "spec.paused", "metadata.generation", "status.observedGeneration", ...AGE]), conditions: badConditions(read) }),
+    details: (read) => ({ ...named(read, counts, 0), ...named(read, rest), conditions: badConditions(read) }),
     fine: (read) => {
       const wanted = read(desired);
       return (
@@ -83,6 +120,7 @@ function workload(desired: string, ready: string, counts: readonly string[], { m
 
 const OPERATION = ["status.operationState.phase", "status.operationState.message", "status.operationState.startedAt", "status.operationState.finishedAt"];
 const APPLICATION: Brief = {
+  reads: [...WHO, ...AGE, ...OPERATION, "status.sync.status", "status.health.status", "status.health.message", "status.conditions"],
   fields: (read) => ({ ...named(read, WHO), sync: read("status.sync.status"), health: read("status.health.status") }),
   details: (read) => ({ healthMessage: read("status.health.message"), operationState: named(read, OPERATION), conditions: read("status.conditions"), ...named(read, AGE) }),
   fine: (read) =>
@@ -95,6 +133,10 @@ const ROUTINE: readonly unknown[] = ["Scheduled", "Pulling", "Pulled", "Created"
 // 새 형식(events.k8s.io)은 한 번만 일어난 일에 횟수를 적지 않고 eventTime만 적는다. 되풀이되면 series가 생기고 eventTime은 처음 때로 남는다.
 const onceAt = (read: Read): unknown => (isEmpty(read("series")) ? (read("eventTime") ?? null) : null);
 const event = (object: string): Brief => ({
+  reads: [
+    "metadata.namespace", "type", "reason", "message", "note", "series", "eventTime", "count", "deprecatedCount", "firstTimestamp", "lastTimestamp", "deprecatedFirstTimestamp", "deprecatedLastTimestamp",
+    `${object}.kind`, `${object}.name`, `${object}.fieldPath`,
+  ],
   fields: (read) => ({
     ...named(read, ["metadata.namespace", "type", "reason"]),
     object: [read(`${object}.kind`), read(`${object}.name`)].filter((part) => part !== undefined).join("/"),
@@ -131,6 +173,23 @@ const BRIEFS = {
 
 export type BriefPath = keyof typeof BRIEFS;
 export const isBriefPath = (path: string): path is BriefPath => Object.hasOwn(BRIEFS, path);
+
+// 묶음이 아닌 것이 길을 막으면 그대로 둔다: 요약이 그 자리에서 읽는 값이 전체에서 읽은 것과 같아야 한다.
+function copy(from: unknown, to: Json, [key, ...rest]: readonly string[], kept: (value: unknown) => unknown): void {
+  if (key === undefined || !isObject(from) || !Object.hasOwn(from, key)) return;
+  const value = from[key];
+  if (rest.length === 0 || !isObject(value)) to[key] = kept(value);
+  else copy(value, (to[key] ??= {}) as Json, rest, kept);
+}
+
+// 항목에서 요약이 읽는 칸만 남긴다. 받은 항목은 바꾸지 않는다.
+export function onlyRead(path: BriefPath, item: unknown): Json {
+  const { reads, counted = [] } = BRIEFS[path] as Brief;
+  const out: Json = {};
+  for (const at of reads) copy(item, out, at.split("."), (value) => value);
+  for (const at of counted) copy(item, out, at.split("."), (value) => listOf(value).map(() => ({})));
+  return out;
+}
 
 export interface Row {
   readonly item: unknown;

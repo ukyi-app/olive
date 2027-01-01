@@ -1,5 +1,6 @@
 // 클러스터 전체 목록의 요약: 뺀 것을 알리고, 고장을 가리는 칸을 남기고, 좁혀 물은 답은 건드리지 않고, 자를 때는 이상한 것부터 싣는다.
 import { expect, test } from "bun:test";
+import { type BriefPath, briefOf, onlyRead } from "../../src/diagnosis/list-brief.ts";
 import { buildQuery, toMaterial } from "../../src/diagnosis/relay-routes.ts";
 import { createFactsView } from "../../src/observation/facts.ts";
 import { redact } from "../../src/observation/redact.ts";
@@ -32,6 +33,12 @@ function ask(args: Readonly<Record<string, string>>, kind: string, items: readon
   const text = JSON.stringify(body);
   const made = toMaterial({ body, text }, built.query, maxBytes);
   if (!made.ok) throw new Error(made.code);
+  // 중계가 요약이 읽는 칸만 남겨 보내도 모델이 받는 글은 같다.
+  const { brief } = built.query;
+  if (brief !== null) {
+    const small = { ...body, object: { ...body.object, items: items.map((item) => facts.mask(onlyRead(brief, item), kind, item).value) } };
+    expect(toMaterial({ body: small, text: JSON.stringify(small) }, built.query, maxBytes)).toEqual(made);
+  }
   return { sent: text, material: made.material, answer: JSON.parse(made.material.text) };
 }
 
@@ -194,4 +201,67 @@ test("자리가 모자라면 이상한 항목과 애매한 항목을 앞에 두�
   // kubelet은 이미지를 받지 못해 물러난 것도, CronJob은 실패한 Job을 본 것도, 리더 선출은 자리를 잃은 것도 Normal로 적는다.
   const events = [["Pulled", "Normal"], ["Completed", "Normal"], ["BackOff", "Normal"], ["Killing", "Normal"], ["SawCompletedJob", "Normal"], ["LeaderElection", "Normal"], ["Failed", "Warning"]].map(([reason, type]) => ({ metadata: { name: "a", namespace: "web" }, involvedObject: { kind: "Pod", name: "web-0" }, type, reason, message: "x", count: 1, lastTimestamp: AT }));
   expect(ask({ path: "/api/v1/events" }, "Event", events).answer.object.items.map((one: { reason: string; message?: string }) => [one.reason, one.message])).toEqual([["Pulled", undefined], ["Completed", undefined], ...["BackOff", "Killing", "SawCompletedJob", "LeaderElection", "Failed"].map((reason) => [reason, "[withheld]"])]);
+});
+
+test("중계가 남기는 칸에는 요약이 읽는 칸이 모두 있다", () => {
+  const metadata = { name: "web", namespace: "web", generation: 1 };
+  const counts = { observedGeneration: 1, replicas: 1, readyReplicas: 1, updatedReplicas: 1, availableReplicas: 1 };
+  const workload = { metadata, spec: { replicas: 1 }, status: counts };
+  const daemon = { metadata, status: { observedGeneration: 1, desiredNumberScheduled: 1, currentNumberScheduled: 1, updatedNumberScheduled: 1, numberReady: 1, numberAvailable: 1 } };
+  const app = { metadata, status: { sync: { status: "Synced" }, health: { status: "Healthy" }, operationState: { phase: "Succeeded" } } };
+  const event = { type: "Normal", reason: "Pulled" };
+  // 멀쩡한 것은 판정이 조건을 끝까지 읽게 하고, 빈 것은 까닭까지 읽게 한다.
+  const fine: Readonly<Record<BriefPath, readonly object[]>> = {
+    "/api/v1/pods": [pod("web-0"), pod("done", ENDED)],
+    "/apis/apps/v1/deployments": [workload],
+    "/apis/apps/v1/statefulsets": [workload],
+    "/apis/apps/v1/daemonsets": [daemon],
+    "/apis/apps/v1/replicasets": [workload],
+    "/apis/argoproj.io/v1alpha1/applications": [app],
+    "/api/v1/events": [event],
+    "/apis/events.k8s.io/v1/events": [event],
+  };
+  const at = (item: unknown, path: string): any => path.split(".").reduce((value: any, key) => value?.[key], item);
+  for (const [path, items] of Object.entries(fine) as [BriefPath, readonly object[]][]) {
+    const asked = new Set<string>();
+    const reading = (item: object) => briefOf(path, (where) => (asked.add(where), at(item, where)));
+    expect([path, items.map((item) => reading(item).suspect)]).toEqual([path, items.map(() => false)]);
+    reading({});
+    reading(pod("back", { containerStatuses: [up("app", { restartCount: 1 })] }));
+    for (const where of asked) {
+      const item = where.split(".").reduceRight<unknown>((value, key) => ({ [key]: value }), ["a", "b"]);
+      const kept = at(onlyRead(path, item), where);
+      // 수만 쓰는 배열은 속을 비워 보낸다.
+      expect([path, where, where === "spec.containers" ? kept?.length : kept]).toEqual([path, where, where === "spec.containers" ? 2 : ["a", "b"]]);
+    }
+  }
+});
+
+test("지금은 멀쩡하고 다시 뜬 적만 있는 파드는 다시 뜬 컨테이너의 횟수, 지금 뜬 때, 앞의 끝만 싣고, 애매하면 모두 싣는다", () => {
+  const ENDED_AT = "2026-01-03T00:00:00Z";
+  const end = { exitCode: 255, reason: "Unknown", finishedAt: ENDED_AT };
+  const last = { terminated: { ...end, startedAt: AT, containerID: "containerd://0a" } };
+  const again = { restartCount: 2, state: { running: { startedAt: ENDED_AT } } };
+  const app = up("app", { ...again, lastState: { terminated: { ...last.terminated, message: "two words" } } });
+  const init = up("init", { restartCount: 1, state: { terminated: { exitCode: 0, reason: "Completed", startedAt: ENDED_AT } }, lastState: last });
+  const status = { containerStatuses: [app, up("sidecar")], initContainerStatuses: [init, up("calm", { state: { terminated: { exitCode: 0, reason: "Completed" } } })] };
+  const only = (more: object = {}, metadata: object = {}) => ask({ path: PODS }, "Pod", [pod("web-0", { ...status, ...more }, metadata)]).answer.object.items[0];
+  expect(only()).toEqual({
+    namespace: "web", name: "web-0", phase: "Running", ready: "2/2", restarts: 3, creationTimestamp: AT,
+    containerStatuses: [{ name: "app", ...again, lastState: { terminated: { ...end, message: "[withheld]" } } }],
+    initContainerStatuses: [{ name: "init", restartCount: 1, state: init.state, lastState: { terminated: end } }],
+  });
+  const unsure = {
+    unready: [{ containerStatuses: [app, up("sidecar", { ready: false })] }],
+    waiting: [{ containerStatuses: [{ ...app, state: { waiting: { reason: "CrashLoopBackOff" } } }] }],
+    "init-failed": [{ initContainerStatuses: [{ ...init, state: { terminated: { exitCode: 1, reason: "Error" } } }] }],
+    "unknown-count": [{ containerStatuses: [{ ...app, restartCount: undefined }] }],
+    condition: [{ conditions: [{ type: "DisruptionTarget", status: "True" }] }],
+    reason: [{ reason: "NodeLost" }],
+    message: [{ message: "two words" }],
+    pending: [{ phase: "Pending" }],
+    debugged: [{ ephemeralContainerStatuses: [up("debug")] }],
+    deleting: [{}, { deletionTimestamp: AT }],
+  };
+  for (const [name, [more, metadata]] of Object.entries(unsure)) expect([name, only(more, metadata)]).toEqual([name, expect.objectContaining({ conditions: expect.any(Array) })]);
 });

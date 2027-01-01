@@ -1,11 +1,12 @@
 // 관측 중계: 진단 작업자의 조회 도구가 부르는 HTTP 서버. 클러스터를 읽는 토큰은 이 프로세스만 쥔다.
 // 로그·지표 길 넷은 signals-request.ts가 대조하고 signals-answer.ts가 답을 만든다. 나머지는 모두 Kubernetes 조회다. 자리와 기한, 마지막 비밀 확인, 기록은 둘이 함께 쓴다.
-// 한 요청의 차례는 요청 대조(request.ts) → 자리 기다림 → API 서버(upstream.ts) → 응답의 종류·대상 대조 → 가림(redact.ts) → 줄인 모드면 아는 칸만 남기기(facts.ts) → 크기 상한 → 남은 비밀 확인이다.
+// 한 요청의 차례는 요청 대조(request.ts) → 자리 기다림 → API 서버(upstream.ts) → 응답의 종류·대상 대조 → 요약할 목록이면 요약이 읽는 칸만 남기기(list-brief.ts) → 가림(redact.ts) → 줄인 모드면 아는 칸만 남기기(facts.ts) → 크기 상한 → 남은 비밀 확인이다.
 // 앞 단계가 떨어지면 뒤 단계는 돌지 않는다: 거절한 요청은 API 서버에 닿지 않고, 확인하지 못한 응답은 본문 없이 막힌다. 답의 꼴과 코드는 observation.md가 설명한다.
 import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Duplex } from "node:stream";
+import { onlyRead } from "../diagnosis/list-brief.ts";
 import { residue, scanText } from "../secret-scan/scan.ts";
 import { createFactsView, type Withheld } from "./facts.ts";
 import { redact, type Redaction } from "./redact.ts";
@@ -121,7 +122,8 @@ interface Cursor {
 type Json = Record<string, unknown>;
 const isObject = (value: unknown): value is Json => typeof value === "object" && value !== null && !Array.isArray(value);
 const bytesOf = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
-const keyOf = ({ resource, namespace }: Target) => `${apiVersionOf(resource)}/${resource.resource}/${namespace ?? ""}`;
+// 답의 꼴도 열쇠에 든다. 앞쪽과 다른 꼴로 이어 읽으면 덜어 낸 칸이 없는 칸으로 읽힌다.
+const keyOf = ({ target: { resource, namespace }, brief }: ReadRequest) => `${apiVersionOf(resource)}/${resource.resource}/${namespace ?? ""}${brief === null ? "" : "?brief"}`;
 
 export async function startRelay(settings: RelaySettings, deps: RelayDeps): Promise<Relay> {
   const now = deps.now ?? Date.now;
@@ -166,9 +168,9 @@ export async function startRelay(settings: RelaySettings, deps: RelayDeps): Prom
   };
 
   const read = async (request: ReadRequest, signal: AbortSignal): Promise<Success | Failure> => {
-    const { target } = request;
+    const { target, brief } = request;
     const cursor = request.cursor === null ? null : cursors.get(request.cursor);
-    if (cursor !== null && (cursor === undefined || cursor.key !== keyOf(target) || cursor.expiresAt <= now())) return { code: "cursor_expired" };
+    if (cursor !== null && (cursor === undefined || cursor.key !== keyOf(request) || cursor.expiresAt <= now())) return { code: "cursor_expired" };
     const query = cursor?.query ?? request.query;
     const answer = await inTurn(signal, (until) => upstream.get(upstreamPath(target, query, { limit: request.limit, continueToken: cursor?.continueToken ?? null }), until));
     if (answer === null) return { code: "busy" };
@@ -178,12 +180,12 @@ export async function startRelay(settings: RelaySettings, deps: RelayDeps): Prom
     const page = cursor?.page ?? 1;
     const facts = freeText ? null : createFactsView(mask, "kubernetes");
     const view = facts?.mask ?? mask;
-    const built = target.name === null ? buildList(view, answer.body as Json, target, request.limit, page) : buildObject(view, answer.body, target);
+    const built = target.name === null ? buildList(brief === null ? view : (item, kind) => view(onlyRead(brief, item), kind, item), answer.body as Json, target, request.limit, page) : buildObject(view, answer.body, target);
     if ("code" in built) return built;
     const { continueToken, ...parts } = built;
     // API 서버는 resourceVersion을 continue와 함께 받지 않는다. 둘째 쪽부터의 판은 continue 값이 정한다.
     const { resourceVersion: _version, resourceVersionMatch: _match, ...conditions } = query;
-    const next = continueToken === null ? null : issueCursor({ key: keyOf(target), query: conditions, continueToken, page: page + 1, expiresAt: now() + CURSOR_TTL_MS });
+    const next = continueToken === null ? null : issueCursor({ key: keyOf(request), query: conditions, continueToken, page: page + 1, expiresAt: now() + CURSOR_TTL_MS });
     return {
       ok: true,
       source: { kind: "kubernetes", apiVersion: apiVersionOf(target.resource), resource: target.resource.resource, namespace: maskedName(target.namespace), name: maskedName(target.name) },

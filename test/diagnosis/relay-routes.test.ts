@@ -33,6 +33,26 @@ test("Kubernetes 조회의 인자는 중계가 받는 요청이 되고, 뜻이 �
   expect(asRelay(url("kube_get", { path: "/api/v1/nodes", limit: "5", continue: CURSOR }))).toMatchObject({ ok: true, request: { cursor: CURSOR, limit: 5 } });
 });
 
+test("요약할 전체 목록에만 요약의 칸만 달라고 하고, pick이나 네임스페이스나 이름을 붙인 부름의 URL은 그대로다", () => {
+  const built = (args: object) => {
+    const made = buildQuery("kube_get", args);
+    if (!made.ok) throw new Error(made.problem);
+    return made.query;
+  };
+  const brief = built({ path: "/api/v1/pods", fieldSelector: "status.phase!=Succeeded" });
+  expect(asRelay(brief.url)).toMatchObject({ ok: true, request: { brief: "/api/v1/pods", query: { fieldSelector: "status.phase!=Succeeded" } } });
+  // 메모와 조언에 쓰는 자리에는 모델이 준 것만 있다.
+  expect([brief.target, brief.params]).toEqual(["/api/v1/pods [status.phase!=Succeeded]", { fieldSelector: "status.phase!=Succeeded" }]);
+  expect(asRelay(url("kube_get", { path: "/api/v1/pods", continue: CURSOR }))).toMatchObject({ ok: true, request: { brief: "/api/v1/pods", cursor: CURSOR } });
+  for (const [args, sent] of [
+    [{ path: "/api/v1/pods", pick: "metadata.name" }, "/api/v1/pods"],
+    [{ path: "/api/v1/pods", pick: "metadata.name", limit: 5 }, "/api/v1/pods?limit=5"],
+    [{ path: "/api/v1/namespaces/web/pods" }, "/api/v1/namespaces/web/pods"],
+    [{ path: "/api/v1/namespaces/web/pods/web-0" }, "/api/v1/namespaces/web/pods/web-0"],
+    [{ path: "/api/v1/services" }, "/api/v1/services"],
+  ] as const) expect(url("kube_get", args)).toBe(sent);
+});
+
 // 이름의 원천은 중계의 타입이다. 중계가 까닭이나 코드를 더하거나 빼면 이 두 표가 타입 검사(bun run check)에서 실패한다.
 // transport는 연결기의 요청 꼴이 틀렸을 때만 나는 까닭이다. 모델이 고칠 것이 없다.
 const REFUSALS: Readonly<Record<Refusal, "meaning" | "transport">> = {

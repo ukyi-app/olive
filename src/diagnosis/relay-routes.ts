@@ -180,10 +180,10 @@ export interface RelayQuery {
   readonly url: string;
   readonly window: { readonly start: string; readonly end: string } | null;
   readonly cursor: string | null;
-  // 중계에 보내는 매개변수. path와 pick은 뺀다.
+  // 모델이 준 매개변수 가운데 중계에 보내는 것. path와 pick은 뺀다.
   readonly params: Args;
   readonly pick: readonly string[] | null;
-  // 칸을 고르지 않은 클러스터 전체 목록이면 그 경로. 답을 요약으로 줄인다(list-brief.ts).
+  // 칸을 고르지 않은 클러스터 전체 목록이면 그 경로. 중계에 요약이 읽는 칸만 달라고 하고(url의 view), 답을 요약으로 줄인다(list-brief.ts).
   readonly brief: BriefPath | null;
 }
 
@@ -206,7 +206,9 @@ export function buildQuery(name: RouteName, input: unknown): { readonly ok: true
   if (!/^\/[A-Za-z0-9._\/-]*$/.test(path) || (route.path === undefined && !/^\/apis?\//.test(path))) return { ok: false, problem: "path는 /api/나 /apis/로 시작하는 경로여야 하고 질의(?)를 붙이지 않는다" };
   const pick = picked === undefined ? null : picked.split(",").map((part) => part.trim());
   if (pick !== null && (pick.length > 20 || !pick.every((part) => PICK.test(part)))) return { ok: false, problem: "pick은 칸의 자리를 점으로 이은 것이고 20개까지다" };
-  const text = new URLSearchParams(params).toString();
+  // 셀렉터만 붙인 것도 전체 목록이다: type!=Normal처럼 거의 모두를 고르는 조건이 있어 작다는 보장이 없다.
+  const brief = pick === null && isBriefPath(path) ? path : null;
+  const text = new URLSearchParams({ ...params, ...(brief === null ? {} : { view: "brief" }) }).toString();
   const { query, start, end, time, labelSelector, fieldSelector } = params;
   const selectors = [labelSelector, fieldSelector].filter((part) => part !== undefined).join(" ");
   return {
@@ -219,8 +221,7 @@ export function buildQuery(name: RouteName, input: unknown): { readonly ok: true
       cursor: params.continue ?? null,
       params,
       pick,
-      // 셀렉터만 붙인 것도 전체 목록이다: type!=Normal처럼 거의 모두를 고르는 조건이 있어 작다는 보장이 없다.
-      brief: pick === null && isBriefPath(path) ? path : null,
+      brief,
     },
   };
 }
@@ -381,6 +382,8 @@ export function adviceFor(name: RouteName, params: Args, key: string, now: numbe
       return COUNT_WITHOUT_PIPES;
     case "log_count_form":
       return '{namespace="web"} (error or "connection refused") !debug 꼴로 다시 물어라. {}에는 namespace, pod, container, stream만 쓴다. 낱말과 괄호 사이에는 and를 쓰고, 글자나 숫자가 아닌 것으로 시작하는 말과 이름 칸의 in(...)에 든 값은 따옴표로 쓴다. and, or, not으로 이름을 찾을 때는 pod:"not"*처럼 따옴표로 쓴다. 시각은 start와 end로 정한다';
+    case "cursor_expired":
+      return familyOf(name) === "kube" ? "continue는 몇 분만 쓸 수 있고, pick을 준 부름과 주지 않은 부름 사이에 옮겨 쓸 수 없다. continue를 빼고 첫 쪽부터 다시 물어라" : "";
     case "query_too_long":
       return `질의는 UTF-8로 ${familyOf(name) === "metrics" ? METRICS_QUERY_MAX_BYTES : QUERY_MAX_BYTES}바이트까지다. 조건을 줄이거나 여러 번에 나눠 다시 물어라`;
     case "query_too_many_pipes":

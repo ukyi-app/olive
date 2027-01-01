@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { connect } from "node:net";
 import { type AuditLine, MAX_PAGES, PAGE_MAX_BYTES, type Relay, startRelay, type Success } from "../../src/observation/relay.ts";
+import { type BriefPath, onlyRead } from "../../src/diagnosis/list-brief.ts";
 import { makePki } from "../transport/certs.ts";
 import { redact } from "../../src/observation/redact.ts";
 import { type FakeApi, isStranger, json, type SeenRequest, send, startFakeApi } from "./fake-api.ts";
@@ -456,6 +457,57 @@ test("relay: 상한을 넘으면 잘림을 알리고, 하나도 싣지 못하면
   const bomb = Bun.gzipSync(Buffer.from(JSON.stringify(listOf("v1", "Pod", [pod("p", { x: "a ".repeat(1_500_000) })]))));
   api.answer = () => new Response(bomb, { headers: { "content-type": "application/json", "content-encoding": "gzip" } });
   expect(await errorOf(list)).toEqual([413, false, "too_large", "upstream_bytes"]);
+});
+
+test("relay: 요약할 목록은 요약이 읽는 칸만 남긴 크기로 잘라 끝의 항목까지 보이고, 덜어 낸 칸의 값도 메시지에서 가린다", async () => {
+  const secret = plants.plain("env");
+  const noted = plants.plain("annotation");
+  const spec = { containers: [{ name: "app", env: [{ name: "TOKEN", value: secret }, ...Array.from({ length: 80 }, (_, i) => ({ name: `E${i}`, value: "v".repeat(40) }))] }], volumes: Array.from({ length: 20 }, (_, i) => ({ name: `v${i}`, configMap: { name: `${"c".repeat(100)}${i}` } })) };
+  const message = `rejected ${secret} and ${noted} from ${plants.EMAIL} with ${plants.GITHUB_TOKEN}`;
+  const item = (i: number) => ({
+    metadata: { name: `p-${i}`, namespace: "web", annotations: { note: noted, filler: "가 ".repeat(1_000) } },
+    spec,
+    status: { phase: "Running", message, containerStatuses: [{ name: "app", ready: i < 59, restartCount: 0, state: i < 59 ? { running: {} } : { waiting: { reason: "CrashLoopBackOff", message } }, lastState: {} }] },
+  });
+  const all = Array.from({ length: 60 }, (_, i) => item(i));
+  api.answer = ({ path }) => json(path.endsWith("/p-59") ? { apiVersion: "v1", kind: "Pod", ...item(59) } : listOf("v1", "Pod", all));
+  const PODS = "/api/v1/pods";
+  expect((await get(PODS)).body.truncated).toMatchObject({ reason: "page_bytes", received: 60 });
+  const { status, text, body } = await get(`${PODS}?view=brief`);
+  const items = (body.object as { items: { metadata: { name: string } }[] }).items;
+  expect([status, body.complete, body.truncated, items.length, items.at(-1)!.metadata.name]).toEqual([200, true, null, 60, "p-59"]);
+  for (const planted of [secret, noted, plants.EMAIL, plants.GITHUB_TOKEN]) expect([planted, text.includes(planted)]).toEqual([planted, false]);
+  // 남긴 칸은 전체를 준 답의 같은 칸과 글자까지 같다.
+  const whole = (await get("/api/v1/namespaces/web/pods/p-59")).body.object;
+  expect(items.at(-1) as unknown).toEqual(onlyRead(PODS, whole));
+  expect(JSON.stringify(items.at(-1))).toContain("rejected [masked] and [masked] from");
+
+  const app = {
+    apiVersion: "argoproj.io/v1alpha1", kind: "Application", metadata: { name: "web", namespace: "argocd" },
+    spec: { source: { helm: { parameters: [{ name: "password", value: secret }] } } },
+    status: { sync: { status: "OutOfSync" }, health: { status: "Degraded", message: `bad ${secret}` }, operationState: { phase: "Failed", message: `helm --set password=${secret} failed` }, conditions: [{ type: "SyncError", message }], resources: [{ kind: "Deployment", name: "web" }] },
+  };
+  const APPS: BriefPath = "/apis/argoproj.io/v1alpha1/applications";
+  api.answer = ({ path }) => json(path.endsWith("/web") ? app : listOf("argoproj.io/v1alpha1", "Application", [app]));
+  const brief = await get(`${APPS}?view=brief`);
+  expect([brief.text.includes(secret), (brief.body.object as { items: unknown[] }).items]).toEqual([false, [onlyRead(APPS, (await get("/apis/argoproj.io/v1alpha1/namespaces/argocd/applications/web")).body.object)]]);
+  // 이 매개변수는 API 서버로도 기록으로도 가지 않는다.
+  expect([api.requests.some(({ query }) => "view" in query), JSON.stringify(audit).includes("brief")]).toEqual([false, false]);
+});
+
+test("relay: 요약의 칸만 달라는 말은 요약할 전체 목록에서만 받고, 앞쪽과 다른 꼴로는 이어 읽지 못한다", async () => {
+  api.answer = () => json(pods(1, { continue: "next" }));
+  for (const target of ["/api/v1/namespaces/web/pods?view=brief", "/api/v1/namespaces/web/pods/web-0?view=brief", "/api/v1/services?view=brief", "/api/v1/nodes?view=brief", "/apis/batch/v1/jobs?limit=5&view=brief"]) {
+    expect([target, ...(await errorOf(target))]).toEqual([target, 403, false, "forbidden", "query_not_allowed"]);
+  }
+  for (const query of ["view=full", "view=", "view"]) expect([query, ...(await errorOf(`/api/v1/pods?${query}`))]).toEqual([query, 403, false, "forbidden", "query_value"]);
+  expect(api.requests).toEqual([]);
+
+  for (const [first, other] of [["&view=brief", ""], ["", "&view=brief"]] as const) {
+    const cursor = (await get(`/api/v1/pods?limit=1${first}`)).body.continue;
+    expect([first, await errorOf(`/api/v1/pods?continue=${cursor}${other}`)]).toEqual([first, [410, false, "cursor_expired", undefined]]);
+    expect([first, (await get(`/api/v1/pods?continue=${cursor}${first}`)).status]).toEqual([first, 200]);
+  }
 });
 
 test("relay: API 서버에는 한 번에 하나만 묻고, 자리를 못 얻은 요청은 묻지 않고 busy다", async () => {

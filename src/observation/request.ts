@@ -1,5 +1,6 @@
 // 중계로 온 요청 줄을 읽는다. 통과한 요청은 아는 칸(리소스, 네임스페이스, 이름, 질의)으로만 남고, API 서버로 가는 경로는 그 칸으로 새로 만든다(upstreamPath).
 // 받은 글자를 그대로 넘기지 않으므로, 두 쪽이 경로를 다르게 푸는 틈(이중 인코딩, 점 경로, 인코딩된 슬래시)이 생기지 않는다.
+import { type BriefPath, isBriefPath } from "../diagnosis/list-brief.ts";
 import { apiVersionOf, RESOURCES, type Resource } from "./resources.ts";
 
 export const PAGE_ITEMS = 100;
@@ -58,6 +59,8 @@ export interface ReadRequest {
   readonly limit: number;
   // 중계가 낸 커서. API 서버의 continue 값이 아니다.
   readonly cursor: string | null;
+  // 진단의 요약이 읽는 칸만 달라고 한 전체 목록이면 그 경로.
+  readonly brief: BriefPath | null;
 }
 
 // 기록에 남길 자리. 거절한 요청에서도 꼴이 맞는 것까지만 채운다.
@@ -92,6 +95,7 @@ const VALUES: Readonly<Record<string, RegExp>> = {
   timeoutSeconds: /^[1-5]$/,
   limit: /^[1-9][0-9]{0,2}$/,
   continue: CURSOR,
+  view: /^brief$/,
 };
 
 function headerValues(rawHeaders: readonly string[], name: string): string[] {
@@ -177,14 +181,15 @@ export function readQuery(text: string | null, allowed: ReadonlySet<string>, pat
   return { ok: true, values };
 }
 
-const LIST_QUERY = new Set(["labelSelector", "fieldSelector", "resourceVersion", "resourceVersionMatch", "timeoutSeconds", "limit", "continue"]);
-// 커서가 앞 조회의 조건을 기억하므로 함께 줄 수 있는 것은 쪽 크기뿐이다. 조건을 다시 받으면 앞쪽과 다른 조회가 섞인다.
-const NEXT_PAGE_QUERY = new Set(["limit", "continue"]);
+const LIST_QUERY = new Set(["labelSelector", "fieldSelector", "resourceVersion", "resourceVersionMatch", "timeoutSeconds", "limit", "continue", "view"]);
+// 커서가 앞 조회의 조건을 기억하므로 함께 줄 수 있는 것은 쪽 크기와 답의 꼴(view)뿐이다. 조건을 다시 받으면 앞쪽과 다른 조회가 섞인다. 앞쪽과 다른 꼴은 커서의 열쇠가 막는다(relay.ts).
+const NEXT_PAGE_QUERY = new Set(["limit", "continue", "view"]);
 const GET_QUERY = new Set(["resourceVersion"]);
 
 export function parseRequest(raw: RawRequest, authority: string): Parsed {
   const at = raw.target.indexOf("?");
-  const located = locate(at < 0 ? raw.target : raw.target.slice(0, at));
+  const path = at < 0 ? raw.target : raw.target.slice(0, at);
+  const located = locate(path);
   const place: Place = located.ok ? { resource: located.target.resource.resource, namespace: located.target.namespace } : located.place;
   const refuse = (reason: Refusal): Parsed => ({ ok: false, reason, place });
   const outer = envelopeRefusal(raw, authority);
@@ -192,11 +197,13 @@ export function parseRequest(raw: RawRequest, authority: string): Parsed {
   if (!located.ok) return refuse(located.reason);
   const query = readQuery(at < 0 ? null : raw.target.slice(at + 1), located.target.name === null ? LIST_QUERY : GET_QUERY);
   if (!query.ok) return refuse(query.reason);
-  const { limit, continue: cursor, ...conditions } = query.values;
+  const { limit, continue: cursor, view, ...conditions } = query.values;
+  const brief = view !== undefined && isBriefPath(path) ? path : null;
+  if (view !== undefined && brief === null) return refuse("query_not_allowed");
   if (cursor !== undefined && Object.keys(query.values).some((key) => !NEXT_PAGE_QUERY.has(key))) return refuse("query_not_allowed");
   const items = limit === undefined ? PAGE_ITEMS : Number(limit);
   if (items > PAGE_ITEMS) return refuse("query_value");
-  return { ok: true, request: { target: located.target, query: conditions, limit: items, cursor: cursor ?? null } };
+  return { ok: true, request: { target: located.target, query: conditions, limit: items, cursor: cursor ?? null, brief } };
 }
 
 export function upstreamPath({ resource, namespace, name }: Target, query: Query, page: { readonly limit: number; readonly continueToken: string | null }): string {

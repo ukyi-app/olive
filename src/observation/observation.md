@@ -32,8 +32,9 @@
 
 `GET`만 받는다. Kubernetes 조회의 경로는 Kubernetes API와 같고(`/api/v1/namespaces/web/pods`), 읽을 수 있는 리소스는 `resources.ts`의 표가 전부다. 조회 도구는 그 표를 import해 모델에게 알린다. 그래서 discovery 경로를 두지 않았다.
 
-- **목록의 질의:** `labelSelector`, `fieldSelector`, `limit`(1~100), `continue`, `resourceVersion`, `resourceVersionMatch`, `timeoutSeconds`(1~5). 하나 읽기는 `resourceVersion`만 받는다.
-- **다음 쪽:** 답의 `continue`를 같은 경로에 `limit`과만 함께 준다. 조건은 중계가 기억한다. `resourceVersion`과 `resourceVersionMatch`는 첫 쪽에만 쓴다(API 서버가 커서와 함께 받지 않는다).
+- **목록의 질의:** `labelSelector`, `fieldSelector`, `limit`(1~100), `continue`, `resourceVersion`, `resourceVersionMatch`, `timeoutSeconds`(1~5), `view`. 하나 읽기는 `resourceVersion`만 받는다.
+- **요약의 칸만(`view=brief`):** 진단이 요약할 전체 목록(`src/diagnosis/list-brief.ts`의 `BRIEFS`)에서만 받고, 그 밖의 경로와 네임스페이스나 이름을 붙인 경로에서는 `query_not_allowed`다. 항목마다 요약이 읽는 칸만 남긴 뒤 가리고, 그 크기로 쪽을 자른다. 남기는 칸은 같은 파일의 `reads`가 정한다. `counted`의 배열(파드의 `spec.containers`)은 항목의 수만 맞고 속이 비어 있다. **이 꼴의 답에 없는 칸은 없는 칸이 아니다.**
+- **다음 쪽:** 답의 `continue`를 같은 경로에 `limit`, `view`와만 함께 준다. `view`는 앞쪽과 같아야 하고, 다르면 `cursor_expired`다: 꼴이 섞이면 덜어 낸 칸이 없는 칸으로 읽힌다. 조건은 중계가 기억한다. `resourceVersion`과 `resourceVersionMatch`는 첫 쪽에만 쓴다(API 서버가 커서와 함께 받지 않는다).
 
 성공(200):
 
@@ -60,7 +61,7 @@
 |---|---|---|
 | `forbidden` | 403 | 중계가 거절했다. upstream에 묻지 않았다. `reason`은 `request.ts`의 `Refusal` |
 | `not_found` | 404 | API 서버가 그 이름의 객체가 없다고 답했다(`Status`의 `reason: NotFound`). 다른 꼴의 404는 주소나 경로가 틀린 것일 수 있어 `upstream_failed`이고 `status`가 404다. CRD가 없을 때 API 서버가 어느 꼴로 답하는지는 확인하지 않았다 |
-| `cursor_expired` | 410 | 커서가 5분을 넘겼거나, 중계가 다시 떴거나, 다른 경로의 것이다. 첫 쪽부터 묻는다 |
+| `cursor_expired` | 410 | 커서가 5분을 넘겼거나, 중계가 다시 떴거나, 다른 경로나 다른 `view`의 것이다. 첫 쪽부터 묻는다 |
 | `too_large` | 413 | 받은 응답(2MiB)이나 가린 뒤 객체 하나(256KiB)가 상한을 넘었다. 하나도 보여 주지 못했다 |
 | `upstream_rejected` | 422 | upstream이 질의를 받지 않았다(셀렉터나 질의의 문법이 틀림). vmauth의 허용 경로에 없을 때도 400이라 이 코드다 |
 | `blocked` | 500 | 응답의 종류·대상이 물은 것과 다르거나, 남은 객체가 있다면서 이어 읽을 값이 없거나(`inconsistent_list`), 가림이 실패했거나, 가린 뒤에도 비밀 꼴이 남았다 |
@@ -198,7 +199,7 @@
 먼저 폭 없는 글자와 ANSI 색 코드를 지운다(`scan.ts`의 `withoutInvisible`). 실제 ESC와 글자로 적힌 `\u001b[…m` 꼴이 모두 대상이고, 답에도 남지 않는다. 끝 글자가 빠진 채 비밀의 머리에 붙은 깨진 이스케이프(`\e[password=…`)는 그 머리글자를 남기고 가린다.
 
 1. **칸의 자리(`redact.ts`):** env 값, annotation 값, `command`·`args`, HTTP 헤더 값, 쿠키와 `Authorization` 칸(`request_Cookie`, `http.request.header.cookie`), 세션 ID 칸, Argo의 helm·kustomize·plugin 설정, ExternalSecret 템플릿, ACME 토큰 등을 값과 상관없이 `[masked]`로 바꾼다. 경로가 아니라 칸 이름에 걸어 중첩 사본에도 듣는다. 처음 보는 칸도 이름이 비밀을 뜻하면(`app.jwt_secret`, `DB_PASSWORD_PROD`, `http.request.header.x-auth`) 가린다. 이름의 표와 판정은 `src/secret-scan/names.ts` 하나이고, 칸 이름, `{name, value}` 묶음, 머리글, 글 속의 `이름=값`이 모두 그것을 쓴다. Secret의 이름이나 키 이름을 적는 칸(`secretKey`, `serverTLSSecret`)은 ExternalSecret의 `data` 항목과 CNPG의 `certificates`에서만 남기고, 로그와 글 속 JSON에서는 가린다. 글 전체가 따옴표로 감싼 배열 원소 하나인 로그 줄(`'값',`)은 이름이 다른 줄에 있을 수 있어 통째로 가린다. `managedFields`는 없앤다.
-2. **메시지의 되풀이(`echoes.ts`):** 쿠버네티스와 Argo는 칸 값을 메시지에 다시 적는다. 두 겹으로 자른다.
+2. **메시지의 되풀이(`echoes.ts`):** 쿠버네티스와 Argo는 칸 값을 메시지에 다시 적는다. 두 겹으로 자른다. **함정:** `view=brief`가 덜어 낸 env와 annotation의 값도 남은 메시지에 있을 수 있다. 그래서 덜어 낸 항목을 가릴 때도 가릴 값은 받은 객체 전체에서 모은다(`redact`의 `whole`).
    - 1에서 가린 값을 모아 **같은 객체의** 다른 글에서 지운다. 따옴표·줄바꿈·이스케이프가 바뀐 꼴도 찾는다. 네 글자보다 짧은 값, 메시지의 고정 낱말(`COMMON_WORDS`), 답에 보이는 이름·포트·이미지·경로(`:`, `@`, `/`로 나눈 조각까지), 시각, 한 낱말 `reason`과 같은 값은 지우지 않는다. `last-applied` 사본에만 있는 이름과 이미지는 보이는 값으로 치지 않는다.
    - 이벤트처럼 원래 칸이 없는 글은 알려진 앞말(`ECHOES`) 뒤를 자른다. 닫는 표시가 없으면 끝까지 자른다.
 3. **비밀 검사(`src/secret-scan/scan.ts`):** 남은 모든 글과 JSON 키에서 자격, 쿠키와 인증 머리글의 값(`headers.ts`), 이메일, tailnet 이름, Tailscale 주소를 `[masked:종류]`로 바꾼다. 자리를 짚을 수 없으면 그 칸 전체가 `[masked:blocked]`다. 값이 어디서 끝나는지 분명하지 않으면(더 들여 쓴 다음 줄, 닫는 따옴표에 붙은 글, 닫히지 않은 따옴표) 남은 줄이나 칸까지 가린다(`open-end.ts`). 이 규칙은 중계에만 있다: 같은 검사를 쓰는 답 글과 결과 검사에서는 다음 줄의 설명까지 지우거나 결과 전체를 막는다.
