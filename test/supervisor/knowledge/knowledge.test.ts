@@ -171,8 +171,8 @@ test("같은 세션이 함께 물으면 현관에는 한 번 묻고 같은 판�
   expect([a!.edition === b!.edition, a!.edition.commit, r.asked.length]).toEqual([true, A, 1]);
 });
 
-test("세션의 첫 물음은 5초 안에 모름으로 끝나고 읽기는 이어진다. 같은 세션의 다음 물음은 그 읽기를 끝까지 기다려 받고, 다음 세션의 첫 물음은 다시 짧게 기다린다", async () => {
-  expect(KNOWLEDGE_FIRST_WAIT_MS).toBeLessThan(5_000);
+test("세션의 첫 물음은 4초 안에 모름으로 끝나고 읽기는 이어진다. 같은 세션의 다음 물음은 그 읽기를 끝까지 기다려 받고, 다음 세션의 첫 물음은 다시 짧게 기다린다", async () => {
+  expect(KNOWLEDGE_FIRST_WAIT_MS).toBeLessThanOrEqual(4_000);
   const gate = Promise.withResolvers<void>();
   const signals: AbortSignal[] = [];
   const bytes = bundleBytes(A, PAGES);
