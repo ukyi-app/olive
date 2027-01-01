@@ -2000,8 +2000,9 @@ test("턴 끝 보고(실제 본체 포트): 줄에 선 판단이 있으면 보�
 }, 30_000);
 
 // 실제 MCP 연결기를 같은 도구 처리기에 잇고, Claude Code처럼 관리 훅으로 턴의 시작과 끝을 알린다. held가 풀릴 때까지 턴 끝의 보고는 제어에 닿지 않는다.
-function hooked(f: Awaited<ReturnType<typeof failing>>, held: Promise<void> = Promise.resolve(), log: (line: string) => void = () => {}) {
+function hooked(f: Awaited<ReturnType<typeof failing>>, held: Promise<void> = Promise.resolve(), log: (line: string) => void = () => {}, starts = false) {
   const server = createMcpServer({
+    ...(starts ? { starts } : {}),
     call: f.tool,
     report: async (report) => {
       if (report.event === "end") await held;
@@ -2453,6 +2454,28 @@ test("답을 낸 뒤 실패한 턴(실제 연결기와 본체 포트): 맡긴 �
     expect(f.textsTo(a)).toEqual(rejected ? [LIMIT, LIMIT] : [LIMIT]);
   }
 }, 60_000);
+
+for (const [name, steps, nudged, notice] of [
+  ["결과를 받기 전에", [], false, ASK_AGAIN],
+  ["되돌려져 결과를 받은 뒤", [finished()], true, ASK_AGAIN],
+  ["되돌려져 게시를 부탁한 뒤", [finished(), published], true, CHECK_GITHUB],
+] as const satisfies readonly (readonly [string, readonly Asked[], boolean, string])[]) {
+  test(`시작 알림만 보낸 턴(실제 연결기와 본체 포트): ${name} 실패하면 남은 일을 알리는 제어의 글 하나만 나간다`, async () => {
+    const f = await failing();
+    const hooks = hooked(f, undefined, undefined, true);
+    const a = await f.talk();
+    await hooks.start("A");
+    f.supervisor.next = started().answer;
+    await hooks.call("start_worker", started().args!);
+    await hooks.call("request_reply", { text: NOTE, purpose: "start" });
+    if (nudged) await hooks.stop("A");
+    for (const step of steps) expect((await f.ask(step.answer, "args" in step ? step.args : undefined)).kind).toBe("result");
+    await hooks.fail("A", "rate_limit");
+    const { d: b } = await f.put();
+    await until(() => f.textsTo(b).length === 1, 10_000);
+    expect(f.textsTo(a)).toEqual([NOTE, `${LIMIT} ${notice}`]);
+  }, 30_000);
+}
 
 test("답을 낸 뒤 실패한 턴(실제 본체 포트): 싣지 못한 답은 답한 것이 아니고, 싣지 못한 글은 다시 연결된 뒤 그 말에 한 번만 나가며 다음 말에는 붙지 않는다", async () => {
   const f = await failing();
