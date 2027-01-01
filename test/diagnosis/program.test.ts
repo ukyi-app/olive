@@ -58,12 +58,7 @@ async function stage(steps: readonly Step[], more: Omit<Script, "steps"> = {}, v
     { port, authority: `127.0.0.1:${port}`, apiUrl: api.url, tokenFile: join(dir, "token"), caFile: join(dir, "ca.crt"), ...(freeText ? { freeText } : {}), ...(vmauth === undefined ? {} : { logsMetricsUrl: vmauth.url }) },
     { readText: (path) => Bun.file(path).text(), audit: (line) => audit.push(line) },
   );
-  let open = true;
-  const closeRelay = async () => {
-    if (open) await relay.close();
-    open = false;
-  };
-  cleanups.push(closeRelay);
+  cleanups.push(() => relay.close());
   const program = (name: string, script: string, args: readonly string[]) => {
     const path = join(dir, name);
     writeFileSync(path, `#!/bin/sh\nexec ${[process.execPath, join(root, script), ...args].map((part) => `'${part}'`).join(" ")} "$@"\n`);
@@ -78,15 +73,14 @@ async function stage(steps: readonly Step[], more: Omit<Script, "steps"> = {}, v
   const work = join(dir, "work");
   mkdirSync(work, { mode: 0o700 });
   return {
-    api, audit, work, claudeBin, connectorBin, closeRelay,
+    api, audit, work, claudeBin, connectorBin,
     relayUrl: `http://127.0.0.1:${port}`,
     notes: () => readFileSync(notes, "utf8").trim().split("\n").map((line) => JSON.parse(line) as Note),
     answers() {
       return this.notes().flatMap((note) => (note.kind === "answer" ? [note] : []));
     },
-    // 진입점과 같은 일을 하되 상한만 바꾼다.
-    run: (limits: Partial<Limits> = {}, signal = new AbortController().signal): Promise<Result> =>
-      diagnose({ question: QUESTION, dir: work, claudeBin, connectorBin, relayUrl: `http://127.0.0.1:${port}`, token: TOKEN, proxy: null, limits: { ...LIMITS, ...limits }, signal }),
+    run: (limits: Partial<Limits> = {}, signal = new AbortController().signal, relayPort = port): Promise<Result> =>
+      diagnose({ question: QUESTION, dir: work, claudeBin, connectorBin, relayUrl: `http://127.0.0.1:${relayPort}`, token: TOKEN, proxy: null, limits: { ...LIMITS, ...limits }, signal }),
   };
 }
 
@@ -490,8 +484,9 @@ test("진행 중에 토큰을 셀 수 없으면 조회하지 않고 멈춘다", 
 
 test("중계가 멈췄으면 모델이 문제없다고 써도 못 봤다가 요약과 항목에 드러난다", async () => {
   const s = await stage([{ ask: [PODS, LOGS] }, { say: "요약: 문제가 없다.\n관찰: 이상 없음." }]);
-  await s.closeRelay();
-  const result = accepted(await s.run());
+  // 멈춘 중계의 포트는 나란히 도는 다른 시험이 얻어 답할 수 있어, 연결을 바로 끊는 포트로 대신한다.
+  using reset = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { open(s) { s.terminate(); }, data() {} } });
+  const result = accepted(await s.run({}, undefined, reset.port));
   expect(result.summary).toBe("관측 중계가 답하지 않아 관측 자료를 하나도 보지 못했다. 문제가 없다.");
   expect(texts(result, "risk")).toEqual(
     expect.arrayContaining([
