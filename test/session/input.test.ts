@@ -2798,6 +2798,36 @@ test("답을 낸 뒤 실패한 턴: 거둘 것이 없다는 거절을 듣기 전
   expect(word.unheard()).toBeNull();
 });
 
+test("지우기 확인의 부탁은 답으로 센다: 답을 기다리는 동안과 ok 뒤에는 낼 글이 없고, ok가 아니거나 감독이 받지 못했으면 답 없는 말이다", () => {
+  const bytes = (value: object) => new TextEncoder().encode(JSON.stringify(value));
+  const erase = (word: Word) => word.call("ask_forget", bytes({}));
+  const result = (value: object) => ({ kind: "result", value: bytes(value) }) as const;
+  const ok = result({ outcome: "ok", tool: "ask_forget" });
+  const no = result({ outcome: "refused", tool: "ask_forget", reason: "front_door_refused", field: null });
+  const waiting = new Word();
+  const settle = erase(waiting);
+  expect(waiting.unheard()).toBeNull();
+  settle(true, ok);
+  expect(waiting.unheard()).toBeNull();
+  for (const [label, sent, reply] of [
+    ["거절", true, no],
+    ["모름", true, result({ outcome: "unknown", tool: "ask_forget" })],
+    ["시간 초과", true, { kind: "error", code: "timeout" }],
+    ["보내지 못함", false, { kind: "error", code: "supervisor_unavailable" }],
+  ] as const) {
+    const word = new Word();
+    erase(word)(sent, reply);
+    expect([label, word.unheard()]).toEqual([label, "silent"]);
+    // 답 글이나 받은 부탁이 하나라도 있으면 그것이 답이다.
+    word.call("request_reply", bytes({ text: NOTE }))(true, result({ outcome: "ok" }));
+    expect([label, word.unheard()]).toEqual([label, null]);
+  }
+  const twice = new Word();
+  erase(twice)(true, ok);
+  erase(twice)(true, no);
+  expect(twice.unheard()).toBeNull();
+});
+
 // ---- 실패 글의 까닭 칸 ----
 // 기대값의 근거: 감독은 이 칸이 든 글을 받은 때를 실패한 때로 적고 unknown으로는 계정 상태를 바꾸지 않는다(src/supervisor/accounts/account-judge.md).
 // 그래서 진짜 이름은 실패마다 한 번, 실패한 뒤 1분 안에만 가야 하고, 나머지 고정 글은 모두 unknown이다.

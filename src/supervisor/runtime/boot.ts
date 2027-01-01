@@ -99,6 +99,7 @@ import { pullPublicationWork, pullReviewBytes, pullReviewFactSource, pullReviewP
 import { readerFactSource, readerPort, type ReaderSettings, readerSettingsFit, readerTokens, withReader } from "./reader-assign.ts";
 import { testFactSource } from "./test-assign.ts";
 import { type BeatReport, type Cycle, type CycleBeats, type CyclePolicy, createCycle, type Step } from "./cycle.ts";
+import { createEraseWiring } from "./erase-tool-wiring.ts";
 import { createIssuance, type Issuance } from "./issuance.ts";
 import { createPeers, type FrontPeers } from "./peers.ts";
 import { createQueryBook, createResultWaitQueries } from "./query-book.ts";
@@ -1699,7 +1700,13 @@ export async function bootSupervisor(settings: SupervisorSettings, deps: Supervi
         },
         ...(accountRecorder === null ? {} : { onModelReply: accountRecorder.modelReplied }),
       });
-      const modelTools = { ...workerTools?.handlers, ...publication, ...searchMemory?.handlers, ...learned.tool };
+      const erasing = createEraseWiring({
+        ledger,
+        outputs: { ledger, gate: intake, current: currentLink, now: ledgerClock, random: deps.random },
+        replyWaitMs: frontReplyWaitMs,
+        monoNow: () => deps.monoNow(),
+      });
+      const modelTools = { ...workerTools?.handlers, ...publication, ...erasing, ...searchMemory?.handlers, ...learned.tool };
       toolCalls = make.toolCalls({
         ledger,
         gate: intake,

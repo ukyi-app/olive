@@ -189,8 +189,16 @@ export const LEARN_TOOL = {
 } as const satisfies ListedTool;
 export const withLearning = (tools: readonly ListedTool[]): readonly ListedTool[] => [...tools, LEARN_TOOL];
 
+// 지우기 확인을 부탁하는 도구. 지울 말을 가리키는 칸을 두지 않는다: 대상은 현관이 고른다.
+export const ASK_FORGET_TOOL = {
+  name: "ask_forget",
+  description: "관리자가 직접 쓴 말을 지울지 묻는 확인 버튼을 현관에 부탁한다. 지울 말은 현관이 고른다: 지금 말이 답장이면 가리킨 말, 아니면 바로 앞의 말.",
+  inputSchema: { type: "object", properties: {}, required: [], additionalProperties: false },
+} as const satisfies ListedTool;
+export const withErasing = (tools: readonly ListedTool[]): readonly ListedTool[] => [...tools, ASK_FORGET_TOOL];
+
 // 제어가 감독에 나르는 이름. 제어는 본체가 무엇을 켰는지 모르므로 가장 넓은 목록이다. 끈 본체의 연결기는 자기 목록에 없는 이름을 제어에 넘기지 않는다.
-export const TOOL_NAMES: readonly string[] = withLearning(withMemory(PUBLISH_TOOLS)).map((tool) => tool.name);
+export const TOOL_NAMES: readonly string[] = withErasing(withLearning(withMemory(PUBLISH_TOOLS))).map((tool) => tool.name);
 
 // 모델에게 도구 오류로 돌려주는 이름. 모델(과 사람)이 다음 행동을 가를 수 있게 원인마다 다르다.
 export const TOOL_ERRORS = [
@@ -237,14 +245,17 @@ export function supervisorFailure(text: string): SupervisorFailure | null {
 // 모델에게 다시 보내라고 알리는 이름(src/body/config.ts의 RESEND_ERRORS)과 같은 목록이고 test/session/tool-wire.test.ts가 대조한다.
 export const NOT_POSTED: readonly string[] = ["busy", "not_running", "too_many_calls", "value_missing", "value_mismatch", "too_large", "bad_arguments", "malformed_argument", "unknown_field"];
 
-export function notPosted(reply: ToolReply): boolean {
-  if (reply.kind === "error") return NOT_POSTED.includes(reply.code);
+// 지우기 확인의 부탁은 ok일 때만 답이다. 그 밖의 답이면 확인 글이 나갔는지 몰라도 본체가 글로 답해야 한다.
+export function notPosted(name: string, reply: ToolReply): boolean {
+  const asksForget = name === ASK_FORGET_TOOL.name;
+  if (reply.kind === "error") return asksForget || NOT_POSTED.includes(reply.code);
   let value: unknown;
   try {
     value = JSON.parse(new TextDecoder().decode(reply.value));
   } catch {
-    return false;
+    return asksForget;
   }
+  if (asksForget) return !isRecord(value) || value.outcome !== "ok";
   return isRecord(value) && value.outcome === ("refused" satisfies SupervisorFailure) && typeof value.reason === "string" && NOT_POSTED.includes(value.reason);
 }
 

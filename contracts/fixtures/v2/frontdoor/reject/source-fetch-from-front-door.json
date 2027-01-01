@@ -14,7 +14,7 @@
     "reason": "wrong_direction"
   },
   "keys": {
-    "front-door": "cqK-EKnZRXCEM4N-LWf6H7lIGdZx_3nV0SfYvleRPGc"
+    "front-door": "ZhMIW0kaT4pwHWUC_QPHqlDfBQSDh_IEUQ69PqV7gO0"
   },
   "context": {
     "now": 1795046400000,
@@ -45,7 +45,7 @@
       "request_id": "00000000-0000-4000-8000-0000000000c0",
       "nonce": "000000000000000000000000000000c0"
     },
-    "signature": "zfIOUV7rK-5py6bvflm-2nErPU7ebCrnM3IUffF8kAYLHy13fP7LlXUZ3ejRYGIhMf6D_I-8q_sDqh5jMxOKDw",
+    "signature": "gvgTJjKJlu-LqiLAP7qrLH7RnninTOl1_klD1FhD3KbBOsdDg5wgPuY42Y3QWVhOwsS7lxEF9csZWjqzGgXuBA",
     "body": {
       "input_job_id": "00000000-0000-4000-8000-000000000070",
       "source_ref": "originals/00000000-0000-4000-8000-00000000007e",

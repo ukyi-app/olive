@@ -23,6 +23,7 @@ import { constants as sqliteOpen, Database, SQLiteError } from "bun:sqlite";
 import { type BigIntStats, closeSync, constants as fileOpen, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import {
+  digestOf,
   HOOK_EVENTS,
   type InstructionAction,
   INSTRUCTIONS,
@@ -43,7 +44,7 @@ import {
   STOP_FAILURE_ERRORS,
   TASK_CANCEL_REASONS,
 } from "../contract/v1/index.ts";
-import { MERGE_COMMIT } from "../contract/v2/index.ts";
+import { ERASE_CONFIRM_DIGEST, MERGE_COMMIT } from "../contract/v2/index.ts";
 import * as accounts from "./accounts.ts";
 import { classify, describe, type Faults, LedgerUnavailableError, NO_FAULTS, type UnavailableReason } from "./errors.ts";
 import {
@@ -3352,6 +3353,7 @@ export class Ledger {
 
   // 바로 앞까지의 세션이 마지막으로 읽었지만 끝맺지 못한 관리자의 말. 없으면 null이다. 가장 최근 세션은 보지 않는다: 새 세션 줄이 있으면 앞 세션은 새 답을
   // 등록하지 못한다. 등록한 글이 모두 isStart면 끝맺지 못한 말이고, 아닌 글이 하나라도 있으면 끝난 말이다. published는 그 말이 맡긴 작업으로 게시 후보를 냈는가다.
+  // 지우기 확인을 부탁한 말도 끝난 말이다: 관리자가 그 버튼으로 지우면 잊음 때문에 세션이 바뀐다.
   // 함정: 글이 하나도 없으면 턴이 정상으로 끝났는지 장부로는 모른다. 그 말의 마지막 일부터 앞 세션의 정지까지 withinMs를 넘으면 답 없이 마친 말로 본다. 비상
   // 정지가 있었으면 그것을 받은 때를 세션의 정지로 친다: 정지 중에는 session_stop을 적지 않아, 오래 정지했다 풀면 늦은 때로 재게 된다.
   // 함정: 출처는 말을 고른 뒤에 본다. 고르는 조건에 넣으면 마지막 말이 경보일 때 더 앞 세션의 말로 넘어간다.
@@ -3375,6 +3377,15 @@ export class Ledger {
         const reply = this.#replyCandidate("c.recipient = ? AND c.job_id = ?", sender, id);
         if (reply === null || !query.isStart(reply)) return null;
       }
+      // 카드의 줄에는 입력의 칸이 없다. 낸 본문(frontdoor/outputs.ts의 prepare)을 이 말의 것으로 다시 지어 그 지문과 견준다.
+      const cards = this.#db
+        .query(
+          `SELECT s.request_digest AS digest, o.job_id, o.stop_generation, o.execution_generation FROM frontdoor_sent_outputs o
+             JOIN frontdoor_sent_jobs s ON s.recipient = o.recipient AND s.job_id = o.job_id AND s.action = o.action
+            WHERE o.recipient = ? AND o.action = 'approval_card_request' AND o.candidate_digest = ?`,
+        )
+        .all(sender, ERASE_CONFIRM_DIGEST) as { digest: string; job_id: string; stop_generation: number; execution_generation: number }[];
+      if (cards.some(({ digest, ...card }) => digestOf({ ...card, input_job_id: word.id, candidate_digest: ERASE_CONFIRM_DIGEST }) === digest)) return null;
       const work = this.#db
         .query(
           `SELECT MAX(t.created_at) AS asked, MAX(EXISTS (SELECT 1 FROM frontdoor_sent_outputs o WHERE o.recipient = ? AND o.action = 'publication_candidate' AND o.run_id = t.run_id)) AS published

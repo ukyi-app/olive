@@ -11,7 +11,7 @@ import type { BodySwitches } from "../../src/body/config.ts";
 import { podLog, switchesOn } from "../../src/main/body-mcp.ts";
 import { STOP_FAILURE_ERRORS } from "../../src/contract/v1/index.ts";
 import { sealSessionEnvelope, VALUE_MAX_BYTES, valueDigestOf, verifySessionEnvelope } from "../../src/contract/session-io/index.ts";
-import { AUTHOR_TOOLS, PUBLISH_TOOLS, SUPERVISOR_FAILURES, type SupervisorFailure, type ToolReply, TOOLS, withKnowledge, withLearning, withMemory, withPulls, withReading, withStarts } from "../../src/session/tool-wire.ts";
+import { AUTHOR_TOOLS, PUBLISH_TOOLS, SUPERVISOR_FAILURES, type SupervisorFailure, type ToolReply, TOOLS, withErasing, withKnowledge, withLearning, withMemory, withPulls, withReading, withStarts } from "../../src/session/tool-wire.ts";
 import { TOOL_WAIT_MS } from "../../src/session/tools.ts";
 import { FAILURE_NOTICES, type TurnReport } from "../../src/session/turn-report.ts";
 import { createToolCalls, type ToolCallNote, type ToolHandler } from "../../src/supervisor/dispatch/tool-calls.ts";
@@ -121,6 +121,20 @@ test("배우기를 켠 본체의 목록은 끈 목록의 끝에 도구 하나를
       expect(lines[0]).toBe(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { tools: learn ? withLearning(off) : off } }));
       expect([starts, learn, called]).toEqual([starts, learn, learn ? ["learn"] : []]);
       if (!learn) expect(JSON.parse(lines[1]!)).toEqual({ jsonrpc: "2.0", id: 2, error: { code: -32602, message: "unknown tool" } });
+    }
+  }
+});
+
+test("지우기 확인을 켠 본체의 목록은 끈 목록의 끝에 도구 하나를 더한 것이고, 안내만 켠 본체와 끈 본체는 그 도구를 제어에 넘기지 않는다", async () => {
+  for (const learn of [false, true]) {
+    for (const forget of [undefined, true, "ask"] as const) {
+      const knowing = withKnowledge(withMemory(PUBLISH_TOOLS));
+      const off = learn ? withLearning(knowing) : knowing;
+      const c = connector(async () => said({ outcome: "ok" }), { changes: "publish", memory: true, knowledge: true, ...(learn ? { learn } : {}), ...(forget === undefined ? {} : { forget }) });
+      await c.send("tools/list", {});
+      expect(c.lines[0]).toBe(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { tools: forget === "ask" ? withErasing(off) : off } }));
+      const { error } = await c.model("ask_forget");
+      expect([learn, forget, c.calls, error]).toEqual([learn, forget, ...(forget === "ask" ? [[{ name: "ask_forget", args: {} }], undefined] : [[], { code: -32602, message: "unknown tool" }])] as never);
     }
   }
 });
@@ -457,6 +471,81 @@ test("턴 끝: 아직 답을 기다리는 답 호출이 있으면 되돌리지 �
   expect(await c.stop("p1")).toEqual({});
   pending.resolve({ kind: "error", code: "timeout" });
   await waiting;
+});
+
+const ERASING = { forget: "ask" } as const;
+const ERASE_NO: readonly ToolReply[] = [
+  ...["front_door_refused", "input_closed", "unknown_field", "stopped"].map((reason) => said({ outcome: "refused", tool: "ask_forget", reason, field: null })),
+  said({ outcome: "unknown", tool: "ask_forget" }),
+  said({}),
+  { kind: "error", code: "timeout" },
+  { kind: "error", code: "supervisor_unavailable" },
+];
+// 연결기는 답의 바이트를 읽은 뒤 0으로 채운다.
+const copyOf = (reply: ToolReply): ToolReply => (reply.kind === "result" ? { ...reply, value: reply.value.slice() } : reply);
+
+test("지우기 확인의 부탁: ok면 답한 것이라 되돌리지도 실패 글을 보내지도 않는다. ok가 아니면 한 번 되돌리고, 오류로 끝나면 실패 글을 보낸다", async () => {
+  const ok = connector(undefined, ERASING);
+  await ok.submit("p1");
+  await ok.model("ask_forget");
+  expect(await ok.stop("p1")).toEqual({});
+  await ok.submit("p2");
+  await ok.model("ask_forget");
+  await ok.fail("p2");
+  expect(ok.calls.map(({ name }) => name)).toEqual(["ask_forget", "ask_forget"]);
+
+  for (const reply of ERASE_NO) {
+    const label = reply.kind === "error" ? reply.code : new TextDecoder().decode(reply.value);
+    const c = connector(async () => copyOf(reply), ERASING);
+    await c.submit("p1");
+    await c.model("ask_forget");
+    expect(await c.stop("p1"), label).toEqual(BLOCK);
+    expect(await c.stop("p1", true), label).toEqual({});
+    await c.submit("p2");
+    await c.model("ask_forget");
+    await c.fail("p2");
+    expect(c.calls.at(-1), label).toEqual(LOGIN_FAILED);
+  }
+});
+
+test("지우기 확인의 부탁을 답 글과 함께 부르거나 두 번 부르면: 하나라도 답이 됐으면 되돌리지 않고, 모두 빠졌으면 되돌린다. 시작 알림만 함께 나갔으면 그 알림의 글로 되돌린다", async () => {
+  const yes = said({ outcome: "ok" });
+  const no = said({ outcome: "refused", tool: "ask_forget", reason: "front_door_refused", field: null });
+  const reply = ["request_reply", { text: "답" }] as const;
+  const start = ["request_reply", { text: "조사를 시작했어요.", purpose: "start" }] as const;
+  const erase = ["ask_forget", {}] as const;
+  for (const [label, steps, expected] of [
+    ["거절된 부탁 뒤의 답", [[erase, no], [reply, yes]], {}],
+    ["답 뒤의 거절된 부탁", [[reply, yes], [erase, no]], {}],
+    ["받은 부탁과 거절된 부탁", [[erase, yes], [erase, no]], {}],
+    ["거절된 부탁과 받은 부탁", [[erase, no], [erase, yes]], {}],
+    ["거절된 부탁 둘", [[erase, no], [erase, no]], BLOCK],
+    ["시작 알림과 거절된 부탁", [[start, yes], [erase, no]], { decision: "block", reason: NUDGE_STARTED }],
+    ["시작 알림과 받은 부탁", [[start, yes], [erase, yes]], {}],
+  ] as const) {
+    const answers = steps.map(([, answer]) => copyOf(answer));
+    const c = connector(async () => answers.shift()!, { ...ERASING, starts: true });
+    await c.submit("p1");
+    for (const [[name, args]] of steps) await c.model(name, args);
+    expect(await c.stop("p1"), label).toEqual(expected);
+  }
+});
+
+test("지우기 확인의 답이 오기 전에 턴이 끝나면 되돌리지 않고, 뒤에 온 거절은 다음 턴의 수를 바꾸지 않는다", async () => {
+  // 모델이 지어낸 칸(purpose)을 시작 알림으로 세면 기다리는 동안의 턴이 되돌려진다.
+  for (const args of [{}, { purpose: "start" }]) {
+    const pending = Promise.withResolvers<ToolReply>();
+    const replies: (() => Promise<ToolReply>)[] = [() => pending.promise];
+    const c = connector(() => replies.shift()?.() ?? Promise.resolve(said({ outcome: "ok" })), { ...ERASING, starts: true });
+    await c.submit("p1");
+    const waiting = c.model("ask_forget", args);
+    expect(await c.stop("p1"), JSON.stringify(args)).toEqual({});
+    await c.submit("p2");
+    await c.model("request_reply", { text: "답" });
+    pending.resolve(said({ outcome: "refused", tool: "ask_forget", reason: "front_door_refused", field: null }));
+    await waiting;
+    expect(await c.stop("p2"), JSON.stringify(args)).toEqual({});
+  }
 });
 
 test("턴 표시: 제어의 도구 기다림 상한은 Claude Code가 호출을 뒤로 돌리는 120초(2.1.348 실측)보다 짧다", () => {

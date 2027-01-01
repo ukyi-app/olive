@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
-import { type HandshakeState, type JobRef, type JobStatus, type LookupOutcome } from "../../../src/contract/v2/index.ts";
+import { ERASE_CONFIRM_DIGEST, type HandshakeState, type JobRef, type JobStatus, type LookupOutcome } from "../../../src/contract/v2/index.ts";
 import type { FrontDoorInputSubmitInput, Ledger } from "../../../src/ledger/index.ts";
 import { WAITING_NOTICES } from "../../../src/session/input.ts";
 import { ACCOUNT_WAITS, type AccountHold, type AccountRef } from "../../../src/supervisor/accounts/fixed.ts";
@@ -12,9 +12,11 @@ import { type SessionLoopPorts, sessionTick } from "../../../src/supervisor/disp
 import { type BlockedNoticeNote, createBlockedNotice, INTERRUPTED_HEAD, INTERRUPTED_WITHIN_MS, interruptedText, NOTICE_BACKOFF_MAX_BEATS, NOTICE_MAX, noticeText } from "../../../src/supervisor/frontdoor/blocked-notice.ts";
 import type { FrontDoorLink } from "../../../src/supervisor/frontdoor/link.ts";
 import { maskForPublic } from "../../../src/supervisor/frontdoor/public-check.ts";
+import { createFrontDoorOutputs } from "../../../src/supervisor/frontdoor/outputs.ts";
 import { createReplyCandidates, ledgerReplyClosures, replyContent, type ReplyPurpose } from "../../../src/supervisor/frontdoor/reply-candidates.ts";
 import { REPLY_WITHHELD_NOTICE } from "../../../src/supervisor/frontdoor/reply-tool.ts";
 import { createTestReply, TEST_REPLY_TEXT, type TestReplyNote } from "../../../src/supervisor/frontdoor/test-reply.ts";
+import { createEraseWiring } from "../../../src/supervisor/runtime/erase-tool-wiring.ts";
 import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
 import { sweepReplies } from "../../../src/supervisor/scheduler/result-store.ts";
 import { beginSession, digest, from, id, must, NOW, open, ready, sendOutput, SESSION_EXECUTOR, tempDir, tempPath } from "../../ledger/helpers.ts";
@@ -1011,6 +1013,46 @@ describe("세션이 바뀌어 끝맺지 못한 말", () => {
     c.change();
     await c.beat(3);
     expect(c.got()).toEqual([[word.jobId, sha(TEXT)]]);
+  });
+
+  test("지우기 확인을 부탁한 말은 끝난 말이다: 그 버튼으로 지워 세션이 끝나도 내지 않는다. 부탁하지 않은 말, 다른 말이 부탁한 말, 게시의 확인 카드를 낸 말에는 낸다", async () => {
+    type Chat = ReturnType<typeof chat>;
+    const shown = (c: Chat) => {
+      const f = front();
+      f.state.status = { state: "confirmed", result: { outcome: "shown" } };
+      return { ledger: c.ledger, gate: c.intake, current: () => f.link, now: () => c.time.at, random: c.random };
+    };
+    const askErase = async (c: Chat, word: FrontDoorInputSubmitInput) => {
+      const live = c.ledger.liveSession();
+      if (!live.known || live.value === null) throw new Error("세션 없음");
+      const { ask_forget } = createEraseWiring({ ledger: c.ledger, outputs: shown(c), replyWaitMs: 0, monoNow: () => 0 });
+      const facts = { runId: c.first.runId, session: { id: c.first.sessionId, generation: live.value.generation }, inputJobId: word.jobId, callId: id(), receivedAt: c.time.at };
+      expect(await ask_forget(facts, {}, 0, () => true)).toEqual({ outcome: "ok", tool: "ask_forget" });
+    };
+    const publishCard = async (c: Chat, word: FrontDoorInputSubmitInput) => {
+      const fields = { input_job_id: word.jobId, candidate_digest: digest("게시 후보") };
+      expect(fields.candidate_digest).not.toBe(ERASE_CONFIRM_DIGEST);
+      expect((await createFrontDoorOutputs(shown(c)).issue({ action: "approval_card_request", fields })).kind).toBe("answered");
+    };
+    const ways: [string, (c: Chat, gone: FrontDoorInputSubmitInput, word: FrontDoorInputSubmitInput) => Promise<void> | void, boolean][] = [
+      ["그 말이 부탁함", (c, _gone, word) => (c.read(word), askErase(c, word)), false],
+      ["부탁하지 않음", (c, _gone, word) => void c.read(word), true],
+      ["다른 말이 부탁함", async (c, gone, word) => (await askErase(c, gone), void c.read(word)), true],
+      ["게시의 확인 카드", (c, _gone, word) => (c.read(word), publishCard(c, word)), true],
+    ];
+    for (const [name, way, noticed] of ways) {
+      const c = chat();
+      const gone = c.hear();
+      const word = say(c.ledger, { now: c.time.at });
+      await way(c, gone, word);
+      c.after(1);
+      forget(c.ledger, gone.sourceRef.ref);
+      c.change();
+      const read = c.ledger.peekInterruptedInput({ sender: "front-door", at: c.time.at, withinMs: INTERRUPTED_WITHIN_MS, isStart: () => false });
+      expect([name, read]).toEqual([name, { known: true, value: noticed ? { inputJobId: word.jobId, published: false } : null }]);
+      await c.beat(3);
+      expect([name, c.got()]).toEqual([name, noticed ? [[word.jobId, sha(TEXT)]] : []]);
+    }
   });
 
   test("세션이 잇달아 바뀌고 사이의 세션이 말을 하나도 읽지 않았어도 하나이고, 앞 세션이 읽었다는 것을 늦게 알아도 하나다", async () => {

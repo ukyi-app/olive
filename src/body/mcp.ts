@@ -28,6 +28,7 @@
 //   버린 탓에 끝을 알리지 못한 턴은 제어가 기다린 뒤 까닭 모름으로 다룬다(src/session/input.ts).
 // - TURN_END(Stop): 이번 턴의 답 호출이 0번이고 아직 되돌리지 않았으면 block으로 한 번 되돌린다. 호출은 답을 받은 때가 아니라 온 때 센다:
 //   실패했거나 기다리는 호출도 이미 게시됐을 수 있어 되돌리면 두 번 답한다. 게시 전 거절이 확실한 호출(notPosted)만 그 답을 받은 때 도로 뺀다.
+//   지우기 확인의 부탁(ask_forget)도 답 호출로 센다: 확인 글이 답이다. 이 호출은 ok가 아니면 모두 도로 뺀다.
 //   시작 알림(purpose가 start)은 답이 아니라 따로 센다. 그것만 보낸 턴은 결과를 받아 답하라는 글(NUDGE_STARTED)로 되돌린다.
 //   함정: 취소된 말이나 답을 start로 잘못 적은 말도 시작 알림만 보낸 턴으로 보인다. 연결기는 가르지 못해 그때는 그대로 끝내라고 글에 적는다.
 //   되돌린 뒤의 Stop은 stop_hook_active가 참이다(2.1.348 실측). 되돌렸는데 참이 아니면 되돌린 그 훅이 다시 온 것이라 턴의 끝으로 보지 않는다.
@@ -48,7 +49,7 @@ import { join } from "node:path";
 import { VALUE_MAX_BYTES } from "../contract/session-io/index.ts";
 import { STOP_FAILURE_ERRORS } from "../contract/v1/index.ts";
 import { RUN_NAME, TOOL_SOCKET } from "../session/relay-layout.ts";
-import { encodeToolRequest, notPosted, supervisorFailure, AUTHOR_TOOLS, type ListedTool, PUBLISH_TOOLS, TOOLS, type ToolError, type ToolName, type ToolReply, withKnowledge, withLearning, withMemory, withPulls, withReading, withStarts } from "../session/tool-wire.ts";
+import { encodeToolRequest, notPosted, supervisorFailure, ASK_FORGET_TOOL, AUTHOR_TOOLS, type ListedTool, PUBLISH_TOOLS, TOOLS, type ToolError, type ToolName, type ToolReply, withErasing, withKnowledge, withLearning, withMemory, withPulls, withReading, withStarts } from "../session/tool-wire.ts";
 import { encodeTurnReport, FAILURE_KINDS, FAILURE_NOTICES, noticeArgs, opens, TURN_FAILURE_FIELD, TURN_REPORT, turnIdOf, type TurnReport } from "../session/turn-report.ts";
 import { AUTHOR, type BodySwitches, READING, REVIEW } from "./config.ts";
 import { callTool } from "./socket.ts";
@@ -93,7 +94,8 @@ export function createMcpServer(deps: McpDeps) {
   const searchable = deps.memory === true ? withMemory(working) : working;
   const knowing = deps.knowledge === true ? withKnowledge(searchable) : searchable;
   const starting = deps.starts === true ? withStarts(knowing) : knowing;
-  const tools = deps.learn === true ? withLearning(starting) : starting;
+  const learning = deps.learn === true ? withLearning(starting) : starting;
+  const tools = deps.forget === "ask" ? withErasing(learning) : learning;
   // 끈 역할의 부탁. start_worker는 모든 목록에 있어 이름만 보면 끈 본체의 부탁도 감독까지 간다.
   // 함정: 읽기를 켜면 start_worker에 저장소의 칸이 생겨 작성의 부탁도 스키마에 맞는다. 감독이 작성을 받고 있으면 접수되므로, 작성을 끈 본체는 여기서 막는다.
   const offRoles: readonly unknown[] = [
@@ -208,7 +210,7 @@ export function createMcpServer(deps: McpDeps) {
   // 호출 하나를 제어에 넘기고 결과 이름을 남긴다. 돌려주는 것은 모델에게 줄 MCP 결과다. uncount는 게시 전 거절이 확실할 때 부른다.
   async function forward(name: string, bytes: Uint8Array, uncount: () => void = () => {}) {
     const reply = await deps.call(name, bytes);
-    if (notPosted(reply)) uncount();
+    if (notPosted(name, reply)) uncount();
     if (reply.kind === "error") {
       deps.log(`도구 ${name}: ${reply.code}`);
       return toolError(reply.code);
@@ -231,9 +233,9 @@ export function createMcpServer(deps: McpDeps) {
       return error(id, RPC.params, "unknown tool");
     }
     // 답이 온 때는 다른 턴일 수 있어, 센 턴의 표시를 쥐고 그것만 고친다.
-    const asked = name === REPLY_TOOL ? marks : unmarked();
+    const asked = name === REPLY_TOOL || name === ASK_FORGET_TOOL.name ? marks : unmarked();
     // 끈 본체가 목적을 적은 호출은 아래에서 거절하며 도로 뺀다.
-    const kind = isRecord(args) && args.purpose === "start" ? "starts" : "replies";
+    const kind = name === REPLY_TOOL && isRecord(args) && args.purpose === "start" ? "starts" : "replies";
     asked[kind] += 1;
     const uncount = () => void (asked[kind] -= 1);
     if (!isRecord(args)) {
