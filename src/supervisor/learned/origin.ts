@@ -2,8 +2,7 @@
 // said는 병합 전에도 쓰일 수 있는 등급이라 막는 쪽으로 기운다: 인용이나 물은 말인지 모르면 arranged로 낮춘다.
 // 표본과 막지 못하는 것(let_through)은 test/fixtures/learn-origin.json에 있다.
 import { CUT, outside } from "../frontdoor/asked-publication.ts";
-
-export type LearnGrade = "said" | "arranged";
+import type { LearnGrade } from "./types.ts";
 
 export interface OriginWord {
   readonly requestId: string;
