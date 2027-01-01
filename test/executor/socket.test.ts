@@ -169,7 +169,7 @@ function made(result: ReturnType<typeof createExecutorSocket>) {
   return result.socket;
 }
 
-// port를 주지 않으면 감독 흉내를 새로 띄운다. 주면 그 포트로 붙는다(닫힌 포트 시험).
+// port를 주지 않으면 감독 흉내를 새로 띄운다. 주면 그 포트로 붙는다(연결을 바로 끊는 시험).
 // wrap은 소켓이 부르는 connect를 감싼다(시험이 붙기의 결과를 늦게 돌려준다).
 // supervisorLeaf는 감독 흉내의 인증서, clock은 만료를 지켜보는 시계의 값, expiry는 그 시계·타이머를 바꿔 끼운다(고장 시험).
 async function setup(
@@ -776,10 +776,9 @@ test("닫기: link가 그 연결을 닫으면(맞춤 기한) 소켓도 닫고, �
 });
 
 test("다시 붙기: 간격은 처음에서 곱해 상한까지 늘고, 타이머가 부르기 전에는 붙지 않는다. 무작위는 정한 비율 안에서만 덜어 낸다", async () => {
-  // 닫힌 포트: 붙기가 바로 실패한다.
-  const gone = await startTlsServer({ host: HOST, port: 0, material: material(pki.supervisor()), now: Date.now, onConnection: () => {} });
-  const port = gone.port;
-  await gone.close();
+  // 연결을 바로 끊는 포트: 붙기가 바로 실패한다. 포트를 닫아 두면 나란히 도는 다른 시험이 그 번호를 얻어 답할 수 있다.
+  using reset = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { open(s) { s.terminate(); }, data() {} } });
+  const { port } = reset;
 
   const s = await setup({ port });
   s.socket.start();
@@ -840,10 +839,8 @@ test("멈춤: 열린 소켓을 닫고 더 붙지 않는다. 기다리는 중이�
   expect(connectings(s)).toBe(1);
 
   // 기다리는 중: 걸어 둔 기다림을 거두고, 타이머가 늦게 불러도 붙지 않는다.
-  const gone = await startTlsServer({ host: HOST, port: 0, material: material(pki.supervisor()), now: Date.now, onConnection: () => {} });
-  const port = gone.port;
-  await gone.close();
-  const w = await setup({ port });
+  using reset = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { open(s) { s.terminate(); }, data() {} } });
+  const w = await setup({ port: reset.port });
   w.socket.start();
   await until(() => w.timer.waits.length === 1);
   await w.socket.stop();
