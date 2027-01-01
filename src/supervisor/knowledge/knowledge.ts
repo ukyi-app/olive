@@ -70,10 +70,6 @@ export interface Knowledge {
   // 다음에 다시 읽는다). roomMs는 부르는 쪽이 기다릴 수 있는 시간이다. briefMs를 주면 그만큼만, 주지 않은 세션의 첫 물음은 KNOWLEDGE_FIRST_WAIT_MS까지만 기다리고,
   // 그때까지 읽지 못했으면 읽기를 둔 채 null이다. briefMs는 읽기 자체의 예산을 줄이지 않는다.
   choose(session: SessionKey, roomMs: number, briefMs?: number): Promise<Chosen | null>;
-  // 지금의 main을 따로 읽는다. 어느 세션의 판도 아니라서 choose의 답과 앞 판을 바꾸지 않고, 세션의 읽기와 서로 이어받지 않는다. 읽지 못했으면 null이다.
-  // 도는 읽기가 있으면 끝난 뒤에 묻고, 그 사이에 세션이 물으면 세션의 읽기가 이것이 끝나기를 기다린다. 기다려도 첫 물음의 상한은 그대로다.
-  // 기록은 남기지 않는다: knowledge_read는 세션이 물은 결과다.
-  latest(): Promise<Edition | null>;
   // 읽던 것을 버리고 더 읽지 않는다.
   stop(): void;
 }
@@ -130,10 +126,7 @@ export function createKnowledge(deps: KnowledgeDeps): Knowledge {
   let reading: { readonly key: string; readonly work: Promise<Chosen | null>; readonly stop: AbortController } | null = null;
   // 마지막으로 물은 세션. 그 세션의 첫 물음인지 가른다.
   let asked: string | null = null;
-  // 어느 세션의 것도 아닌 읽기. 현관은 지식 글 물음을 한 번에 하나만 처리하고 겹친 물음에는 답하지 않아, 세션의 읽기와 차례로 묻는다.
-  let apart: Promise<unknown> | null = null;
   let ended = false;
-  const ending = new AbortController();
 
   const note = (value: KnowledgeNote): void => {
     try {
@@ -204,31 +197,26 @@ export function createKnowledge(deps: KnowledgeDeps): Knowledge {
     return { commit, files, leftOut };
   }
 
-  // 판 하나를 현관에서 읽는다. 쥔 판을 건드리지 않는다.
-  async function fetched(end: number, signal: AbortSignal): Promise<{ readonly edition: Edition; readonly bytes: number } | KnowledgeFailure | "cancelled"> {
+  async function read(key: string, budgetMs: number, signal: AbortSignal): Promise<Chosen | null> {
+    const from = deps.elapsed();
+    const end = from + budgetMs;
     let got = await collect(end, signal);
     // 읽는 사이에 main이 움직였다. 처음부터 한 번만 다시 묻는다.
     if (got === "changed" && !signal.aborted) got = await collect(end, signal);
-    if (signal.aborted) return "cancelled";
-    if (typeof got === "string") return got;
-    const bundle = readBundle(got.bytes, got.commit);
-    if (bundle === null) return "bundle_malformed";
-    const edition = await screened(got.commit, bundle, signal);
-    return signal.aborted ? "cancelled" : { edition, bytes: got.bytes.length };
-  }
-
-  async function read(key: string, budgetMs: number, signal: AbortSignal): Promise<Chosen | null> {
-    const from = deps.elapsed();
-    if (apart !== null) await apart;
-    const result = signal.aborted ? "cancelled" : await fetched(from + budgetMs, signal);
-    // 읽기가 끝나고 여기서 이어지는 사이에도 새 세션이 이 읽기를 버릴 수 있다.
-    const got = signal.aborted ? "cancelled" : result;
-    const tookMs = Math.round(deps.elapsed() - from);
-    note(typeof got === "string" ? { result: got, files: 0, bytes: 0, tookMs } : { result: "ok", files: got.edition.files.length, bytes: got.bytes, tookMs });
+    let edition: Edition | null = null;
+    let result: KnowledgeNote["result"] = "ok";
+    if (typeof got === "string") result = got;
+    else {
+      const bundle = readBundle(got.bytes, got.commit);
+      if (bundle === null) result = "bundle_malformed";
+      else edition = await screened(got.commit, bundle, signal);
+    }
+    if (signal.aborted) result = "cancelled";
+    note({ result, files: result === "ok" ? edition!.files.length : 0, bytes: typeof got === "string" || result !== "ok" ? 0 : got.bytes.length, tookMs: Math.round(deps.elapsed() - from) });
     // 아직 묻지 않은 세션의 실패로 앞 판을 정하면, 첫 물음 전에 현관이 나아져도 지운 글이 그 세션 내내 나온다.
-    if (got === "cancelled" || (typeof got === "string" && asked !== key)) return null;
-    if (typeof got !== "string") held = { key, edition: got.edition, stale: null };
-    else if (held !== null) held = { key, edition: held.edition, stale: got };
+    if (result === "cancelled" || (result !== "ok" && asked !== key)) return null;
+    if (result === "ok") held = { key, edition: edition!, stale: null };
+    else if (held !== null) held = { key, edition: held.edition, stale: result };
     return held;
   }
 
@@ -270,18 +258,8 @@ export function createKnowledge(deps: KnowledgeDeps): Knowledge {
       asked = key;
       return within(readingFor(key, Math.min(KNOWLEDGE_BUDGET_MS, roomMs)), waitMs);
     },
-    async latest() {
-      while (reading !== null || apart !== null) await (reading?.work ?? apart);
-      if (ended) return null;
-      const work = fetched(deps.elapsed() + KNOWLEDGE_BUDGET_MS, ending.signal).catch(() => null);
-      apart = work;
-      const got = await work;
-      apart = null;
-      return ending.signal.aborted || got === null || typeof got === "string" ? null : got.edition;
-    },
     stop() {
       ended = true;
-      ending.abort();
       reading?.stop.abort();
     },
   };
