@@ -709,10 +709,11 @@ const START_NOTE = { text: "조사를 시작했어요", purpose: "start" };
 const BLOCK_STARTED = { decision: "block", reason: NUDGE_STARTED };
 
 test("시작 알림만 보낸 턴: 게시됐는지 몰라도 결과를 받아 답하라고 한 번만 되돌리고, 답 없이 다시 끝나면 놓아준다. 다음 턴에는 남지 않는다", async () => {
-  expect(NUDGE_STARTED).toContain("worker_result");
+  expect(NUDGE_STARTED).toContain("worker_result로 받고, 그 답을 purpose 없이 request_reply 도구로 보내라.");
+  expect(NUDGE_STARTED).toContain("그 알림에 이미 답을 담았거나, 이 말이 취소됐거나 기한이 지났으면 더 보내지 말고 끝내라.");
   for (const reply of [said({ outcome: "ok" }), said({ outcome: "unknown" }), { kind: "error", code: "timeout" }] as const) {
     const name = JSON.stringify(reply);
-    const c = connector(async () => reply, { starts: true });
+    const c = connector(async () => structuredClone(reply), { starts: true });
     await c.submit("p1");
     await c.model("request_reply", START_NOTE);
     expect(await c.stop("p1"), name).toEqual(BLOCK_STARTED);
@@ -721,7 +722,7 @@ test("시작 알림만 보낸 턴: 게시됐는지 몰라도 결과를 받아 �
     await c.model("request_reply", START_NOTE);
     expect(await c.stop("p1", true), name).toEqual({});
     expect(c.reports, name).toEqual([null]);
-    expect(c.logs.at(-1), name).toContain("답 호출 0번, 시작 알림 2번");
+    expect(c.logs.at(-1), name).toBe("턴을 놓아준다(답 호출 0번, 되돌린 뒤)");
     await c.submit("p2");
     expect(await c.stop("p2"), name).toEqual(BLOCK);
   }
@@ -745,6 +746,19 @@ test("게시 전에 거절된 시작 알림은 보낸 것으로 세지 않는다
   expect(await c.stop("p1")).toEqual(BLOCK);
   await c.fail("p1");
   expect(c.calls).toEqual([{ name: "request_reply", args: START_NOTE }, LOGIN_FAILED]);
+});
+
+test("시작 알림의 답을 기다리는 동안 턴이 끝나도 한 번 되돌리고, 오류로 끝나면 실패 글은 제어에 맡긴다", async () => {
+  const pending = Promise.withResolvers<ToolReply>();
+  const c = connector(() => pending.promise, { starts: true });
+  await c.submit("p1");
+  const waiting = c.model("request_reply", START_NOTE);
+  expect(await c.stop("p1")).toEqual(BLOCK_STARTED);
+  const ending = c.fail("p1");
+  pending.resolve({ kind: "error", code: "timeout" });
+  await Promise.all([waiting, ending]);
+  expect(c.calls).toEqual([{ name: "request_reply", args: START_NOTE }]);
+  expect(c.reports).toEqual(["authentication_failed"]);
 });
 
 test("실패 알림: 감독의 답이 늦어도 훅에는 바로 답한다", async () => {

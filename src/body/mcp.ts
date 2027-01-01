@@ -129,8 +129,9 @@ export function createMcpServer(deps: McpDeps) {
 
   // 이번 턴의 앞부분을 이 연결기가 보지 못했다(턴 도중에 떴거나 첫 TURN_START가 닿지 않았다). 앞의 답 호출이 있었는지 모른다.
   const blind = () => turn === null && ended.size === 0;
-  const counted = (unseen: boolean) =>
-    `${unseen ? "턴의 시작을 보지 못해 앞의 답 호출은 모름, 본 " : ""}답 호출 ${marks.replies}번${marks.starts === 0 ? "" : `, 시작 알림 ${marks.starts}번`}`;
+  // 함정: 턴 끝의 줄은 homelab의 Vector(platform/observability/stack/vector/vector.yaml의 olive_turns)가 글자 그대로 읽어 경보로 바꾼다.
+  // 시작 알림 수를 더하면 그 턴의 실패와 복구가 조용히 버려지므로 되돌리는 줄에만 적는다.
+  const counted = (unseen: boolean) => (unseen ? `턴의 시작을 보지 못해 앞의 답 호출은 모름, 본 답 호출 ${marks.replies}번` : `답 호출 ${marks.replies}번`);
 
   // 훅의 답은 글 하나의 JSON이다. 빈 객체는 "그대로 간다"이다.
   const hookAnswer = (id: Id, value: object) => answer(id, { content: [{ type: "text", text: JSON.stringify(value) }], isError: false });
