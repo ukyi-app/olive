@@ -278,8 +278,8 @@ export function createFactsView(mask: typeof redact, source: "kubernetes" | "log
   const counts = new WeakMap<object, Withheld>();
   const known = source === "metrics" ? LABELS : NO_LABELS;
   return {
-    mask: (input, kind) => {
-      const masked = mask(input, kind);
+    mask: (input, kind, whole) => {
+      const masked = mask(input, kind, whole);
       const keeper = new Keeper(kind, marksOf(masked));
       const all = isObject(masked.value) ? masked.value : {};
       const value =

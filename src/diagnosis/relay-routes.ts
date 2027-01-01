@@ -1,6 +1,6 @@
 // 관측 중계의 길, 매개변수, 실패 코드를 아는 단 한 자리. 중계(src/observation/)의 꼴이 바뀌면 여기만 고친다.
 // 매개변수의 꼴과 상한은 중계가 지킨다. 여기서는 모르는 이름을 거절하고, 모델에게 꼴을 알리고, 답을 읽는다.
-import { briefNotice, briefOf, type BriefPath, isBriefPath, type Row, type Total } from "./list-brief.ts";
+import { briefNotice, briefOf, type BriefPath, isBriefPath, RANKS, type Row, type Total } from "./list-brief.ts";
 import { isLogApp, LOG_APPS, LOG_SOURCES, type LogApp } from "./log-phrases.ts";
 import type { Family, QueryRecord } from "./shared.ts";
 
@@ -104,7 +104,7 @@ export const ROUTES = {
       labelSelector: { description: "목록에서만" },
       fieldSelector: { description: "목록에서만. 예: involvedObject.name=web-0" },
       limit: { description: "목록의 쪽 크기. 1~100" },
-      continue: { description: "앞 답의 continue 값. limit과 path만 함께 준다" },
+      continue: { description: "앞 답의 continue 값. path와 pick은 앞쪽과 똑같이 주고 셀렉터는 뺀다. 만료되면 첫 쪽부터 다시 묻는다" },
       pick: { description: "항목마다 남길 칸을 쉼표로 잇는다. 배열은 안의 모든 항목에서 고른다. 예: metadata.name,status.phase,status.containerStatuses.restartCount" },
     },
   },
@@ -180,10 +180,10 @@ export interface RelayQuery {
   readonly url: string;
   readonly window: { readonly start: string; readonly end: string } | null;
   readonly cursor: string | null;
-  // 중계에 보내는 매개변수. path와 pick은 뺀다.
+  // 모델이 준 매개변수 가운데 중계에 보내는 것. path와 pick은 뺀다.
   readonly params: Args;
   readonly pick: readonly string[] | null;
-  // 칸을 고르지 않은 클러스터 전체 목록이면 그 경로. 답을 요약으로 줄인다(list-brief.ts).
+  // 칸을 고르지 않은 클러스터 전체 목록이면 그 경로. 중계에 요약이 읽는 칸만 달라고 하고(url의 view), 답을 요약으로 줄인다(list-brief.ts).
   readonly brief: BriefPath | null;
 }
 
@@ -206,7 +206,9 @@ export function buildQuery(name: RouteName, input: unknown): { readonly ok: true
   if (!/^\/[A-Za-z0-9._\/-]*$/.test(path) || (route.path === undefined && !/^\/apis?\//.test(path))) return { ok: false, problem: "path는 /api/나 /apis/로 시작하는 경로여야 하고 질의(?)를 붙이지 않는다" };
   const pick = picked === undefined ? null : picked.split(",").map((part) => part.trim());
   if (pick !== null && (pick.length > 20 || !pick.every((part) => PICK.test(part)))) return { ok: false, problem: "pick은 칸의 자리를 점으로 이은 것이고 20개까지다" };
-  const text = new URLSearchParams(params).toString();
+  // 셀렉터만 붙인 것도 전체 목록이다: type!=Normal처럼 거의 모두를 고르는 조건이 있어 작다는 보장이 없다.
+  const brief = pick === null && isBriefPath(path) ? path : null;
+  const text = new URLSearchParams({ ...params, ...(brief === null ? {} : { view: "brief" }) }).toString();
   const { query, start, end, time, labelSelector, fieldSelector } = params;
   const selectors = [labelSelector, fieldSelector].filter((part) => part !== undefined).join(" ");
   return {
@@ -219,8 +221,7 @@ export function buildQuery(name: RouteName, input: unknown): { readonly ok: true
       cursor: params.continue ?? null,
       params,
       pick,
-      // 셀렉터만 붙인 것도 전체 목록이다: type!=Normal처럼 거의 모두를 고르는 조건이 있어 작다는 보장이 없다.
-      brief: pick === null && isBriefPath(path) ? path : null,
+      brief,
     },
   };
 }
@@ -550,7 +551,7 @@ function totalOf(body: Json, items: readonly unknown[]): Total {
 // - 로그와 지표: 받은 글을 한 글자도 바꾸지 않는다. 중계가 남의 글의 꺾쇠를 이스케이프해 보내므로, 풀어서 다시 적으면 그 보장이 사라진다.
 //   보장이 깨진 답은 넘기지 않는다. 크면 줄이지 않고 좁혀 묻게 한다.
 // - Kubernetes: 중계가 꺾쇠를 그대로 보내므로 여기서 이스케이프한다. 목록은 여러 쪽이 합쳐져 와서 크다. pick이 있거나 넘칠 때만 풀어서
-//   고른 칸과 들어가는 만큼의 앞부분을 다시 적는다. 요약할 목록(brief)은 늘 다시 적고, 넘치면 이상해 보이는 항목을 앞에 둔다.
+//   고른 칸과 들어가는 만큼의 앞부분을 다시 적는다. 요약할 목록(brief)은 늘 다시 적고, 넘치면 지금 이상해 보이는 항목을 맨 앞에 둔다(RANKS).
 export function toMaterial({ body, text }: { readonly body: Json; readonly text: string }, { pick, params, brief }: Pick<RelayQuery, "pick" | "params" | "brief">, maxBytes: number): { readonly ok: true; readonly material: Material } | { readonly ok: false; readonly code: LocalFailure } {
   const holder = isObject(body.untrusted) ? body.untrusted : isObject(body.object) ? body.object : {};
   const rows: readonly unknown[] | null = Array.isArray(holder.items) ? holder.items : null;
@@ -581,10 +582,10 @@ export function toMaterial({ body, text }: { readonly body: Json; readonly text:
     const json = line({ ...body, object: chosen(held) });
     return Buffer.byteLength(json) > maxBytes ? tooLarge : made(json, partial, next);
   }
-  let received: readonly Row[] = held.items.map((item) => (briefed === null ? { item: chosen(item), suspect: false } : briefOf(briefed, (at) => pickFrom(item, at.split("."), withheld))));
-  const suspectsIn = (some: readonly Row[]) => some.filter(({ suspect }) => suspect).length;
+  let received: readonly Row[] = held.items.map((item) => (briefed === null ? { item: chosen(item), rank: "fine" } : briefOf(briefed, (at) => pickFrom(item, at.split("."), withheld))));
+  const cutOf = (some: readonly Row[], rank: Row["rank"]) => ({ shown: some.filter((row) => row.rank === rank).length, all: received.filter((row) => row.rank === rank).length });
   const noticeOf = (some: readonly Row[], trimmed: boolean) =>
-    briefed === null ? {} : { brief: briefNotice({ total: totalOf(body, held.items as readonly unknown[]), continued: params.continue !== undefined, shown: some.length, ...(trimmed ? { suspects: { shown: suspectsIn(some), all: suspectsIn(received) } } : {}) }) };
+    briefed === null ? {} : { brief: briefNotice({ total: totalOf(body, held.items as readonly unknown[]), continued: params.continue !== undefined, shown: some.length, ...(trimmed ? { cut: { bad: cutOf(some, "bad"), past: cutOf(some, "past") } } : {}) }) };
   const rest = (items: readonly unknown[], trimmed: boolean, notice: object) => ({
     ...notice,
     ...body,
@@ -612,7 +613,7 @@ export function toMaterial({ body, text }: { readonly body: Json; readonly text:
   fill();
   // 차례는 자를 때만 바꾼다. 자른 답에는 커서를 주지 않으므로 바꾼 차례가 다음 쪽을 어긋나게 하지 않는다.
   if (briefed !== null && shown < received.length) {
-    received = [...received.filter(({ suspect }) => suspect), ...received.filter(({ suspect }) => !suspect)];
+    received = RANKS.flatMap((rank) => received.filter((row) => row.rank === rank));
     fill();
   }
   // 빈 목록으로 내면 "없다"로 읽힌다.

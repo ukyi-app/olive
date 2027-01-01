@@ -58,7 +58,8 @@ const CONNECTION_KEEP = new Set(["host", "port", "user", "dbname", "sslmode"]);
 // 글 전체가 따옴표로 감싼 배열 원소 하나(뒤에 쉼표가 있을 수 있다)인 로그 줄. 여러 줄로 찍은 머리글 배열을 수집기가 줄마다 나누면 값의 이름은 다른 줄에 있어, 이 줄만으로는 비밀인지 알 수 없다.
 const LONE_ELEMENT = /^\s*(?:"(?:\\[^]|[^"\\])*"|'(?:\\[^]|[^'\\])*'|`(?:\\[^]|[^`\\])*`)\s*,?\s*$/;
 
-export function redact(input: unknown, kind: string): Redaction {
+// whole은 input이 객체의 일부일 때 그 객체 전체다. 메시지가 되풀이하는 값은 덜어 낸 칸(env, annotation)에 있으므로, 가릴 값은 늘 전체에서 모은다.
+export function redact(input: unknown, kind: string, whole: unknown = input): Redaction {
   let fields = 0;
   const findings: Partial<Record<FindingKind | "blocked", number>> = {};
   const note = (name: FindingKind | "blocked", count = 1) => {
@@ -274,7 +275,7 @@ export function redact(input: unknown, kind: string): Redaction {
     return value;
   };
 
-  walk(input, "", 0);
+  walk(whole, "", 0);
   known = knownValues(hidden, shown);
   fields = 0;
   return { value: walk(input, "", 0), fields, findings };
