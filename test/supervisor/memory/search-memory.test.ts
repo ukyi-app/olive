@@ -744,6 +744,21 @@ test("지식 글: 첫 읽기의 낱말로 그 폴더의 글이 먼저, 색인이
   expect(await knowing({ pages: [] }).known({ words: RULES_FOLDER })).toMatchObject({ outcome: "ok", fresh: true, found: [], paths: [], more: false, unseen: 0 });
 });
 
+test("지식 글: 병합된 배운 글(lessons/learned.md)은 어떻게 찾아도 글도 경로도 나오지 않고, 배운 줄이 있을 때만 못 본 것으로 센다. 색인은 그대로다", async () => {
+  const head = "# 배운 것\n\n디스크 이야기를 저녁마다 더한다. 줄 끝의 번호 - 는 그대로 둔다.\n\n";
+  const index: Page = ["INDEX.md", "# 지식\n- [배운 것](lessons/learned.md)\n- [디스크가 찼을 때](runbooks/disk.md)"];
+  const without = knowing({ pages: [index, ...PAGES.slice(1)] });
+  for (const [text, unseen] of [[head, 0], [`${head}- 디스크 경보는 저녁에 본다\n`, 1]] as const) {
+    const w = knowing({ pages: [index, PAGES[1]!, ["lessons/learned.md", text], PAGES[2]!] });
+    for (const args of [{}, { words: "디스크" }, { words: "저녁" }, { words: "lessons/learned.md" }, { words: "lessons/", limit: 1 }, { words: RULES_FOLDER }]) {
+      const answer = await w.known(args);
+      expect([unseen, args, answer as unknown]).toEqual([unseen, args, { ...(await without.known(args)), unseen }]);
+      expect([...answer.found.map(({ path }) => path), ...answer.paths]).not.toContain("lessons/learned.md");
+    }
+    expect((await w.known()).found).toEqual([item(...index)]);
+  }
+});
+
 test("지식 글: 첫 읽기가 실패한 세션도 다음 말에서 규칙 글을 받는다. 다시 하는 첫 읽기는 4초까지만, 지식 글을 직접 찾는 물음은 도구의 남은 시간까지 기다린다", async () => {
   expect(KNOWLEDGE_RULES).toBe(RULES_FOLDER);
   const w = knowing({ pages: [["INDEX.md", "# 색인"], [`${RULES_FOLDER}house.md`, "화분에는 아침에 물을 준다."]] });

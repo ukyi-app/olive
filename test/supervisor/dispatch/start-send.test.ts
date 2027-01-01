@@ -218,6 +218,7 @@ const FRONT_DOOR_LINK_IMPORTS = [
   '} from "../../contract/v2/index.ts";',
   'import type { PeerContractAnswer } from "../../ledger/index.ts";',
   'import type { Random } from "../dispatch/ports.ts";',
+  'import type { AnswerLearned } from "../learned/bundle.ts";',
   'import type { FrontPeers } from "../runtime/peers.ts";',
   'import type { FrontDoorRecoveryQueries, PublicationReply, StopLedgerReply } from "./recovery.ts";',
 ];
@@ -271,7 +272,7 @@ test("정적: 조립은 v2 봉하기 포트를 부르지 않고 현관 링크에
   expect(/\bliveFront\.seal\s*\(/.test(src(BOOT))).toBe(false);
 });
 
-test("정적: 현관 연결은 고정한 여섯 줄로만 모듈을 읽고 v2 키 포트로 한 번 봉하며, v1 서명·배정·시작 봉투의 글자가 없다", () => {
+test("정적: 현관 연결은 고정한 줄로만 모듈을 읽고 v2 키 포트로 한 번 봉하며, v1 서명·배정·시작 봉투의 글자가 없다", () => {
   expect(linkReach(src(FRONT_DOOR_LINK))).toEqual([]);
   const lines = src(FRONT_DOOR_LINK).split("\n").map((line) => line.trim());
   expect(lines.filter((line) => MODULE_LINE.test(line))).toEqual(FRONT_DOOR_LINK_IMPORTS);

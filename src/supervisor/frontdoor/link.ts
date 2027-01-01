@@ -48,6 +48,7 @@ import {
 } from "../../contract/v2/index.ts";
 import type { PeerContractAnswer } from "../../ledger/index.ts";
 import type { Random } from "../dispatch/ports.ts";
+import type { AnswerLearned } from "../learned/bundle.ts";
 import type { FrontPeers } from "../runtime/peers.ts";
 import type { FrontDoorRecoveryQueries, PublicationReply, StopLedgerReply } from "./recovery.ts";
 
@@ -143,6 +144,8 @@ export interface FrontDoorLinkDeps {
   readonly effects: FrontDoorEffects;
   // 후보 내용 조회에 줄 조각. 없으면 그 조회는 unhandled다(답하지 않는다).
   readonly candidates?: FrontDoorCandidates;
+  // 배운 문장 묶음의 물음에 줄 조각(learned/bundle.ts). 없으면 답하지 않는다.
+  readonly learned?: AnswerLearned;
   // ms 뒤에 fire를 한 번 부른다. 돌려준 함수는 취소다.
   readonly setTimer: (ms: number, fire: () => void) => () => void;
   // 보낸 요청 하나의 답을 기다리는 시간. 지나면 그 물음은 timeout(모름)이다.
