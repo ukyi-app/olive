@@ -3,6 +3,7 @@ import type { Ledger } from "../../ledger/index.ts";
 import type { AssignLoopPolicy } from "../dispatch/assign-loop.ts";
 import type { Random } from "../dispatch/ports.ts";
 import type { SourceReader } from "../frontdoor/sources.ts";
+import { createHash } from "node:crypto";
 import type { Knowledge } from "../knowledge/knowledge.ts";
 import type { PeekableClock } from "../runtime/shared-clock.ts";
 import type { LearnedFiles } from "./files.ts";
@@ -26,6 +27,10 @@ export const LEARNED_PAGE = "lessons/learned.md";
 export const LEARN_SENTENCE_CHARS = 200;
 // 그 문장의 UTF-8 바이트 상한.
 export const LEARN_SENTENCE_BYTES = LEARN_SENTENCE_CHARS * 4;
+// 세션에 보이는 날짜. 늘 한국 날짜다.
+export const koreanDay = (at: number): string => new Date(at + 9 * 3_600_000).toISOString().slice(0, 10);
+// 지식 글에 단 표시(replacesDigest). 세션의 판에 든 글의 것이다. 표시를 다는 쪽과 걸렸는지 보는 쪽이 다른 바이트를 재면 옛 글이 가려지지 않는다.
+export const pageDigest = (text: string): string => createHash("sha256").update(text).digest("hex");
 
 export type { LearnedPiece } from "../../contract/v2/index.ts";
 

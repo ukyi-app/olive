@@ -426,6 +426,7 @@
 | `peekLearned` | 쓸 수 있는 줄(`waiting`, `merged`)과 표시가 남은 줄, 저마다 거둔 말의 것인지(`withdrawn`), 사본의 대조가 끝나지 않았는지(`held`), 이 장부의 표식(`ledger`) |
 | `peekLearnedGone` | 준 번호 가운데 쓰면 안 되는 것. 뺐거나, 바로잡혔거나, 근거가 된 말을 거둔 문장이다. 모르는 번호, 기한이 지난 것, `rejected` 는 아니다: 늦게 병합했으면 병합이 이긴다 |
 | `peekLearnedUnclosed` | 거둔 말의 문장인데 아직 `withdrawn` 으로 닫지 않은 번호. 정리가 쓴다 |
+| `peekLearnedCounts` | 지금 쓰는 줄의 수(`waiting`, `merged`)와 닫힌 줄까지 센 수(`saved`, `corrected`, `recorrected`, `dropped`, `mergedEver`). 기록 줄이 쓴다. 칸의 뜻은 `src/supervisor/learned/learned.md` "기록" |
 | `peekLearnWords` | 배울 때 근거로 삼을 수 있는 말: 지금 말과 같은 세션의 바로 앞 관리자 말 둘까지 |
 | `recordLearned` | 문장 하나를 적는다. 근거가 하나에서 셋이고, 모두 그 세션에서 거두지 않은 관리자의 말이고, 지금 말(`requestId`)이 가장 나중 것인지 스스로 본다. 아니면 `withdrawn` 이다. `recorded` 가 아니면(`withdrawn`, `too_many`, `full`) 아무것도 바뀌지 않는다. `replacing` 을 실으면 병합을 기다리는 그 줄을 같은 트랜잭션에서 닫고, 새 줄의 표시는 그 줄의 것을 이어받는다 |
 | `closeLearned`, `unmarkLearned`, `mergeLearned` | 닫는다. 바로잡는 표시만 거둔다. 병합된 것을 적는다. 이번에 바뀐 줄만 돌려준다 |

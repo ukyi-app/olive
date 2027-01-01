@@ -23,6 +23,7 @@ import { beginSession, digest, grant, must, SESSION_EXECUTOR, session } from "..
 import { openLearnedFiles } from "../../../src/supervisor/learned/files.ts";
 import { bundleBytes, commitOf, type Page, pieceOf } from "../knowledge/bundle.ts";
 import { save, SENTENCE, talk } from "../learned/learned-world.ts";
+import { forget } from "../memos/memo-world.ts";
 import { executorKey, FILES, registryDoc, SESSION_TARGET, type World, world } from "./boot-world.ts";
 
 const NAMESPACE = "olive";
@@ -661,7 +662,7 @@ describe("실제 현관과 세션 정책", () => {
     return running;
   }
 
-  test("저장된 배운 문장이 있어도 배우기를 끄든 켜든 도구 목록, 지식 글을 찾은 답, 현관에 먼저 보낸 것이 같다. 켠 감독만 현관의 배운 문장 물음에 답하고, 그 상한은 다시 붙어도 이어진다. 지식 글 없이 켜면 기동하지 않는다", async () => {
+  test("배우기를 끈 감독은 저장된 문장이 있어도 도구, 지식 글을 찾은 답, 현관에 보낸 것, 부품이 받는 포트에 그 흔적이 없고 현관의 배운 문장 물음에 답하지 않는다. 켜면 learn, 지식 글의 답의 칸 셋, 잊은 문장을 받아 간 세션인지 묻는 포트 둘, 현관의 물음에 주는 답만 더해지고, 그 물음의 상한은 다시 붙어도 이어진다. 지식 글 없이 켜면 기동하지 않는다", async () => {
     const COMMIT = commitOf("learned");
     const bytes = bundleBytes(COMMIT, [["INDEX.md", "# 색인"], ["lessons/learned.md", "- 초록색 창고의 열쇠는 서랍에 둔다"], ["lessons/shed.md", "초록색 창고의 사다리는 문 옆에 둔다"]]);
     const seen = [];
@@ -689,12 +690,13 @@ describe("실제 현관과 세션 정책", () => {
       const facts = { runId: live.value.runId, session: { id: t.sessionId, generation: live.value.generation }, inputJobId: t.words[2]!.owner, callId: randomUUID(), receivedAt: f.w.wall };
       const answer = await given!.handlers.search_memory!(facts, { scope: "knowledge", words: "창고" }, 0, () => true);
       for (let i = 0; i < 12; i += 1) await f.w.time.advance(f.w.settings.timing.beatEveryMs);
-      expect([learn, files.list(), f.w.events.filter((e) => e.event === "learning").map((e) => e.fields)]).toEqual([learn, [noteId], learn ? [{ tool: false, search: false, front: true }] : []]);
+      const learned = (event: string) => f.w.events.filter((e) => e.event === event).map((e) => e.fields);
+      expect([learn, files.list(), learned("learning"), learned("learned_notes").at(-1)]).toEqual([learn, [noteId], learn ? [{ tool: true, search: true, front: true }] : [], learn ? { waiting: 1, merged: 0, saved: 1, corrected: 0, recorrected: 0, dropped: 0, merged_ever: 0 } : undefined]);
+      const beat = (f.w.captured.beatPorts!.session ?? {}) as { served?: (runId: string) => boolean };
       const keys = (ports: object) => Object.keys(ports).sort();
       const sent = [...new Set(f.sent.map((envelope) => envelope.header.action))].sort();
       const link = keys(f.w.captured.frontLinks![0]!.deps);
       expect(link.includes("learned")).toBe(learn);
-      seen.push({ tools: Object.keys(given!.handlers), answer, sent, input: keys(input), link: link.filter((name) => name !== "learned"), session: keys(f.w.captured.beatPorts!.session ?? {}) });
       const fetched = () => f.effect("learned_fetch", { rejected: [], ask: [] });
       if (learn) {
         expect(await fetched()).toEqual({ kind: "replied", action: "learned_fetch", sent: true });
@@ -703,14 +705,23 @@ describe("실제 현관과 세션 정책", () => {
         for (let n = 2; n <= 16; n += 1) expect(await fetched()).toMatchObject({ sent: true });
         await f.connect();
         expect(await fetched()).toEqual({ kind: "replied", action: "learned_fetch", sent: false });
+        const asked = () => [beat.served!(facts.runId), (input as typeof beat).served!(facts.runId)];
+        expect(await given!.handlers.learn!(facts, { list: true }, 0, () => true)).toMatchObject({ did: "listed", notes: [{ note_id: noteId, sentence: SENTENCE }] });
+        expect(asked()).toEqual([false, false]);
+        forget(ledger, t.words[2]!.sourceRef, f.w.wall);
+        expect(asked()).toEqual([true, true]);
       } else {
         const before = f.sent.length;
         expect([await fetched(), f.sent.length]).toEqual([{ kind: "unhandled", action: "learned_fetch", job: null }, before]);
       }
+      seen.push({ tools: Object.keys(given!.handlers), answer, sent, input: keys(input), link: link.filter((name) => name !== "learned"), session: keys(beat) });
       expect(await running.stop()).toBe(0);
-      expect(JSON.stringify([f.w.events, f.sent, answer])).not.toContain(SENTENCE);
+      expect(JSON.stringify([f.w.events, f.sent])).not.toContain(SENTENCE);
     }
-    expect(seen[1]).toEqual(seen[0]!);
+    const [off, on] = seen as [(typeof seen)[number], (typeof seen)[number]];
+    // 켜면 지식 글의 답에 배운 문장의 칸 셋도 더해진다.
+    const added = { learned: [expect.objectContaining({ sentence: SENTENCE })], learned_not_shown: 0, marked: [] };
+    expect(on).toEqual({ ...off, answer: { ...(off.answer as object), ...added }, tools: [...off.tools, "learn"], input: [...off.input, "served"].sort(), session: [...off.session, "served"].sort() });
     expect(seen[0]).toMatchObject({ tools: ["request_reply", "search_memory"], answer: { outcome: "ok", scope: "knowledge", found: [{ path: "lessons/shed.md" }], unseen: 1 } });
     expect(JSON.stringify(seen[0]!.answer)).not.toMatch(/learned|marked|열쇠/);
 

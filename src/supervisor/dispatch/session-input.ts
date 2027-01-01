@@ -52,6 +52,8 @@ export interface SessionInputPorts {
   readonly observe?: (note: SessionInputNote) => void;
   // 말 하나의 두 틀을 연결에 넘긴 바로 뒤에 부른다. 실행기가 넣었다는 뜻이 아니고, 같은 말을 다시 보내면 다시 부른다. 기다리지 않고 던져도 무시한다.
   readonly handed?: (word: HandedWord) => void;
+  // 잊은 말에서 배운 문장을 받아 간 세션인가. 세션 박자와 같은 것이다(session-source.ts). 배우기를 끈 감독에는 없다.
+  readonly served?: (runId: string) => boolean;
 }
 
 export interface HandedWord {
@@ -215,7 +217,7 @@ export function createSessionInput(ports: SessionInputPorts): SessionInputSender
     return seqsOf(deliveries).filter((seq) => !awaited.has(seq));
   };
   // 그 세션에 더 넣지 않는가. 박자와 달리 답을 기다리는 중인 말도 센다: 잊은 말이 들어간 것으로 드러나면 그 세션은 끝나고, 그사이 넣은 뒷말의 턴이 끊긴다.
-  const endingSession = (runId: string): boolean => sessionForgotten(ports.ledger, runId, seqsOf(outstanding(runId)));
+  const endingSession = (runId: string): boolean => sessionForgotten(ports.ledger, runId, seqsOf(outstanding(runId)), ports.served);
   // 영수증 하나를 반영했다. 넣음은 같은 입력의 다른 전달도 끝낸다(실행기는 같은 입력을 한 번만 넣는다). 거절도 기다림을 끝낸다: 그 영수증 전의
   // 호출은 넣지 않은 입력을 가리켰으므로, 다시 보낸 전달이 들어간 뒤 그 입력의 답으로 나가면 안 된다.
   const settleReceipt = (delivery: Delivery, inserted: boolean): void => {

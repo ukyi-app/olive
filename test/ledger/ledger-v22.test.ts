@@ -146,6 +146,7 @@ test("취소하거나 잊은 말의 문장만 거둔 것이 된다. 정리한 �
   expect([gone(), forgotten()]).toEqual([[false, true, false], [no, no, no]]);
   forget(t.ledger, t.words[0]!.sourceRef);
   expect([gone(), forgotten()]).toEqual([[false, true, true], [no, no, yes]]);
+  expect(t.ledger.peekLearnedCounts({ now: LATER })).toMatchObject({ value: { waiting: 1, merged: 0, saved: 3 } });
   forget(t.ledger, t.words[2]!.sourceRef);
   expect([gone(), forgotten()]).toEqual([[true, true, true], [yes, yes, yes]]);
 });
@@ -171,6 +172,38 @@ test("닫힌 번호와 거둔 말의 번호는 줄이 남아 가릴 것으로 �
   // 기한이 지난 줄은 가리지 않는다: 늦은 병합이 이긴다.
   const late = t.ledger.peekLearned({ now: NOW + 40 * DAY });
   expect([late.known && late.value.entries.map(({ noteId }) => noteId).sort(), goneOf(t.ledger, waiting)]).toEqual([[merged, disputed].sort(), []]);
+});
+
+test("수는 지금 쓰는 줄과 지금까지의 일을 따로 센다. 거둔 말과 기한이 지난 줄은 쓰는 줄이 아니고, 닫힌 줄도 저장, 바로잡음, 병합에는 남는다", () => {
+  const t = talk();
+  const on = (word: number, over: Partial<LearnedRecordInput> = {}) => learn(t.ledger, note(t, { sources: [t.words[word]!.owner], ...over }));
+  const counts = (now = LATER) => {
+    const read = t.ledger.peekLearnedCounts({ now });
+    if (!read.known) throw new Error(read.reason);
+    return read.value;
+  };
+  expect(counts()).toEqual({ waiting: 0, merged: 0, saved: 0, corrected: 0, recorrected: 0, dropped: 0, mergedEver: 0 });
+  // 첫째 말의 셋 가운데 하나는 병합되고, 하나는 그것을 바로잡는다.
+  const [, merged] = [on(0), on(0)];
+  const onMerged = on(0, { replaces: merged });
+  // 둘째 말은 나중에 거둔다. 그 말의 하나는 병합됐다.
+  const [, cancelled] = [on(1), on(1)];
+  // 셋째 말: 병합됐다가 main에서 지운 것, 지식 글을 바로잡은 것, 그것을 병합 전에 다시 바로잡은 것.
+  const gone = on(2);
+  const old = on(2, { replaces: "runbooks/disk.md", replacesDigest: digest("옛 글") });
+  const next = on(2, { replacing: old });
+  must(t.ledger.mergeLearned({ noteIds: [merged, cancelled, gone], now: LATER }));
+  must(t.ledger.closeLearned({ noteIds: [gone], cause: "dropped", now: LATER }));
+  const ever = { saved: 8, corrected: 3, recorrected: 2, dropped: 1, mergedEver: 3 };
+  expect(counts()).toEqual({ waiting: 4, merged: 2, ...ever });
+  cancel(t.ledger, t.words[1]!.owner);
+  expect(counts()).toEqual({ waiting: 3, merged: 1, ...ever });
+  // 첫째 말의 기한 정각.
+  expect(counts(NOW + 30 * DAY)).toEqual({ waiting: 1, merged: 1, ...ever });
+  // 표시를 비우면 그 흔적만큼 줄고, 기다리던 문장을 바로잡은 것은 옛 줄에 남는다.
+  must(t.ledger.unmarkLearned({ noteId: onMerged }));
+  must(t.ledger.closeLearned({ noteIds: [next], cause: "dropped", now: LATER }));
+  expect(counts()).toEqual({ waiting: 2, merged: 1, ...ever, corrected: 1, recorrected: 1, dropped: 2 });
 });
 
 test("바로잡혀 이미 닫힌 줄이 섞여도 같은 부름의 다른 줄은 닫힌다", () => {
@@ -254,7 +287,7 @@ test("이 층의 읽기와 쓰기가 실패해도 장부는 고장으로 표시�
     expect([point, call(), t.ledger.health()]).toEqual([point, refused, { writable: true }]);
   }
   fail = "read";
-  for (const read of [t.ledger.peekLearned({ now: LATER }), t.ledger.peekLearnWords({ sessionId: t.sessionId, requestId: t.words[2]!.owner, now: LATER }), t.ledger.peekLearnedForgotten({ noteIds: [noteId] }), t.ledger.peekLearnedGone({ noteIds: [noteId] }), t.ledger.peekLearnedUnclosed()]) expect(read).toEqual({ known: false, reason: "io" });
+  for (const read of [t.ledger.peekLearned({ now: LATER }), t.ledger.peekLearnWords({ sessionId: t.sessionId, requestId: t.words[2]!.owner, now: LATER }), t.ledger.peekLearnedForgotten({ noteIds: [noteId] }), t.ledger.peekLearnedGone({ noteIds: [noteId] }), t.ledger.peekLearnedUnclosed(), t.ledger.peekLearnedCounts({ now: LATER })]) expect(read).toEqual({ known: false, reason: "io" });
   fail = "";
   expect([t.ledger.health(), entries(t.ledger).map((each) => [each.noteId, stateOf(each, LATER)])]).toEqual([{ writable: true }, [[noteId, "waiting"]]]);
   ask(t.ledger, LATER);

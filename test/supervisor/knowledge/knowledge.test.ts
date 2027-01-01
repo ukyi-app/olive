@@ -316,3 +316,15 @@ test("판을 짓는 모듈은 찾기 도구와 조립만 들이고, 장부와 �
   const imports = [...(await Bun.file(new URL(`../../../${path}`, import.meta.url)).text()).matchAll(/from "([^"]+)"/g)].map((match) => match[1]);
   expect(imports).toEqual(["node:crypto", "../../contract/v2/index.ts", "../../secret-scan/scan.ts", "../frontdoor/link.ts"]);
 });
+
+test("세션이 고른 판은 그 세션에만 보이고, 보는 것은 읽기를 시작하지도 판을 정하지도 않는다", async () => {
+  const r = rig(serve(A, bundleBytes(A, PAGES)));
+  expect([r.knowledge.chosen(ONE), r.asked.length]).toEqual([null, 0]);
+  await r.knowledge.choose(ONE, ROOM);
+  const asked = r.asked.length;
+  expect([r.knowledge.chosen(ONE)?.commit, r.knowledge.chosen(TWO), r.asked.length]).toEqual([A, null, asked]);
+  // 본 뒤에 묻는 다음 세션은 그때의 main을 고른다.
+  r.state.respond = serve(B, bundleBytes(B, PAGES));
+  expect((await r.knowledge.choose(TWO, ROOM))?.edition.commit).toBe(B);
+  expect([r.knowledge.chosen(ONE), r.knowledge.chosen(TWO)?.commit]).toEqual([null, B]);
+});
