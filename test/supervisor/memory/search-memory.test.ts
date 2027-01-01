@@ -838,6 +838,8 @@ test("배운 문장: 첫 읽기에는 병합된 배운 글이 규칙 글 바로 
   expect([after.learned!.length, after.learned_not_shown]).toEqual([LEARNED_CHARS / 200, 3]);
   const few = knowing({ pages: pages.filter(([path]) => !rules.slice(1).some(([rule]) => rule === path)), learn: true });
   expect(pathsIn(await few.known({ words: RULES_FOLDER }))).toEqual([rules[0]![0], LEARNED, "lessons/other.md", "INDEX.md"]);
+  // 개수가 꼭 찬 답에서도 배운 글은 다른 글의 자리를 차지하지 않는다.
+  expect([pathsIn(await few.known({ words: RULES_FOLDER, limit: 3 })), pathsIn(await few.known({ words: RULES_FOLDER, limit: 1 }))]).toEqual([[rules[0]![0], LEARNED, "lessons/other.md", "INDEX.md"], [rules[0]![0], LEARNED]]);
   // 다른 낱말로 찾을 때는 낱말이 맞아야 나온다.
   expect(pathsIn(await few.known({ words: "lessons/other" }))).toEqual(["lessons/other.md"]);
 });
