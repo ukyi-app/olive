@@ -104,7 +104,7 @@ export const ROUTES = {
       labelSelector: { description: "목록에서만" },
       fieldSelector: { description: "목록에서만. 예: involvedObject.name=web-0" },
       limit: { description: "목록의 쪽 크기. 1~100" },
-      continue: { description: "앞 답의 continue 값. limit과 path만 함께 준다" },
+      continue: { description: "앞 답의 continue 값. path와 pick은 앞쪽과 똑같이 주고 셀렉터는 뺀다. 만료되면 첫 쪽부터 다시 묻는다" },
       pick: { description: "항목마다 남길 칸을 쉼표로 잇는다. 배열은 안의 모든 항목에서 고른다. 예: metadata.name,status.phase,status.containerStatuses.restartCount" },
     },
   },
@@ -382,8 +382,6 @@ export function adviceFor(name: RouteName, params: Args, key: string, now: numbe
       return COUNT_WITHOUT_PIPES;
     case "log_count_form":
       return '{namespace="web"} (error or "connection refused") !debug 꼴로 다시 물어라. {}에는 namespace, pod, container, stream만 쓴다. 낱말과 괄호 사이에는 and를 쓰고, 글자나 숫자가 아닌 것으로 시작하는 말과 이름 칸의 in(...)에 든 값은 따옴표로 쓴다. and, or, not으로 이름을 찾을 때는 pod:"not"*처럼 따옴표로 쓴다. 시각은 start와 end로 정한다';
-    case "cursor_expired":
-      return familyOf(name) === "kube" ? "continue는 몇 분만 쓸 수 있고, pick을 준 부름과 주지 않은 부름 사이에 옮겨 쓸 수 없다. continue를 빼고 첫 쪽부터 다시 물어라" : "";
     case "query_too_long":
       return `질의는 UTF-8로 ${familyOf(name) === "metrics" ? METRICS_QUERY_MAX_BYTES : QUERY_MAX_BYTES}바이트까지다. 조건을 줄이거나 여러 번에 나눠 다시 물어라`;
     case "query_too_many_pipes":

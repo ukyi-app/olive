@@ -417,7 +417,7 @@ test("relay: 칸마다의 가림이 놓친 비밀은 마지막 확인이 본문 
   try {
     for (const [message, status] of [[plants.EMAIL, 500], ["fatal:\ngit@github.com: denied", 200]] as const) {
       api.answer = ({ path }) => json(path.endsWith("/web-0") ? { apiVersion: "v1", kind: "Pod", ...pod("web-0", { status: { message } }) } : listOf("v1", "Pod", [pod("web-0", { status: { message } })]));
-      for (const target of ["/api/v1/namespaces/web/pods/web-0", "/api/v1/namespaces/web/pods"]) {
+      for (const target of ["/api/v1/namespaces/web/pods/web-0", "/api/v1/namespaces/web/pods", "/api/v1/pods?view=brief"]) {
         const reply = await get(target, HOST, leaky.port);
         expect([message, reply.status, reply.body.error]).toEqual([message, status, status === 500 ? ({ code: "blocked", reason: "secret_remains" } as never) : undefined]);
         expect(reply.text.includes(plants.EMAIL)).toBe(false);
@@ -477,6 +477,8 @@ test("relay: 요약할 목록은 요약이 읽는 칸만 남긴 크기로 잘라
   const items = (body.object as { items: { metadata: { name: string } }[] }).items;
   expect([status, body.complete, body.truncated, items.length, items.at(-1)!.metadata.name]).toEqual([200, true, null, 60, "p-59"]);
   for (const planted of [secret, noted, plants.EMAIL, plants.GITHUB_TOKEN]) expect([planted, text.includes(planted)]).toEqual([planted, false]);
+  const limited = (await get(`${PODS}?view=brief&limit=1`)).body;
+  expect([limited.complete, limited.continue, limited.truncated]).toEqual([false, null, { reason: "page_items", shown: 1, received: 60 }]);
   // 남긴 칸은 전체를 준 답의 같은 칸과 글자까지 같다.
   const whole = (await get("/api/v1/namespaces/web/pods/p-59")).body.object;
   expect(items.at(-1) as unknown).toEqual(onlyRead(PODS, whole));
@@ -496,7 +498,8 @@ test("relay: 요약할 목록은 요약이 읽는 칸만 남긴 크기로 잘라
 });
 
 test("relay: 요약의 칸만 달라는 말은 요약할 전체 목록에서만 받고, 앞쪽과 다른 꼴로는 이어 읽지 못한다", async () => {
-  api.answer = () => json(pods(1, { continue: "next" }));
+  const containers = [{ name: "app" }];
+  api.answer = ({ query }) => json(query.continue === "next" ? listOf("v1", "Pod", [pod("second", { spec: { nodeName: "node-a", containers } })]) : pods(1, { continue: "next" }));
   for (const target of ["/api/v1/namespaces/web/pods?view=brief", "/api/v1/namespaces/web/pods/web-0?view=brief", "/api/v1/services?view=brief", "/api/v1/nodes?view=brief", "/apis/batch/v1/jobs?limit=5&view=brief"]) {
     expect([target, ...(await errorOf(target))]).toEqual([target, 403, false, "forbidden", "query_not_allowed"]);
   }
@@ -506,7 +509,9 @@ test("relay: 요약의 칸만 달라는 말은 요약할 전체 목록에서만 
   for (const [first, other] of [["&view=brief", ""], ["", "&view=brief"]] as const) {
     const cursor = (await get(`/api/v1/pods?limit=1${first}`)).body.continue;
     expect([first, await errorOf(`/api/v1/pods?continue=${cursor}${other}`)]).toEqual([first, [410, false, "cursor_expired", undefined]]);
-    expect([first, (await get(`/api/v1/pods?continue=${cursor}${first}`)).status]).toEqual([first, 200]);
+    const { status, body } = await get(`/api/v1/pods?continue=${cursor}${first}`);
+    const spec = first === "" ? { nodeName: "node-a", containers } : { containers: [{}] };
+    expect([first, status, body.complete, body.continue, body.object]).toEqual([first, 200, true, null, listOf("v1", "Pod", [pod("second", { spec })])]);
   }
 });
 

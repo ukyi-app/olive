@@ -16,6 +16,10 @@ const pod = (name: string, status: object = {}, metadata: object = {}) => ({
   status: { phase: "Running", conditions: [{ type: "Ready", status: "True", lastTransitionTime: AT }], containerStatuses: [up("app")], ...status },
 });
 
+const READY = { type: "Ready", status: "True" };
+// 컨테이너를 모두 다시 띄우는 규칙이 있는 파드에 늘 붙는 조건.
+const restarting = (status: string) => ({ type: "AllContainersRestarting", status });
+
 // 끝까지 돈 멀쩡한 파드의 상태.
 const ENDED = {
   phase: "Succeeded",
@@ -95,7 +99,7 @@ test("요약에는 고장을 가르는 칸이 남고, 중계가 숨긴 글의 �
   const daemon = { metadata, spec: {}, status: { observedGeneration: 2, desiredNumberScheduled: 3, currentNumberScheduled: 3, updatedNumberScheduled: 3, numberReady: 3, numberAvailable: 3, numberMisscheduled: 0 } };
   expect(ask({ path: "/apis/apps/v1/daemonsets" }, "DaemonSet", [daemon]).answer.object.items).toEqual([{ namespace: "web", name: "web", desired: 3, ready: 3 }]);
 
-  const app = { metadata, status: { sync: { status: "OutOfSync" }, health: { status: "Degraded" }, operationState: { phase: "Failed", message: "x", finishedAt: AT } } };
+  const app = { metadata, status: { sync: { status: "OutOfSync", revision: "0a".repeat(20) }, health: { status: "Degraded" }, operationState: { phase: "Failed", message: "x", finishedAt: AT } } };
   expect(ask({ path: "/apis/argoproj.io/v1alpha1/applications" }, "Application", [app]).answer.object.items[0]).toMatchObject({ namespace: "web", name: "web", sync: "OutOfSync", health: "Degraded", operationState: { phase: "Failed", ...hidden, finishedAt: AT } });
 
   // 다른 칸은 모두 멀쩡하다.
@@ -165,7 +169,11 @@ test("자리가 모자라면 이상하거나 애매한 항목, 다시 뜬 적만
     "ended-before": pod("ended-before", { containerStatuses: [up("app", { lastState: { terminated: { exitCode: 0, reason: "Completed" } } })] }),
     "init-restarted": pod("init-restarted", { initContainerStatuses: [up("init", { restartCount: 2, state: { terminated: { exitCode: 0, reason: "Completed" } } })] }),
     deleting: pod("deleting", {}, { deletionTimestamp: AT }),
-    "other-condition": pod("other-condition", { conditions: [{ type: "DisruptionTarget", status: "True" }] }),
+    "other-condition": pod("other-condition", { conditions: [READY, { type: "DisruptionTarget", status: "True" }] }),
+    "missing-ready": pod("missing-ready", { conditions: [{ type: "PodScheduled", status: "True" }] }),
+    "all-restarting": pod("all-restarting", { conditions: [READY, restarting("True")] }),
+    "all-unknown": pod("all-unknown", { conditions: [READY, restarting("Unknown")] }),
+    "all-hidden": pod("all-hidden", { conditions: [READY, restarting("two words")] }),
     "no-phase": pod("no-phase", { phase: "two words" }),
     "ended-oom": pod("ended-oom", { phase: "Succeeded", containerStatuses: [up("app", { ready: false, state: { terminated: { exitCode: 0, reason: "OOMKilled" } } })] }),
     "init-oom": pod("init-oom", { initContainerStatuses: [up("init", { state: { terminated: { exitCode: 0, reason: "OOMKilled" } } })] }),
@@ -179,7 +187,7 @@ test("자리가 모자라면 이상하거나 애매한 항목, 다시 뜬 적만
   const past = ["restarted", "ended-before", "init-restarted"];
   const bad = Object.keys(unsure).filter((name) => !past.includes(name));
   const names = [...bad, ...past];
-  const fine = [...Array.from({ length: 80 }, (_, at) => pod(`fine-${at}`)), pod("done", ENDED)];
+  const fine = [...Array.from({ length: 80 }, (_, at) => pod(`fine-${at}`)), pod("done", ENDED), pod("ruled", { conditions: [READY, restarting("False")] }), pod("ruled-done", { ...ENDED, conditions: [...ENDED.conditions, restarting("False")] })];
   const items = [...fine, ...Object.values(unsure)];
   const paged = { complete: false, continue: CURSOR, metadata: { remainingItemCount: 5 } };
   const shownIn = (answer: { object: { items: { name: string }[] } }) => answer.object.items.map(({ name }) => name);
@@ -226,6 +234,8 @@ test("중계가 남기는 칸에는 요약이 읽는 칸이 모두 있다", () =
   };
   const at = (item: unknown, path: string): any => path.split(".").reduce((value: any, key) => value?.[key], item);
   for (const [path, items] of Object.entries(fine) as [BriefPath, readonly object[]][]) {
+    const built = buildQuery("kube_get", { path });
+    expect(built.ok && built.query.url).toBe(`${path}?view=brief`);
     const asked = new Set<string>();
     const reading = (item: object) => briefOf(path, (where) => (asked.add(where), at(item, where)));
     expect([path, items.map((item) => reading(item).rank)]).toEqual([path, items.map(() => "fine")]);
@@ -235,7 +245,7 @@ test("중계가 남기는 칸에는 요약이 읽는 칸이 모두 있다", () =
       const item = where.split(".").reduceRight<unknown>((value, key) => ({ [key]: value }), ["a", "b"]);
       const kept = at(onlyRead(path, item), where);
       // 수만 쓰는 배열은 속을 비워 보낸다.
-      expect([path, where, where === "spec.containers" ? kept?.length : kept]).toEqual([path, where, where === "spec.containers" ? 2 : ["a", "b"]]);
+      expect([path, where, kept]).toEqual([path, where, where === "spec.containers" ? [{}, {}] : ["a", "b"]]);
     }
   }
 });
@@ -254,15 +264,22 @@ test("지금은 멀쩡하고 다시 뜬 적만 있는 파드는 다시 뜬 컨�
   const ownerReferences = [{ kind: "ReplicaSet", name: "web-abc" }];
   expect(only()).toEqual({
     namespace: "web", name: "web-0", phase: "Running", ready: "2/2", restarts: 3, creationTimestamp: AT, ownerReferences,
-    containerStatuses: [{ name: "app", ...again, lastState: { terminated: { ...end, message: "[withheld]" } } }],
-    initContainerStatuses: [{ name: "init", restartCount: 1, state: init.state, lastState: { terminated: end } }],
+    containerStatuses: [{ name: "app", ready: true, ...again, lastState: { terminated: { ...end, message: "[withheld]" } } }],
+    initContainerStatuses: [{ name: "init", ready: true, restartCount: 1, state: init.state, lastState: { terminated: end } }],
   });
+  // 도는 init(사이드카)도 남는다.
+  expect(only({ initContainerStatuses: [up("proxy", { ...again, lastState: last })] }).initContainerStatuses).toEqual([{ name: "proxy", ready: true, ...again, lastState: { terminated: end } }]);
+  expect(only({ conditions: [READY, restarting("False")] })).toEqual(only());
   const unsure = {
     unready: [{ containerStatuses: [app, up("sidecar", { ready: false })] }],
     waiting: [{ containerStatuses: [{ ...app, state: { waiting: { reason: "CrashLoopBackOff" } } }] }],
     "init-failed": [{ initContainerStatuses: [{ ...init, state: { terminated: { exitCode: 1, reason: "Error" } } }] }],
     "unknown-count": [{ containerStatuses: [{ ...app, restartCount: undefined }] }],
-    condition: [{ conditions: [{ type: "DisruptionTarget", status: "True" }] }],
+    condition: [{ conditions: [READY, { type: "DisruptionTarget", status: "True" }] }],
+    "missing-ready": [{ conditions: [{ type: "PodScheduled", status: "True" }] }],
+    "all-restarting": [{ conditions: [READY, restarting("True")] }],
+    "all-unknown": [{ conditions: [READY, restarting("Unknown")] }],
+    "all-hidden": [{ conditions: [READY, restarting("two words")] }],
     reason: [{ reason: "NodeLost" }],
     message: [{ message: "two words" }],
     pending: [{ phase: "Pending" }],
@@ -280,4 +297,9 @@ test("거의 모든 파드가 다시 뜬 큰 목록에서도 맨 끝의 지금 �
   expect(names).toEqual(["zz-broken", ...Array.from({ length: names.length - 1 }, (_, at) => `back-${at}`)]);
   expect(names.length).toBeLessThan(91);
   for (const part of ["지금 이상해 보이는 1개를 맨 앞에 두었고 그 가운데 1개를 실었다", `다시 뜬 적만 있는 90개는 그다음에 두었고 그 가운데 ${names.length - 1}개를 실었다`]) expect(answer.brief).toContain(part);
+
+  // 지금 고장도 다 싣지 못하면 실은 수만 적는다.
+  const some = ask({ path: PODS }, "Pod", Array.from({ length: 20 }, (_, at) => ({ ...broken, metadata: { ...broken.metadata, name: `bad-${at}` } })), { maxBytes: 2_000 }).answer;
+  expect(some.object.items.length).toBeLessThan(20);
+  expect(some.brief).toContain(`지금 이상해 보이는 20개를 맨 앞에 두었고 그 가운데 ${some.object.items.length}개를 실었다`);
 });

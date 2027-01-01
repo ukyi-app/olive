@@ -47,6 +47,7 @@ test("요약할 전체 목록에만 요약의 칸만 달라고 하고, pick이�
   for (const [args, sent] of [
     [{ path: "/api/v1/pods", pick: "metadata.name" }, "/api/v1/pods"],
     [{ path: "/api/v1/pods", pick: "metadata.name", limit: 5 }, "/api/v1/pods?limit=5"],
+    [{ path: "/api/v1/pods", pick: "metadata.name", continue: CURSOR }, `/api/v1/pods?continue=${CURSOR}`],
     [{ path: "/api/v1/namespaces/web/pods" }, "/api/v1/namespaces/web/pods"],
     [{ path: "/api/v1/namespaces/web/pods/web-0" }, "/api/v1/namespaces/web/pods/web-0"],
     [{ path: "/api/v1/services" }, "/api/v1/services"],

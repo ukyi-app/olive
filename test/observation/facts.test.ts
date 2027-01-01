@@ -132,6 +132,19 @@ test("줄인 모드: 아는 칸이라도 문장이 들면 나가지 않고 표�
   }
 });
 
+test("줄인 모드: 요약의 칸만 달라고 해도 남은 칸은 전체를 준 답과 같다", async () => {
+  const item = {
+    metadata, spec: { containers: [{ name: "web", env: [{ name: "A", value: "orchard739" }] }] },
+    status: { message: "orchard739", conditions: [{ type: "Ready", status: "False", message: "two words" }] },
+  };
+  api.answer = () => json({ apiVersion: "v1", kind: "PodList", metadata: {}, items: [item] });
+  const full = (await get("/api/v1/pods")).body.object.items[0].status;
+  const { object, withheld } = (await get("/api/v1/pods?view=brief")).body;
+  expect(object.items[0].status).toEqual(full);
+  // 덜어 낸 env의 값을 되풀이한 글은 가린 것이고, 그 밖의 글은 숨긴 것이다.
+  expect([full.message, full.conditions[0].message, withheld]).toEqual(["[masked]", "[withheld]", { texts: 1, fields: 0 }]);
+});
+
 test("줄인 모드: 되풀이해 죽는 파드에서 수, 시각, 까닭의 코드는 남고 글은 표시로 바뀐다", async () => {
   const waiting = { reason: "CrashLoopBackOff", message: "back-off 5m0s restarting failed container=web" };
   const terminated = { exitCode: 137, reason: "OOMKilled", message: "", startedAt: AT, finishedAt: AT, containerID: `containerd://${"0a".repeat(32)}` };

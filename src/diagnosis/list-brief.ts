@@ -32,7 +32,12 @@ const AGE = ["metadata.creationTimestamp", "metadata.deletionTimestamp"];
 
 // True가 정상인 조건. 나머지는 뜻이 반대거나(ReplicaFailure) 모르는 것이라 True여도 싣는다.
 const GOOD_WHEN_TRUE: readonly unknown[] = ["PodReadyToStartContainers", "Initialized", "Ready", "ContainersReady", "PodScheduled", "Available", "Progressing"];
-const badConditions = (read: Read) => listOf(read("status.conditions")).filter((one) => !(isObject(one) && one.status === "True" && GOOD_WHEN_TRUE.includes(one.type)));
+// 컨테이너를 모두 다시 띄우는 규칙이 있는 파드에는 이 조건이 늘 붙는다. 다시 띄우는 중일 때만 True다.
+const GOOD_WHEN_FALSE: readonly unknown[] = ["AllContainersRestarting"];
+const isGood = (one: unknown) => isObject(one) && ((one.status === "True" && GOOD_WHEN_TRUE.includes(one.type)) || (one.status === "False" && GOOD_WHEN_FALSE.includes(one.type)));
+const badConditions = (read: Read) => listOf(read("status.conditions")).filter((one) => !isGood(one));
+// 도는 파드는 Ready가 True라고 적혀 있어야 멀쩡하다. 조건이 없으면 준비됐는지 모르는 것이다.
+const isReady = (read: Read) => badConditions(read).length === 0 && listOf(read("status.conditions")).some((one) => isObject(one) && one.type === "Ready");
 
 const containersOf = (read: Read) => listOf(read("status.containerStatuses"));
 const initsOf = (read: Read) => listOf(read("status.initContainerStatuses"));
@@ -58,16 +63,17 @@ const ownersOf = (read: Read): Json => ({ ownerReferences: listOf(read("metadata
 const isPlain = (read: Read) => containersOf(read).length > 0 && debuggersOf(read).length === 0 && isEmpty(read("status.reason")) && isEmpty(read("metadata.deletionTimestamp"));
 // 지금은 멀쩡하고 다시 뜬 적만 있다. 노드가 다시 뜨면 거의 모든 파드가 이렇게 남는다.
 const isBackUp = (read: Read) =>
-  isPlain(read) && isEmpty(read("status.message")) && read("status.phase") === "Running" && badConditions(read).length === 0 &&
+  isPlain(read) && isEmpty(read("status.message")) && read("status.phase") === "Running" && isReady(read) &&
   [...containersOf(read), ...initsOf(read)].every(isCounted) && containersOf(read).every(runs) && initsOf(read).every((one) => runs(one) || finished(one));
-// 다시 뜬 컨테이너만 남긴다. 진단의 지시문(prompt.ts)은 배포하며 다시 뜬 것을 파드를 만든 때, 지금 뜬 때(state), 앞의 끝(lastState)으로 가르므로 이 셋은 빼지 않는다.
-// ready는 파드의 ready로 이미 알고, 앞 컨테이너가 뜬 때와 ID는 네임스페이스를 붙여 물으면 나온다.
+// 다시 뜬 컨테이너만 남긴다. 진단의 지시문(prompt.ts)은 배포하며 다시 뜬 것을 파드를 만든 때, 지금 뜬 때(state), 앞의 끝(lastState), 컨테이너의 ready로 가르므로 이 넷은 빼지 않는다: 파드의 ready는 본 컨테이너만 센 수다.
+// 앞 컨테이너가 뜬 때와 ID는 네임스페이스를 붙여 물으면 나온다.
 const restartOf = (one: unknown): unknown => {
   if (!isObject(one)) return one;
-  const { name, restartCount, state, lastState } = one;
-  if (!isObject(lastState) || !isObject(lastState.terminated)) return { name, restartCount, state, lastState };
+  const { name, ready, restartCount, state, lastState } = one;
+  const kept = { name, ready, restartCount, state, lastState };
+  if (!isObject(lastState) || !isObject(lastState.terminated)) return kept;
   const { startedAt: _started, containerID: _id, ...end } = lastState.terminated;
-  return { name, restartCount, state, lastState: { ...lastState, terminated: end } };
+  return { ...kept, lastState: { ...lastState, terminated: end } };
 };
 const restartsIn = (read: Read): Json => {
   const restarted = (all: readonly unknown[]) => all.filter((one) => !neverRestarted(one)).map(restartOf);
@@ -103,7 +109,7 @@ const POD: Brief = {
     const containers = containersOf(read);
     if (!isPlain(read) || !initsOf(read).every((one) => isUp(one) || isDone(one))) return false;
     if (read("status.phase") === "Succeeded") return containers.every(isDone) && badConditions(read).every((one) => isObject(one) && FALSE_WHEN_ENDED.includes(one.type));
-    return read("status.phase") === "Running" && containers.every(isUp) && badConditions(read).length === 0;
+    return read("status.phase") === "Running" && containers.every(isUp) && isReady(read);
   },
   past: isBackUp,
 };
