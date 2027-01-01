@@ -90,7 +90,8 @@ try {
   if (runs.length < lanes.length) for (const run of runs) run.kill("SIGKILL");
   // 함정: 자식이 뜬 뒤 어느 줄에서 예외가 나도 자식은 아직 이 폴더를 쓴다. 자식이 모두 끝난 뒤에만 지운다.
   await Promise.all(runs.map((run) => run.exited));
-  rmSync(dir, { recursive: true, force: true });
+  // 신호로 끝난 갈래는 자기가 띄운 프로세스를 정리하지 못한다. 그것들이 아직 쓸 수 있어 폴더를 남긴다.
+  if (runs.every((run) => run.signalCode === null)) rmSync(dir, { recursive: true, force: true });
 }
 const failed = results.filter(({ exitCode }) => exitCode !== 0);
 // 신호로 끝난 갈래는 (fail) 줄을 남기지 않고 다른 갈래의 출력에 묻히므로 여기서 이름을 댄다.

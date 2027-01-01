@@ -79,7 +79,6 @@ async function stage(steps: readonly Step[], more: Omit<Script, "steps"> = {}, v
     answers() {
       return this.notes().flatMap((note) => (note.kind === "answer" ? [note] : []));
     },
-    // 진입점과 같은 일을 하되 상한만 바꾼다.
     run: (limits: Partial<Limits> = {}, signal = new AbortController().signal, relayPort = port): Promise<Result> =>
       diagnose({ question: QUESTION, dir: work, claudeBin, connectorBin, relayUrl: `http://127.0.0.1:${relayPort}`, token: TOKEN, proxy: null, limits: { ...LIMITS, ...limits }, signal }),
   };
