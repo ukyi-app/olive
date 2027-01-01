@@ -5,8 +5,9 @@ import { expect, test } from "bun:test";
 import { copyFileSync } from "node:fs";
 import { join } from "node:path";
 import { LEARN_PER_INPUT, LEARN_RETENTION_MS, LEARN_WAITING_MAX, type LearnedRecordInput, type Ledger, loadMigrations, openLedger, stateOf } from "../../src/ledger/index.ts";
+import { createFileResultBackend } from "../../src/supervisor/scheduler/result-store-file.ts";
 import { rowOf } from "../supervisor/learned/learned-world.ts";
-import { ask, DAY, forget } from "../supervisor/memos/memo-world.ts";
+import { ask, DAY, diagnosis, forget } from "../supervisor/memos/memo-world.ts";
 import { beginSession, clock, digest, id, must, NOW, open, ready, tempDir, tempPath } from "./helpers.ts";
 
 const VERSION = loadMigrations().findIndex((m) => m.name === "0022-learned-notes.sql") + 1;
@@ -257,6 +258,8 @@ test("이 층의 읽기와 쓰기가 실패해도 장부는 고장으로 표시�
   fail = "";
   expect([t.ledger.health(), entries(t.ledger).map((each) => [each.noteId, stateOf(each, LATER)])]).toEqual([{ writable: true }, [[noteId, "waiting"]]]);
   ask(t.ledger, LATER);
+  const inputs = t.ledger.listInputs();
+  expect(inputs.known && inputs.value.map(({ seq }) => seq)).toEqual([1, 2, 3, 4]);
 });
 
 test("장부의 표식은 다시 열어도 같고, 사본에서 되살린 장부와 새 장부에서는 다르다. 대조가 끝나기 전에는 저장하지 않는다", () => {
@@ -310,17 +313,30 @@ test("표가 막는 것: 취소했거나 잊은 말의 근거, 늘어난 기한,
   });
 });
 
-test("이관: 앞 판의 장부를 올리면 기존 줄과 정의는 그대로이고 새 표는 비어 있다. 앞 판의 코드로는 다시 열지 못한다(too_new)", () => {
+test("이관: 커밋 전에 끊기면 앞 판 그대로라 앞 판의 코드로도 열린다. 다시 올리면 기존 줄과 정의는 그대로이고 새 표는 비어 있다. 그 뒤 앞 판의 코드로는 다시 열지 못한다(too_new)", () => {
   const t = talk({ migrations: BEFORE() });
   // 표가 없는 장부는 배운 문장이 없는 장부로 읽히고, 새로 저장하지 않는다.
   expect([entries(t.ledger), t.ledger.recordLearned(note(t)), t.ledger.closeLearned({ noteIds: [id()], cause: "dropped", now: LATER }), t.ledger.health()]).toEqual([[], { ok: false, reason: "invariant_violation" }, { ok: true, closed: [] }, { writable: true }]);
+  // 옛 표를 빈 것끼리 견주지 않게 메모까지 있는 장부를 올린다.
+  const store = createFileResultBackend({ dir: tempDir(), maxRecordBytes: 32_768 });
+  if (store.status !== "ok") throw new Error(store.reason);
+  const run = diagnosis(t.ledger, store.backend, { ...t.words[2]!, sessionId: t.sessionId, now: LATER });
+  run.report();
+  run.finish();
+  expect(t.ledger.recordMemo({ runId: run.runId, memoDigest: digest("memo"), size: 4, max: 1, now: LATER })).toEqual({ ok: true, outcome: "recorded" });
   t.ledger.close();
   const tables = (all(t.path, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name <> 'ledger_migrations' ORDER BY name") as { name: string }[]).map(({ name }) => name);
   const rows = () => tables.map((table) => all(t.path, `SELECT * FROM ${table} ORDER BY 1`));
   const objects = () => new Map((all(t.path, "SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL") as { name: string; sql: string }[]).map((each) => [each.name, each.sql]));
   const [before, previous] = [rows(), objects()];
-  const upgraded = openLedger(t.path, { clock, mode: "reopen" });
-  expect(upgraded).toMatchObject({ ok: true, migrated: { from: VERSION - 1, to: loadMigrations().length } });
+  // 뒤의 판이 더하는 표가 아래 목록에 섞이지 않게 이 판까지만 올린다.
+  const migrations = loadMigrations().slice(0, VERSION);
+  const faults = { at: (point: string) => { if (point === `migration:${VERSION}`) throw new Error("주입한 실패"); } };
+  expect(openLedger(t.path, { clock, mode: "reopen", migrations, faults })).toMatchObject({ ok: false, reason: "migration_failed" });
+  expect([objects(), rows()]).toEqual([previous, before]);
+  open(t.path, { migrations: BEFORE() }).close();
+  const upgraded = openLedger(t.path, { clock, mode: "reopen", migrations });
+  expect(upgraded).toMatchObject({ ok: true, migrated: { from: VERSION - 1, to: VERSION } });
   if (upgraded.ok) upgraded.ledger.close();
   const current = objects();
   expect([rows(), [...previous].filter(([name, sql]) => current.get(name) !== sql), all(t.path, "SELECT * FROM learned_notes"), all(t.path, "SELECT * FROM learned_sources")]).toEqual([before, [], [], []]);

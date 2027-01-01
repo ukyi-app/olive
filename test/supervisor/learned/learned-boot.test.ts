@@ -7,13 +7,13 @@ import type { Ledger } from "../../../src/ledger/index.ts";
 import { openLearnedFiles } from "../../../src/supervisor/learned/files.ts";
 import { SWEEP_EVERY_MS } from "../../../src/supervisor/runtime/store-sweeps.ts";
 import { createFileResultBackend } from "../../../src/supervisor/scheduler/result-store-file.ts";
-import { id, must } from "../../ledger/helpers.ts";
+import { digest, id, must, open, ready } from "../../ledger/helpers.ts";
 import { ask, DAY, diagnosis, forget } from "../memos/memo-world.ts";
 import { WALL, world } from "../runtime/boot-world.ts";
 import { save, SENTENCE, talk } from "./learned-world.ts";
 
-async function booted(tamper: (ledger: Ledger) => Ledger = (ledger) => ledger) {
-  const w = world({ deps: { createResultBackend: createFileResultBackend } });
+const onDisk = () => world({ deps: { createResultBackend: createFileResultBackend } });
+async function booted(tamper: (ledger: Ledger) => Ledger = (ledger) => ledger, w = onDisk()) {
   const { openLedger } = w.deps;
   const fault = { at: "" };
   w.deps = {
@@ -52,11 +52,15 @@ async function booted(tamper: (ledger: Ledger) => Ledger = (ledger) => ledger) {
   };
 }
 
-test("배우기를 끈 감독도 저장된 문장을 취소, 잊기, 30일에 맞춰 지운다. 문장의 글은 기록과 장부에 없다", async () => {
-  const b = await booted();
-  const t = talk(b.ledger, WALL);
+test("배우기를 끈 감독은 문장이 저장된 채로도 기동하고, 취소, 잊기, 30일에 맞춰 지운다. 문장의 글과 지문은 기록과 장부에 없다", async () => {
+  const w = onDisk();
+  const prior = ready(open(w.settings.ledgerPath));
+  const files = openLearnedFiles(w.settings.resultDir, createFileResultBackend);
+  const t = talk(prior, WALL);
   const at = (word: number) => ({ sources: [t.words[word]!.owner], now: WALL + 600_000 });
-  const [first, second, third] = [0, 1, 2].map((word) => save(b.ledger, b.files, t, at(word)));
+  const [first, second, third] = [0, 1, 2].map((word) => save(prior, files, t, at(word)));
+  prior.close();
+  const b = await booted(undefined, w);
   await b.pass();
   expect(b.names("learned")).toEqual([first!, second!, third!].sort());
   must(b.ledger.cancelInput(t.words[0]!.owner, b.w.wall));
@@ -72,7 +76,12 @@ test("배우기를 끈 감독도 저장된 문장을 취소, 잊기, 30일에 �
   await b.stop();
   const logged = JSON.stringify(b.w.events);
   const ledger = readdirSync(dirname(b.ledgerPath)).filter((name) => name.startsWith(basename(b.ledgerPath))).map((name) => readFileSync(join(dirname(b.ledgerPath), name)));
-  expect([ledger.length > 0, logged.includes(SENTENCE), ledger.some((bytes) => bytes.includes(SENTENCE))]).toEqual([true, false, false]);
+  expect(ledger.length).toBeGreaterThan(0);
+  for (const value of [SENTENCE, digest(SENTENCE)]) {
+    expect(logged).not.toContain(value);
+    expect(ledger.some((bytes) => bytes.includes(value))).toBe(false);
+  }
+  expect(ledger.some((bytes) => bytes.includes(Buffer.from(digest(SENTENCE), "hex")))).toBe(false);
 });
 
 test("저장된 문장이 없는 감독은 폴더도 기록도 만들지 않는다", async () => {
@@ -110,11 +119,13 @@ test("이 층의 장부나 폴더가 고장 나도 다른 정리와 잊기와 �
     expect([each.name, b.sweeps("learned"), b.names("learned")]).toEqual([each.name, [["unknown", each.reason, 0]], [noteId]]);
     expect([b.sweeps("briefs"), b.sweeps("results"), b.ledger.health()]).toEqual([[["ok", null, 1]], [["ok", null, 1]], { writable: true }]);
     ask(b.ledger, b.w.wall);
+    const inputs = b.ledger.listInputs();
+    expect(inputs.known && inputs.value.map(({ seq }) => seq)).toEqual([1, 2, 3, 4]);
     each.mend(b);
     await b.pass();
     expect([each.name, b.names("learned"), b.sweeps("learned").at(-1)]).toEqual([each.name, [], ["ok", null, 1]]);
     await b.stop();
-    expect(JSON.stringify(b.w.events)).not.toContain(SENTENCE);
+    for (const value of [SENTENCE, digest(SENTENCE)]) expect(JSON.stringify(b.w.events)).not.toContain(value);
   }
 });
 
