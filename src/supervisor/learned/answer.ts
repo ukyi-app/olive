@@ -124,7 +124,7 @@ export function createLearnedSearch({ ledger, files, log, serve }: LearnedPorts 
     }
 
     const picked: { readonly entry: LearnedEntry; readonly note: FoundLearned }[] = [];
-    let notShown = 0;
+    const skipped: LearnedEntry[] = [];
     let left = LEARNED_CHARS;
     for (const entry of entries) {
       const { noteId, kind, grade, saidAt, replaces } = entry;
@@ -136,22 +136,23 @@ export function createLearnedSearch({ ledger, files, log, serve }: LearnedPorts 
       const sentence = sentenceOf(noteId);
       const size = charsOf({ sentence: sentence ?? "", replaces });
       if (sentence === null || size > left) {
-        notShown += 1;
+        skipped.push(entry);
         continue;
       }
       left -= size;
       picked.push({ entry, note: { label: isMerged ? MERGED_LABEL : WAITING_LABEL, note_id: noteId, said_on: koreanDay(saidAt), kind, replaces, sentence } });
     }
-    // 장부와 파일을 읽는 동안에도 시간은 흐른다. 그사이 기한이 지난 문장은 못 본 것이 아니라 없는 것이라 notShown에 세지 않는다.
+    // 장부와 파일을 읽는 동안에도 시간은 흐른다. 그사이 기한이 지난 문장은 못 본 것이 아니라 없는 것이라, 싣지 못한 것도 여기서 센다.
     const end = nowAt();
     if (end === null) return null;
-    const learned = picked.filter(({ entry, note }) => note.label === MERGED_LABEL || stateOf(entry, end) === "waiting").map(({ note }) => note);
+    const open = (entry: LearnedEntry): boolean => merged.has(entry.noteId) || stateOf(entry, end) === "waiting";
+    const learned = picked.filter(({ entry }) => open(entry)).map(({ note }) => note);
 
     const hidden = new Set([...gone.value, ...marks.keys()]);
     serve!(runId, [...learned.map(({ note_id }) => note_id), ...[...(present ?? [])].filter((noteId) => !hidden.has(noteId))]);
     return {
       learned,
-      notShown,
+      notShown: skipped.filter(open).length,
       marked: [...marks.values()],
       files: edition.files.flatMap(({ path, text }) => (path !== LEARNED_PAGE ? [{ path, text, disputed: marks.has(path) }] : sentences === null ? [] : [{ path, text: withoutLines(text, hidden), disputed: false }])),
     };

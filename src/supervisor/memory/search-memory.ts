@@ -57,8 +57,6 @@ export const SEARCH_LIMITS = {
   // 답 하나에 싣는 표시(marked)의 수.
   marked: 20,
 } as const;
-// 칸의 이름처럼 글이 아닌 것의 바이트. 넉넉히 잡은 값이다.
-const FRAME_BYTES = 2_000;
 // 도구의 답은 세션 실행기의 기다림(src/session/tools.ts의 TOOL_WAIT_MS) 안에 닿아야 한다. 이미 쓴 시간이 길면 그만큼 덜 찾는다.
 export const SEARCH_ANSWER_BY_MS = 50_000;
 
@@ -323,37 +321,14 @@ function knowledgeAnswer({ edition, stale }: Chosen, { words, limit }: Query, vi
     ? files.filter(({ path, text }) => added(path) || matches(words, [path, ...text.split("\n")])).sort((a, b) => rank(a.path) - rank(b.path))
     : files.filter(({ path }) => path === KNOWLEDGE_INDEX);
   let left = view === null ? SEARCH_LIMITS.answerChars : SEARCH_LIMITS.learnedAnswerChars - view.learned.reduce((sum, note) => sum + charsOf(note), 0);
-  // 글자가 상한 안이어도 JSON으로 적으면 도구의 답 하나가 나를 수 있는 바이트를 넘을 수 있다. 넘은 답은 통째로 버려진다(dispatch/tool-calls.ts). view가 없는 답은 글자 상한만으로 그 안이다.
-  // 어느 표시가 실릴지는 글을 고른 뒤에 정해진다. 큰 것부터 상한의 수만큼 잡으면 어느 것이 실려도 그 안이다.
-  const markBytes = (view?.marked ?? [])
-    .map((mark) => bytesOf(mark) + 1)
-    .toSorted((a, b) => b - a)
-    .slice(0, SEARCH_LIMITS.marked)
-    .reduce((sum, size) => sum + size, 0);
-  let room = view === null ? Number.POSITIVE_INFINITY : VALUE_MAX_BYTES - FRAME_BYTES - markBytes - bytesOf(view.learned);
-  const take = (size: number, item: unknown): boolean => {
-    const bytes = bytesOf(item) + 1;
-    if (size > left || bytes > room) return false;
-    left -= size;
-    room -= bytes;
-    return true;
-  };
-  const found: FoundKnowledge[] = [];
-  let counted = 0;
-  for (const { path, text, disputed } of wanted) {
-    const item = { label: disputed ? DISPUTED_LABEL : KNOWLEDGE_LABEL, revision, path, text } as const;
-    if ((!added(path) && counted >= limit) || !take(sizeOf(path) + sizeOf(text), item)) continue;
-    found.push(item);
-    if (!added(path)) counted += 1;
-  }
-  const shown = new Set(found.map(({ path }) => path));
-  const leftOut = edition.leftOut.filter((file) => take(file.path === null ? 0 : sizeOf(file.path), file));
-  const others = (searching ? wanted : files).filter(({ path }) => !shown.has(path));
-  const paths = others.map(({ path }) => path).filter((path) => take(sizeOf(path), path));
   // 실린 글의 표시가 먼저다: 넘쳐서 빠지면 그 글을 근거로 쓴다. 답에 없는 글의 표시는 싣지 않는다.
   const isPage = ({ target }: Marked): boolean => edition.files.some(({ path }) => path === target);
-  const marked = view === null ? [] : [...view.marked.filter(({ target }) => shown.has(target)), ...view.marked.filter((mark) => !isPage(mark))].slice(0, SEARCH_LIMITS.marked);
-  return {
+  const shown = new Set<string>();
+  const marksWith = (extra?: string): readonly Marked[] =>
+    view === null ? [] : [...view.marked.filter(({ target }) => shown.has(target) || target === extra), ...view.marked.filter((mark) => !isPage(mark))].slice(0, SEARCH_LIMITS.marked);
+  let marked = marksWith();
+  const [found, paths, leftOut]: [FoundKnowledge[], string[], LeftOut[]] = [[], [], []];
+  const answer = (more: boolean): SearchAnswer => ({
     outcome: "ok",
     tool: SEARCH_MEMORY,
     scope: "knowledge",
@@ -363,10 +338,36 @@ function knowledgeAnswer({ edition, stale }: Chosen, { words, limit }: Query, vi
     found,
     paths,
     left_out: leftOut,
-    more: wanted.length > found.length || paths.length < others.length,
+    more,
     unseen: edition.leftOut.length + hidden.length,
     ...(view === null ? {} : { learned: view.learned, learned_not_shown: view.notShown, marked }),
+  });
+  // 글자가 상한 안이어도 JSON으로 적으면 도구의 답 하나가 나를 수 있는 바이트를 넘을 수 있다. 넘은 답은 통째로 버려진다(dispatch/tool-calls.ts). view가 없는 답은 글자 상한만으로 그 안이다.
+  // 빈 목록으로 지은 답에서 시작해 싣는 것의 바이트만 뺀다. 찾은 글이 하나라도 남으면 more는 true이고, 마지막까지 실을 때만 한 바이트 긴 false가 된다.
+  let room = view === null ? Number.POSITIVE_INFINITY : VALUE_MAX_BYTES - bytesOf(answer(wanted.length > 0));
+  // count는 그 목록에 이미 든 수(둘째부터 쉼표가 붙는다), grown은 함께 바뀌는 표시와 more의 바이트다.
+  const take = (size: number, item: unknown, count: number, grown = 0): boolean => {
+    const bytes = bytesOf(item) + Number(count > 0) + grown;
+    if (size > left || bytes > room) return false;
+    left -= size;
+    room -= bytes;
+    return true;
   };
+  let counted = 0;
+  for (const { path, text, disputed } of wanted) {
+    const item = { label: disputed ? DISPUTED_LABEL : KNOWLEDGE_LABEL, revision, path, text } as const;
+    const marks = disputed ? marksWith(path) : marked;
+    const grown = bytesOf(marks) - bytesOf(marked) + Number(found.length + 1 === wanted.length);
+    if ((!added(path) && counted >= limit) || !take(sizeOf(path) + sizeOf(text), item, found.length, grown)) continue;
+    marked = marks;
+    shown.add(path);
+    found.push(item);
+    if (!added(path)) counted += 1;
+  }
+  for (const file of edition.leftOut) if (take(file.path === null ? 0 : sizeOf(file.path), file, leftOut.length)) leftOut.push(file);
+  const others = (searching ? wanted : files).filter(({ path }) => !shown.has(path));
+  for (const { path } of others) if (take(sizeOf(path), path, paths.length)) paths.push(path);
+  return answer(wanted.length > found.length || paths.length < others.length);
 }
 
 export function createSearchMemory(deps: SearchMemoryDeps): SearchMemory {

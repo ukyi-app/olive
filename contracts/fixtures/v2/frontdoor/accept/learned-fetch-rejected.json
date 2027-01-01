@@ -1,0 +1,52 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "accept/learned-fetch-rejected",
+  "description": "관리자가 병합하지 않고 닫은 PR의 문장 번호를 rejected로 알린다. ask는 빈 배열이고 칸은 늘 싣는다",
+  "base": null,
+  "changed": [],
+  "expect": {
+    "ok": true,
+    "handshake_after": null
+  },
+  "keys": {
+    "front-door": "cqK-EKnZRXCEM4N-LWf6H7lIGdZx_3nV0SfYvleRPGc"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "supervisor",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": false,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {},
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "73c9f9cfe90b278cf7ed2db4c9afe3024e4a4b838727eb2a20f69137d3f0e4a5",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "front-door",
+      "recipient": "supervisor",
+      "action": "learned_fetch",
+      "request_id": "00000000-0000-4000-8000-000000000111",
+      "nonce": "00000000000000000000000000000111"
+    },
+    "signature": "ulBrTILRpbFC8yFsfT1OfNMLDgtNQzwSF26xkeMmMhJiKVF0q2BUBbkXb4s7K7pMYGnzUdIGoDo0RfqHHB_lBg",
+    "body": {
+      "rejected": [
+        "00000000-0000-4000-8000-00000000011b"
+      ],
+      "ask": []
+    }
+  },
+  "signing_input": "{\"action\":\"learned_fetch\",\"body_digest\":\"73c9f9cfe90b278cf7ed2db4c9afe3024e4a4b838727eb2a20f69137d3f0e4a5\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"00000000000000000000000000000111\",\"recipient\":\"supervisor\",\"request_id\":\"00000000-0000-4000-8000-000000000111\",\"sender\":\"front-door\"}"
+}

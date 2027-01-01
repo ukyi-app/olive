@@ -223,11 +223,11 @@ async function replay(f: Fixture): Promise<{ result: Inbound; h: Harness }> {
   return { result: await h.link.receive(f.message), h };
 }
 
-test("표본 재생: 감독이 받는 표본 173개 가운데 연결이 상태를 만들 수 있는 150개를 연결을 거쳐 재생하면 모두 기대와 같다(원문 조각, 저장소 기준, PR 고정, 지식 글의 답은 실제 묻기가 만든 기다림으로)", async () => {
-  expect(fixtures.length).toBe(283);
-  expect(toSupervisor.length).toBe(173);
-  expect(fixtures.length - toSupervisor.length).toBe(110);
-  // 재생하지 않는 23개: 감독이 낸 출력 효과(답·카드·게시)나 정지 준비, 현관의 후보 조회, 감독의 관측 조회를 기다리는 문맥이다.
+test("표본 재생: 감독이 받는 표본 182개 가운데 연결이 상태를 만들 수 있는 158개를 연결을 거쳐 재생하면 모두 기대와 같다(원문 조각, 저장소 기준, PR 고정, 지식 글의 답은 실제 묻기가 만든 기다림으로)", async () => {
+  expect(fixtures.length).toBe(303);
+  expect(toSupervisor.length).toBe(182);
+  expect(fixtures.length - toSupervisor.length).toBe(121);
+  // 재생하지 않는 24개: 감독이 낸 출력 효과(답·카드·게시)나 정지 준비, 현관의 후보 조회와 배운 문장 조회, 감독의 관측 조회를 기다리는 문맥이다.
   // 그 요청은 이 조각이 보내지 않는다(관측 조회의 생산자는 오케스트레이터의 관측 도구다).
   expect(toSupervisor.filter(needsOtherRequest).map((f) => f.name).sort()).toEqual([
     "accept/approval-card-shown",
@@ -242,6 +242,7 @@ test("표본 재생: 감독이 받는 표본 173개 가운데 연결이 상태�
     "accept/reply-candidate-posted",
     "reject/approval-card-approved-result",
     "reject/candidate-chunk-from-front-door",
+    "reject/learned-chunk-from-front-door",
     "reject/observation-reply-free-text",
     "reject/observation-reply-other-target",
     "reject/observation-reply-other-view",
@@ -262,7 +263,7 @@ test("표본 재생: 감독이 받는 표본 173개 가운데 연결이 상태�
     expect(got, f.name).toEqual(f.expect);
     if (f.expect.ok) {
       // 받아들인 것은 넷 중 하나다: 인사, 연결이 기다리던 답, 답하는 현관의 조회(job_lookup·execution_generation_lookup),
-      // 효과(처리기 포트에 넘김. 이 시험의 포트는 던져 답하지 않음), 처리기가 없는 후보 조회(답하지 않음).
+      // 효과(처리기 포트에 넘김. 이 시험의 포트는 던져 답하지 않음), 처리기가 없는 후보 조회와 배운 문장 조회(답하지 않음).
       const action = f.message.header.action;
       const kind =
         action === "handshake"
@@ -279,8 +280,8 @@ test("표본 재생: 감독이 받는 표본 173개 가운데 연결이 상태�
     }
     replayed += 1;
   }
-  expect(replayed).toBe(150);
-  expect(accepted).toBe(47);
+  expect(replayed).toBe(158);
+  expect(accepted).toBe(49);
 });
 
 test("관측 조회: 감독은 아직 observation_lookup을 내지 않으므로(생산자는 관측 도구) 현관이 보낸 observation_reply는 기다리는 요청이 없어 reply_mismatch이고, 현관이 낸 묻기는 wrong_direction이다", async () => {
@@ -377,9 +378,10 @@ const FROM_FRONT_DOOR: Record<string, { fixture: string; duringMismatch: boolean
   merge_observed: { fixture: "accept/merge-observed", duringMismatch: false },
   source_forgotten: { fixture: "accept/source-forgotten", duringMismatch: false },
   candidate_fetch: { fixture: "accept/candidate-fetch", duringMismatch: false },
+  learned_fetch: { fixture: "accept/learned-fetch", duringMismatch: false },
 };
 
-test("정책이 어긋난 연결: 정지의 준비·확정과 뜻이 고정된 조회만 받고, 풀기·새 일·사실·후보 조회는 policy_mismatch다. 맞는 연결에서는 모두 받는다", async () => {
+test("정책이 어긋난 연결: 정지의 준비·확정과 뜻이 고정된 조회만 받고, 풀기·새 일·사실·후보 조회·배운 문장 조회는 policy_mismatch다. 맞는 연결에서는 모두 받는다", async () => {
   // 표가 현관이 낼 수 있는 동작과 같다(빠진 동작이 없다).
   const frontDoorActions = Object.entries(FRONTDOOR_CONTRACT.actions)
     .filter(([, spec]) => spec.from.includes("front-door") && spec.class !== "handshake" && spec.answers === undefined)

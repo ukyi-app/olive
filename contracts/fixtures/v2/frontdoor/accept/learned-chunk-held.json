@@ -1,0 +1,58 @@
+{
+  "fixture": "olive-control/v2",
+  "name": "accept/learned-chunk-held",
+  "description": "사본에서 되살린 장부의 대조가 끝나지 않아 지금은 줄 수 없다. 나중에 다시 묻는다",
+  "base": null,
+  "changed": [],
+  "expect": {
+    "ok": true,
+    "handshake_after": null
+  },
+  "keys": {
+    "supervisor": "LBjOfYI-pw7AamdpY-zXBg7TzkbLWNeXiP4WY6WJdcA"
+  },
+  "context": {
+    "now": 1795046400000,
+    "expected_recipient": "front-door",
+    "own_policy_revision": "policy-7",
+    "handshake": "agreed",
+    "intake_open": true,
+    "generations": {
+      "stop": {
+        "known": false
+      },
+      "execution": {
+        "known": false
+      }
+    },
+    "awaiting": {
+      "00000000-0000-4000-8000-000000000110": {
+        "action": "learned_fetch",
+        "job": null
+      }
+    },
+    "spent_nonces": []
+  },
+  "message": {
+    "header": {
+      "contract": "olive-control/v2",
+      "body_digest": "073e7e45d00d25ddf254b0d45a635147697a7ff26b3c52398fbd673e6233b344",
+      "issued_at": 1795046399000,
+      "expires_at": 1795046429000,
+      "sender": "supervisor",
+      "recipient": "front-door",
+      "action": "learned_chunk",
+      "request_id": "00000000-0000-4000-8000-000000000114",
+      "nonce": "00000000000000000000000000000114"
+    },
+    "signature": "o6EY68-J2DNeUMRLU9ABzb1Cul9UT3nqKltOesEosR3bON6x4nwO3mCORmVOdJtVah0KjWfX0x3wJr_4dUETDg",
+    "body": {
+      "in_reply_to": "00000000-0000-4000-8000-000000000110",
+      "piece": {
+        "state": "unavailable",
+        "reason": "held"
+      }
+    }
+  },
+  "signing_input": "{\"action\":\"learned_chunk\",\"body_digest\":\"073e7e45d00d25ddf254b0d45a635147697a7ff26b3c52398fbd673e6233b344\",\"contract\":\"olive-control/v2\",\"expires_at\":1795046429000,\"issued_at\":1795046399000,\"nonce\":\"00000000000000000000000000000114\",\"recipient\":\"front-door\",\"request_id\":\"00000000-0000-4000-8000-000000000114\",\"sender\":\"supervisor\"}"
+}

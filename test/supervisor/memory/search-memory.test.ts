@@ -867,17 +867,43 @@ test("배운 문장: 답 전체의 글자 상한은 배운 문장까지 합친 �
   }
 });
 
-test("배운 문장: 표시가 없으면 이모지가 많은 문장이 가득해도 첫 읽기의 규칙 글은 잇지 않은 감독과 똑같이 나온다", async () => {
-  const rules = [0, 1].map((n): Page => [`${RULES_FOLDER}${n}.md`, "🪴".repeat(4_700)]);
-  const pages = inOrder(["INDEX.md", "# 지식"], [LEARNED, pageOf()], ...rules);
-  const [off, w] = [knowing({ pages }), knowing({ pages, learn: true })];
-  for (let n = 0; n < LEARN_WAITING_MAX; n += 1) {
-    if (n > 0 && n % 3 === 0) w.nextWord();
-    w.teach(String(n).padEnd(10, "가") + "🪴".repeat(140));
+test("배운 문장: 첫 읽기의 규칙 글과 색인은 실제 답이 값 하나의 상한에 드는 동안 잇지 않은 감독과 똑같이 나온다. 이 답에 실리지 않는 표시는 자리를 차지하지 않는다", async () => {
+  const head = "---\nchecked_at: 2027-01-01\nrecheck_due: 2027-02-01\nsource: a#1\n---\n";
+  const runbooks = Array.from({ length: LEARN_WAITING_MAX }, (_, n): Page => [`runbooks/${String(n).padStart(2, "0")}.md`, head]);
+  for (const { disputed, emoji, fill } of [{ disputed: runbooks, emoji: 126, fill: 7_850 }, { disputed: [], emoji: 140, fill: 8_000 }]) {
+    const read = async (rule: string) => {
+      const index = [`${RULES_FOLDER}a.md`, LEARNED, ...disputed.map(([path]) => path)].map((path) => `- [가](${path}): 가\n`).join("");
+      const pages = inOrder(["INDEX.md", index], [LEARNED, pageOf()], [`${RULES_FOLDER}a.md`, rule], ...disputed);
+      const [off, w] = [knowing({ pages }), knowing({ pages, learn: true })];
+      for (let n = 0; n < LEARN_WAITING_MAX; n += 1) {
+        if (n > 0 && n % 3 === 0) w.nextWord();
+        const page = disputed[n];
+        w.teach(String(n).padEnd(10, "가") + "🪴".repeat(emoji), page === undefined ? {} : { replaces: page[0], replacesDigest: digest(page[1]) });
+      }
+      // 다르게 말한 글을 직접 찾으면 표시가 실린다. 첫 읽기에는 하나도 없다.
+      expect((await w.known({ words: "runbooks/", limit: 10 })).marked!.length).toBe(Math.min(10, disputed.length));
+      const [before, after] = [await off.known({ words: RULES_FOLDER }), await w.known({ words: RULES_FOLDER })];
+      expect([after.learned!.length, after.marked]).toEqual([LEARN_WAITING_MAX, []]);
+      return { before, after, bytes: Buffer.byteLength(JSON.stringify(after)) };
+    };
+    const rule = head + "\u0001".repeat(fill);
+    const first = await read(rule);
+    // 남은 바이트를 꼭 채운 답까지는 다 실리고, 한 바이트가 넘으면 맨 뒤의 색인만 경로로 간다.
+    const rest = VALUE_MAX_BYTES - first.bytes;
+    const exact = rule + "\u0001".repeat(Math.floor(rest / 6)) + "x".repeat(rest % 6);
+    const full = await read(exact);
+    for (const { before, after } of [first, full]) {
+      expect([pathsIn(after), after.more]).toEqual([[`${RULES_FOLDER}a.md`, LEARNED, "INDEX.md"], false]);
+      expect(after.found.filter(({ path }) => path !== LEARNED)).toEqual([...before.found]);
+    }
+    const over = await read(`${exact}x`);
+    expect([full.bytes, pathsIn(over.after), over.after.paths, over.bytes <= VALUE_MAX_BYTES]).toEqual([VALUE_MAX_BYTES, [`${RULES_FOLDER}a.md`, LEARNED], ["INDEX.md"], true]);
+    // 규칙 글 하나가 답을 꼭 채울 때도 그 글이 먼저다.
+    if (disputed.length === 0) {
+      const alone = await read(head + "\u0001".repeat(8_267) + "x".repeat(5));
+      expect([alone.bytes, pathsIn(alone.after), alone.after.paths, alone.after.more]).toEqual([VALUE_MAX_BYTES, [`${RULES_FOLDER}a.md`], [], true]);
+    }
   }
-  const [before, after] = [await off.known({ words: RULES_FOLDER }), await w.known({ words: RULES_FOLDER })];
-  expect([pathsIn(before).slice(0, 2), after.found.slice(0, 2), after.learned!.length, after.marked]).toEqual([rules.map(([path]) => path), before.found.slice(0, 2), LEARN_WAITING_MAX, []]);
-  expect(Buffer.byteLength(JSON.stringify(after))).toBeLessThanOrEqual(VALUE_MAX_BYTES);
 });
 
 test("배운 문장: 표시가 상한만큼 실리고 이모지가 많은 문장이 가득해도 답은 값 하나의 상한을 넘지 않는다", async () => {

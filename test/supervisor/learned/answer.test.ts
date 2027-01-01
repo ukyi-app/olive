@@ -44,7 +44,18 @@ function world(words = 3) {
     stale,
   });
   const view = (chosen: Chosen, by = answers, nowAt: () => number | null = () => state.now) => by.search.view(chosen, RUN, nowAt);
-  return { dir, state, ledger, files, served, logs, make, answers, edition, view, talk: t, save: (over?: Parameters<typeof save>[3], sentence?: string) => save(ledger, files, t, over, sentence), row: (noteId: string) => rowOf(ledger, noteId) };
+  // 그 문장의 파일을 읽는 사이에 from에서 to로 바뀌는 시계. 장부를 읽을 때까지는 늘 from이다.
+  const read = files.read.bind(files);
+  const passing = (during: string, from: number, to: number | null) => {
+    let now: number | null = from;
+    files.read = (noteId) => {
+      const got = read(noteId);
+      if (noteId === during) now = to;
+      return got;
+    };
+    return () => now;
+  };
+  return { passing, dir, state, ledger, files, served, logs, make, answers, edition, view, talk: t, save: (over?: Parameters<typeof save>[3], sentence?: string) => save(ledger, files, t, over, sentence), row: (noteId: string) => rowOf(ledger, noteId) };
 }
 const ids = (view: { learned: readonly { note_id: string }[] } | null) => view!.learned.map(({ note_id }) => note_id).sort();
 const pageIn = (view: { files: readonly { path: string; text: string }[] } | null) => view!.files.find(({ path }) => path === LEARNED_PAGE)?.text;
@@ -171,17 +182,25 @@ test("읽는 사이에 기한이 지난 문장은 답에도 내준 것에도 없
   const old = w.edition([]);
   w.view(old);
   w.view(w.edition([[merged, "병합된 문장"]]));
-  // 첫 물음은 기한의 1밀리초 전이고 그 뒤는 정각이다.
-  const passing = (late: number | null) => {
-    const times = [EXPIRED - 1];
-    return () => times.pop() ?? late;
-  };
+  const passing = (to: number | null) => w.passing(waiting, EXPIRED - 1, to);
   w.served.length = 0;
   expect(ids(w.view(old, w.answers, passing(EXPIRED - 1)))).toEqual([merged, waiting].sort());
   const view = w.view(old, w.answers, passing(EXPIRED))!;
   expect([ids(view), view.notShown, view.marked.map(({ by }) => by), view.files[0]!.disputed]).toEqual([[merged], 0, [waiting], true]);
   expect(w.view(old, w.answers, passing(null))).toBeNull();
   expect(w.served.map(([, noteIds]) => [...noteIds].sort())).toEqual([[merged, waiting].sort(), [merged]]);
+});
+
+test("자리가 없어 싣지 못한 문장도 읽는 사이에 기한이 지나면 못 본 것으로 세지 않는다", () => {
+  const w = world(6);
+  const oldest = w.save({ sources: [w.talk.words[0]!.owner] }, "옛".repeat(200));
+  for (let n = 0; n < LEARNED_CHARS / 200; n += 1) w.save({ sources: [w.talk.words[1 + Math.floor(n / 3)]!.owner] }, "새".repeat(200));
+  const due = NOW + LEARN_RETENTION_MS;
+  const seen = (to: number) => {
+    const view = w.view(w.edition(null), w.answers, w.passing(oldest, due - 1, to))!;
+    return [view.learned.length, ids(view).includes(oldest), view.notShown];
+  };
+  expect([seen(due - 1), seen(due)]).toEqual([[15, false, 1], [15, false, 0]]);
 });
 
 test("꼴이 틀린 글은 통째로 빼고, 거기 있을 수 있는 병합된 문장을 따로 싣지 않는다. 기다리는 문장은 그대로 나간다", () => {
