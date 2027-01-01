@@ -57,7 +57,7 @@ test("병합 전에는 관리자가 직접 한 말 가운데 사실과 규칙만
   expect(view.learned.find(({ kind }) => kind === "fact")).toEqual({ label: WAITING_LABEL, note_id: saved[0]!.noteId, said_on: "2027-01-15", kind: "fact", replaces: null, sentence: "fact said" });
   expect([view.notShown, view.marked, JSON.stringify(view).includes("arranged")]).toEqual([0, [], false]);
   // 다른 세션의 새 판에서 모두 병합된 것을 본다. 앞 판을 쥔 세션은 그 문장을 판에서 볼 수 없다.
-  const old = w.edition(null);
+  const old = w.edition([]);
   w.view(old);
   expect(w.view(w.edition(saved.map(({ noteId, kind }) => [noteId, kind] as const)))!.learned).toEqual([]);
   expect(w.view(old)!.learned.map(({ label, sentence }) => [label, sentence]).sort()).toEqual(["fact arranged", "fact said", "rule arranged", "rule said"].map((sentence) => [MERGED_LABEL, sentence]));
@@ -99,7 +99,7 @@ test("다르게 말한 글은 그 글의 지문이 같은 동안만 표시하고
 test("바로잡은 배운 문장은 병합된 글의 줄에서도, 판에 없는 병합된 문장에서도 빠지고 표시의 대상이 된다. 표시를 거두면 돌아온다", () => {
   const w = world();
   const wrong = w.save({ sources: [w.talk.words[0]!.owner] }, "틀린 문장");
-  const without = w.edition(null);
+  const without = w.edition([]);
   w.view(without);
   const page = w.edition([[wrong, "틀린 문장"]]);
   w.view(page);
@@ -136,7 +136,8 @@ test("병합됐던 문장이 새 판에 없으면 닫고 그 답부터 내주지
     w.edition([[waiting, "새 문장"]], { stale: "timeout" }),
   ];
   for (const chosen of unsure) {
-    w.view(chosen);
+    // 세 번째까지는 배운 글을 읽지 못한 판이라 병합된 문장이 나가지 않는다. 마지막은 읽은 앞 판이라 그대로 나간다.
+    expect(ids(w.view(chosen)!).includes(gone)).toBe(chosen === unsure[3]);
     expect([w.row(gone)!.closedAt, w.ledger.peekLearned({ now: AT })]).toMatchObject([null, { value: { entries: expect.arrayContaining([expect.objectContaining({ noteId: waiting, mergedAt: null })]) } }]);
   }
   const view = w.view(w.edition([]))!;

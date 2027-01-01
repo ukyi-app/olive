@@ -130,8 +130,8 @@ export function createLearnedSearch({ ledger, files, log, serve }: LearnedPorts 
     for (const entry of entries) {
       const { noteId, kind, grade, saidAt, replaces } = entry;
       const isMerged = merged.has(noteId);
-      // 판에 있는 줄은 배운 글로 나간다. 판을 모르면 병합된 문장은 관리자가 지웠을 수 있어 싣지 않는다(그 글이 못 본 것으로 세어진다).
-      if (!usable(kind) || marks.has(noteId) || present?.has(noteId) === true || (isMerged && present === null)) continue;
+      // 판에 있는 줄은 배운 글로 나간다. 배운 글이 없거나 읽지 못하는 판이면 병합된 문장은 관리자가 지웠을 수 있어 싣지 않는다. 장부에서 닫지는 않아 글이 돌아오면 다시 나간다.
+      if (!usable(kind) || marks.has(noteId) || present?.has(noteId) === true || (isMerged && sentences === null)) continue;
       // 정리한 말은 병합이 곧 관리자의 확인이라 그 전에는 내주지 않는다.
       if (!isMerged && (grade !== "said" || stateOf(entry, now) !== "waiting")) continue;
       const sentence = sentenceOf(noteId);
