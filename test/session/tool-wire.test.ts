@@ -15,6 +15,8 @@ import { PROTOCOL_VERSIONS } from "../../src/body/mcp.ts";
 import { createPublicationTool, REQUEST_PUBLICATION } from "../../src/supervisor/frontdoor/publication-tool.ts";
 import { createRequestReply, REQUEST_REPLY } from "../../src/supervisor/frontdoor/reply-tool.ts";
 import { handleToolCall, TOOL_NAMES as SUPERVISOR_TOOLS } from "../../src/supervisor/scheduler/tools.ts";
+import { createLearnTool, LEARN, type LearnAnswer } from "../../src/supervisor/learned/learn-tool.ts";
+import { type LearnedPorts, LEARN_SENTENCE_CHARS } from "../../src/supervisor/learned/types.ts";
 import { SEARCH_MEMORY } from "../../src/supervisor/memory/search-memory.ts";
 import { serveTools } from "../../src/session/tool-socket.ts";
 import { TARGET_NAMES } from "../../src/author/request.ts";
@@ -34,6 +36,7 @@ import {
   ToolFrameReader,
   TOOLS,
   withKnowledge,
+  withLearning,
   withMemory,
   withPulls,
   withReading,
@@ -53,11 +56,12 @@ const realTimer = (ms: number, fire: () => void) => {
   return () => clearTimeout(handle);
 };
 
-test("도구 목록: 이름은 감독에 처리기가 있는 것뿐이고, 게시 도구는 초안 PR이나 공개 PR 리뷰를 켠 목록에만, 지난 일을 찾는 도구는 그것을 켠 목록에만 있다. 관리 설정의 허용과 제어가 나르는 이름은 가장 넓은 목록과 같다", async () => {
+test("도구 목록: 이름은 감독에 처리기가 있는 것뿐이고, 게시 도구는 초안 PR이나 공개 PR 리뷰를 켠 목록에만, 지난 일을 찾는 도구와 배우는 도구는 저마다 그것을 켠 목록에만 있다. 관리 설정의 허용과 제어가 나르는 이름은 가장 넓은 목록과 같다", async () => {
   const base = [REQUEST_REPLY, ...SUPERVISOR_TOOLS].toSorted();
   const all = [...base, REQUEST_PUBLICATION].toSorted();
-  const widest = [...all, SEARCH_MEMORY].toSorted();
-  expect([TOOLS, AUTHOR_TOOLS, PUBLISH_TOOLS, withReading(TOOLS), withPulls(TOOLS), withPulls(PUBLISH_TOOLS), withMemory(TOOLS), withMemory(PUBLISH_TOOLS), withKnowledge(withMemory(PUBLISH_TOOLS)), withKnowledge(TOOLS)].map((tools) => tools.map((tool): string => tool.name).toSorted())).toEqual([base, base, all, base, all, all, [...base, SEARCH_MEMORY].toSorted(), widest, widest, base]);
+  const searching = [...all, SEARCH_MEMORY].toSorted();
+  const widest = [...searching, LEARN].toSorted();
+  expect([TOOLS, AUTHOR_TOOLS, PUBLISH_TOOLS, withReading(TOOLS), withPulls(TOOLS), withPulls(PUBLISH_TOOLS), withMemory(TOOLS), withMemory(PUBLISH_TOOLS), withKnowledge(withMemory(PUBLISH_TOOLS)), withKnowledge(TOOLS), withLearning(withKnowledge(withMemory(PUBLISH_TOOLS)))].map((tools) => tools.map((tool): string => tool.name).toSorted())).toEqual([base, base, all, base, all, all, [...base, SEARCH_MEMORY].toSorted(), searching, searching, base, widest]);
   const settings = JSON.parse(await readText("config/claude/managed-settings.json")) as { permissions: { allow: string[] } };
   expect(settings.permissions.allow.toSorted()).toEqual(widest.map((name) => `mcp__olive__${name}`).toSorted());
   expect(TOOL_NAMES.toSorted()).toEqual(widest);
@@ -96,6 +100,27 @@ interface Schema {
 // 스키마의 칸을 모두 채운 인자(글 칸은 "x"). 감독의 세부 꼴 검사에서 거절되지만 칸 이름 검사는 지난다.
 const filled = (schema: Schema): Record<string, unknown> =>
   Object.fromEntries(Object.entries(schema.properties).map(([key, inner]) => [key, "properties" in inner ? filled(inner) : "x"]));
+
+test("배우기를 켠 도구 목록: 끈 목록의 끝에 도구 하나를 더한 것이고, 칸과 상한과 종류의 이름이 감독의 처리기와 같다", async () => {
+  for (const off of [TOOLS, withStarts(withKnowledge(withMemory(PUBLISH_TOOLS)))]) expect([withLearning(off).slice(0, -1), withLearning(off).at(-1)!.name]).toEqual([[...off], LEARN]);
+  const { properties, required, additionalProperties } = withLearning(TOOLS).at(-1)!.inputSchema as unknown as { properties: Record<string, { maxLength?: number; maxItems?: number; enum?: unknown[]; items?: { maxLength: number }; description: string }>; required: string[]; additionalProperties: boolean };
+  expect([Object.keys(properties), required, additionalProperties]).toEqual([["sentence", "kind", "basis", "replaces", "drop", "unmark", "list"], [], false]);
+  // 부를 수 있는 턴까지만 있는 처리기. 인자를 지난 부탁은 그 뒤의 포트가 없어 모름으로 끝난다.
+  const session = { id: UUID, generation: 1 };
+  const turn = { stop: { stopped: false }, session: { sessionId: UUID, generation: 1 }, processing: UUID, input: { source: "admin", expiresAt: 2 } };
+  const tool = createLearnTool({ ledger: { peekTurn: () => ({ known: true, value: turn }) }, clock: { peek: () => ({ state: "ok", at: 1 }) }, originOf: () => "admin", monoNow: () => 0, log: () => undefined } as unknown as LearnedPorts);
+  const ask = async (args: object) => {
+    const answer = (await tool.handlers[LEARN]!({ runId: UUID, session, inputJobId: UUID, callId: UUID, receivedAt: 1 }, args, 0, () => true)) as LearnAnswer;
+    return answer.outcome === "refused" ? `${answer.reason} ${answer.field}` : answer.outcome;
+  };
+  const save = { sentence: "가".repeat(properties.sentence!.maxLength!), kind: "fact", basis: Array.from({ length: properties.basis!.maxItems! }, () => "나".repeat(properties.basis!.items!.maxLength)), replaces: "다".repeat(properties.replaces!.maxLength!) };
+  for (const args of [save, ...properties.kind!.enum!.map((kind) => ({ ...save, kind })), { drop: UUID }, { unmark: UUID }, { list: properties.list!.enum![0] }]) expect([args, await ask(args)]).toEqual([args, "unknown"]);
+  expect(properties.sentence!.maxLength).toBe(LEARN_SENTENCE_CHARS);
+  expect(await ask({ ...save, sentence: `${save.sentence}가` })).toBe("sentence_not_allowed sentence");
+  for (const [field, value] of [["kind", "other"], ["basis", [...save.basis, "나"]], ["basis", [`${save.basis[0]}나`]], ["basis", []], ["replaces", `${save.replaces}다`]] as const) expect([field, await ask({ ...save, [field]: value })]).toEqual([field, `malformed_argument ${field}`]);
+  expect(await ask({ ...save, source: "x" })).toBe("unknown_field source");
+  expect(properties.basis!.description).toContain("물은 문장은 빼고 옮긴다");
+});
 
 test("고치는 일을 켠 도구 목록: start_worker에 고를 수 있는 저장소 이름과 진단의 ref, 선택 칸 둘만 더 있고 감독이 받는 칸이다. 꺼진 목록에는 두 칸이 없다", async () => {
   for (const name of ["target", "diagnosis_ref"]) expect(JSON.stringify(TOOLS)).not.toContain(name);

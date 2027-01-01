@@ -662,7 +662,7 @@ describe("실제 현관과 세션 정책", () => {
     return running;
   }
 
-  test("배우기를 끈 감독은 저장된 문장이 있어도 도구, 지식 글을 찾은 답, 현관에 보낸 것, 부품이 받는 포트에 그 흔적이 없다. 켜면 learn과, 잊은 문장을 받아 간 세션인지 묻는 포트 둘만 더해진다. 지식 글 없이 켜면 기동하지 않는다", async () => {
+  test("배우기를 끈 감독은 저장된 문장이 있어도 도구, 지식 글을 찾은 답, 현관에 보낸 것, 부품이 받는 포트에 그 흔적이 없다. 켜면 learn, 지식 글의 답의 칸 셋, 잊은 문장을 받아 간 세션인지 묻는 포트 둘만 더해진다. 지식 글 없이 켜면 기동하지 않는다", async () => {
     const COMMIT = commitOf("learned");
     const bytes = bundleBytes(COMMIT, [["INDEX.md", "# 색인"], ["lessons/learned.md", "- 초록색 창고의 열쇠는 서랍에 둔다"], ["lessons/shed.md", "초록색 창고의 사다리는 문 옆에 둔다"]]);
     const seen = [];
@@ -691,7 +691,7 @@ describe("실제 현관과 세션 정책", () => {
       const answer = await given!.handlers.search_memory!(facts, { scope: "knowledge", words: "창고" }, 0, () => true);
       for (let i = 0; i < 12; i += 1) await f.w.time.advance(f.w.settings.timing.beatEveryMs);
       const learned = (event: string) => f.w.events.filter((e) => e.event === event).map((e) => e.fields);
-      expect([learn, files.list(), learned("learning"), learned("learned_notes").at(-1)]).toEqual([learn, [noteId], learn ? [{ tool: true, search: false, front: false }] : [], learn ? { waiting: 1, merged: 0 } : undefined]);
+      expect([learn, files.list(), learned("learning"), learned("learned_notes").at(-1)]).toEqual([learn, [noteId], learn ? [{ tool: true, search: true, front: false }] : [], learn ? { waiting: 1, merged: 0 } : undefined]);
       const beat = (f.w.captured.beatPorts!.session ?? {}) as { served?: (runId: string) => boolean };
       if (learn) {
         const asked = () => [beat.served!(facts.runId), (input as typeof beat).served!(facts.runId)];
@@ -704,10 +704,12 @@ describe("실제 현관과 세션 정책", () => {
       const sent = [...new Set(f.sent.map((envelope) => envelope.header.action))].sort();
       seen.push({ tools: Object.keys(given!.handlers), answer, sent, input: keys(input), link: keys(f.w.captured.frontLinks![0]!.deps), session: keys(beat) });
       expect(await running.stop()).toBe(0);
-      expect(JSON.stringify([f.w.events, f.sent, answer])).not.toContain(SENTENCE);
+      expect(JSON.stringify([f.w.events, f.sent])).not.toContain(SENTENCE);
     }
     const [off, on] = seen as [(typeof seen)[number], (typeof seen)[number]];
-    expect(on).toEqual({ ...off, tools: [...off.tools, "learn"], input: [...off.input, "served"].sort(), session: [...off.session, "served"].sort() });
+    // 켜면 지식 글의 답에 배운 문장의 칸 셋도 더해진다.
+    const added = { learned: [expect.objectContaining({ sentence: SENTENCE })], learned_not_shown: 0, marked: [] };
+    expect(on).toEqual({ ...off, answer: { ...(off.answer as object), ...added }, tools: [...off.tools, "learn"], input: [...off.input, "served"].sort(), session: [...off.session, "served"].sort() });
     expect(seen[0]).toMatchObject({ tools: ["request_reply", "search_memory"], answer: { outcome: "ok", scope: "knowledge", found: [{ path: "lessons/shed.md" }], unseen: 1 } });
     expect(JSON.stringify(seen[0]!.answer)).not.toMatch(/learned|marked|열쇠/);
 

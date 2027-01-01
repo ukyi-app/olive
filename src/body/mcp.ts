@@ -48,7 +48,7 @@ import { join } from "node:path";
 import { VALUE_MAX_BYTES } from "../contract/session-io/index.ts";
 import { STOP_FAILURE_ERRORS } from "../contract/v1/index.ts";
 import { RUN_NAME, TOOL_SOCKET } from "../session/relay-layout.ts";
-import { encodeToolRequest, notPosted, supervisorFailure, AUTHOR_TOOLS, type ListedTool, PUBLISH_TOOLS, TOOLS, type ToolError, type ToolName, type ToolReply, withKnowledge, withMemory, withPulls, withReading, withStarts } from "../session/tool-wire.ts";
+import { encodeToolRequest, notPosted, supervisorFailure, AUTHOR_TOOLS, type ListedTool, PUBLISH_TOOLS, TOOLS, type ToolError, type ToolName, type ToolReply, withKnowledge, withLearning, withMemory, withPulls, withReading, withStarts } from "../session/tool-wire.ts";
 import { encodeTurnReport, FAILURE_KINDS, FAILURE_NOTICES, noticeArgs, opens, TURN_FAILURE_FIELD, TURN_REPORT, turnIdOf, type TurnReport } from "../session/turn-report.ts";
 import { AUTHOR, type BodySwitches, READING, REVIEW } from "./config.ts";
 import { callTool } from "./socket.ts";
@@ -92,7 +92,8 @@ export function createMcpServer(deps: McpDeps) {
   const working = deps.pulls === true ? withPulls(readable) : readable;
   const searchable = deps.memory === true ? withMemory(working) : working;
   const knowing = deps.knowledge === true ? withKnowledge(searchable) : searchable;
-  const tools = deps.starts === true ? withStarts(knowing) : knowing;
+  const starting = deps.starts === true ? withStarts(knowing) : knowing;
+  const tools = deps.learn === true ? withLearning(starting) : starting;
   // 끈 역할의 부탁. start_worker는 모든 목록에 있어 이름만 보면 끈 본체의 부탁도 감독까지 간다.
   // 함정: 읽기를 켜면 start_worker에 저장소의 칸이 생겨 작성의 부탁도 스키마에 맞는다. 감독이 작성을 받고 있으면 접수되므로, 작성을 끈 본체는 여기서 막는다.
   const offRoles: readonly unknown[] = [

@@ -12,8 +12,8 @@ import { TOOL_NAME, VALUE_MAX_BYTES } from "../contract/session-io/index.ts";
 import { QUESTIONS, TARGET_KINDS } from "../reader/request.ts";
 import { READ_TARGET_NAMES } from "../reader/targets.ts";
 
-// 감독에 처리기가 있는 도구(src/supervisor/frontdoor/reply-tool.ts의 REQUEST_REPLY, src/supervisor/scheduler/tools.ts의 TOOL_NAMES)와
-// 그 인자 꼴. 본체 실행 파일에 감독 코드를 넣지 않으려고 따로 두고, 이름·칸이 감독 처리기와 같은지는 test/session/tool-wire.test.ts가 대조한다.
+// 감독에 처리기가 있는 도구(src/supervisor/frontdoor/reply-tool.ts의 REQUEST_REPLY, src/supervisor/scheduler/tools.ts의 TOOL_NAMES,
+// src/supervisor/memory/search-memory.ts의 SEARCH_MEMORY, src/supervisor/learned/learn-tool.ts의 LEARN)와 그 인자 꼴. 본체 실행 파일에 감독 코드를 넣지 않으려고 따로 두고, 이름·칸이 감독 처리기와 같은지는 test/session/tool-wire.test.ts가 대조한다.
 // 인자의 세부 꼴(UUID·digest·글 길이)은 감독 처리기가 본다. 여기 스키마는 모델에게 보이는 칸 이름과 필수 여부다.
 const text = { type: "string" } as const;
 const ref = { type: "object", properties: { ref: text }, required: ["ref"], additionalProperties: false } as const;
@@ -168,8 +168,29 @@ export function withStarts(tools: readonly ListedTool[]): readonly ListedTool[] 
   );
 }
 export type ToolName = (typeof TOOLS)[number]["name"];
+// 배우기를 켠 본체에만 내는 도구. 인자와 거절의 이름은 감독의 처리기(src/supervisor/learned/learn-tool.ts)와 같고 test/session/tool-wire.test.ts가 대조한다.
+export const LEARN_TOOL = {
+  name: "learn",
+  description: "관리자에게서 배운 문장을 저장하거나, 빼거나, 지금 저장된 문장을 본다. 한 번에 한 가지만 한다: 저장(sentence, kind, basis, 바로잡는 것이면 replaces), 빼기(drop), 표시 거두기(unmark), 보기(list).",
+  inputSchema: {
+    type: "object",
+    properties: {
+      sentence: { type: "string", maxLength: 200, description: "앞으로도 쓸 문장 하나. 한 줄이고, 그 문장만 읽어도 뜻이 통해야 한다." },
+      kind: { type: "string", enum: ["fact", "rule", "preference", "cause"], description: "fact는 이 홈랩의 사실, rule은 운영 규칙, preference는 관리자가 바라는 일하는 방식, cause는 추론한 원인. 헷갈리면 preference." },
+      basis: { type: "array", minItems: 1, maxItems: 3, items: { type: "string", maxLength: 300 }, description: "관리자가 이 말과 바로 앞의 두 말에서 직접 쓴 글의 조각. 글자 그대로 옮긴다. 물은 문장은 빼고 옮긴다." },
+      replaces: { type: "string", maxLength: 120, description: "이 문장이 바로잡는 것. 배운 문장이면 note_id, 지식 글이면 path." },
+      drop: { type: "string", description: "뺄 문장의 note_id." },
+      unmark: { type: "string", description: "거둘 표시의 by(바로잡은 문장의 note_id)." },
+      list: { type: "boolean", enum: [true], description: "지금 저장된 문장을 새것부터 본다." },
+    },
+    required: [],
+    additionalProperties: false,
+  },
+} as const satisfies ListedTool;
+export const withLearning = (tools: readonly ListedTool[]): readonly ListedTool[] => [...tools, LEARN_TOOL];
+
 // 제어가 감독에 나르는 이름. 제어는 본체가 무엇을 켰는지 모르므로 가장 넓은 목록이다. 끈 본체의 연결기는 자기 목록에 없는 이름을 제어에 넘기지 않는다.
-export const TOOL_NAMES: readonly string[] = withMemory(PUBLISH_TOOLS).map((tool) => tool.name);
+export const TOOL_NAMES: readonly string[] = withLearning(withMemory(PUBLISH_TOOLS)).map((tool) => tool.name);
 
 // 모델에게 도구 오류로 돌려주는 이름. 모델(과 사람)이 다음 행동을 가를 수 있게 원인마다 다르다.
 export const TOOL_ERRORS = [
