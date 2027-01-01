@@ -179,6 +179,18 @@ const GIVEN = "note_id IN (SELECT value FROM json_each(?))";
 export const usableEntries = (db: Database, sessionForgotten: SessionForgotten, now: number): LearnedEntry[] =>
   readEntries(db, sessionForgotten, "(closed_at IS NULL AND (merged_at IS NOT NULL OR expires_at > ?)) OR replaces IS NOT NULL", now).filter((entry) => !entry.withdrawn || entry.replaces !== null);
 
+// waiting과 merged는 지금 쓰는 줄의 수이고, 나머지는 닫힌 줄까지 센다.
+// 함정: 병합을 기다리던 문장을 바로잡은 것은 새 줄의 표시가 아니라 replaced로 닫힌 옛 줄에 남는다. 그래서 둘을 함께 센다. 지문이 없는 표시의 대상은 배운 문장이다.
+export function countEntries(db: Database, sessionForgotten: SessionForgotten, now: number) {
+  const states = usableEntries(db, sessionForgotten, now).map((entry) => stateOf(entry, now));
+  const ever = db.query(
+    `SELECT COUNT(*) AS saved, COUNT(*) FILTER (WHERE closed_cause = 'replaced' OR replaces IS NOT NULL) AS corrected,
+        COUNT(*) FILTER (WHERE closed_cause = 'replaced' OR (replaces IS NOT NULL AND replaces_digest IS NULL)) AS recorrected,
+        COUNT(*) FILTER (WHERE closed_cause = 'dropped') AS dropped, COUNT(merged_at) AS mergedEver FROM learned_notes`,
+  );
+  return { waiting: states.filter((state) => state === "waiting").length, merged: states.filter((state) => state === "merged").length, ...(ever.get() as Record<"saved" | "corrected" | "recorrected" | "dropped" | "mergedEver", number>) };
+}
+
 const idsOf = (entries: readonly LearnedEntry[]): string[] => entries.map(({ noteId }) => noteId).sort();
 
 // 거둔 말의 문장인데 아직 그렇게 닫지 않은 줄. rejected로 닫힌 줄도 든다: 표시가 남아 있어, 거둔 말이 다른 글을 계속 가린다.

@@ -165,7 +165,7 @@ test("병합됐던 문장이 새 판에 없으면 닫고 그 답부터 내주지
   }
   const view = w.view(w.edition([]))!;
   expect([ids(view), view.files[0]!.disputed, w.row(gone)]).toEqual([[waiting], false, { closedAt: AT, closedCause: "dropped", replaces: null, replacesDigest: null }]);
-  expect(w.logs).toEqual([["learned_count", { event: "merged" }], ["learned_page", { result: "malformed" }], ["learned_count", { event: "dropped" }]]);
+  expect(w.logs).toEqual([["learned_page", { result: "malformed" }]]);
 });
 
 test("머리 뒤의 여분 빈 줄은 삭제의 근거가 아니다", () => {
@@ -293,6 +293,6 @@ test("내준 것을 적을 데가 없는 감독은 배운 문장을 내주지 �
   w.view(w.edition([[noteId, SENTENCE]]));
   w.view(w.edition([]));
   w.view(w.edition(`${pageOf([noteId, SENTENCE])}x\n`));
-  expect(w.logs.length).toBe(3);
+  expect(w.logs.length).toBe(1);
   for (const word of [SENTENCE, noteId, LEARNED_PAGE]) expect(JSON.stringify(w.logs)).not.toContain(word);
 });

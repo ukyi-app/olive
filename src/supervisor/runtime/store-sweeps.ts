@@ -190,7 +190,8 @@ export function createStoreSweeps(ports: StoreSweepPorts): StoreSweeps {
       deleted,
       failed: unknown ? 0 : outcome.failed.length,
       held: unknown ? 0 : outcome.held.length,
-      refs: left.length === 0 ? null : left.slice(0, REFS_MAX).join(","),
+      // 배운 문장의 번호는 기록에 내지 않는다. 몇 개가 남았는지는 failed가 말한다.
+      refs: left.length === 0 || name === "learned" ? null : left.slice(0, REFS_MAX).join(","),
     });
   }
 

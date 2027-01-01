@@ -7276,6 +7276,12 @@ export class Ledger {
     return this.#peek(() => (this.#learned ? learned.unclosedEntries(this.#db, this.#learnedSessionForgotten()) : []));
   }
 
+  // 기록 줄이 될 수만 답한다. 번호는 싣지 않는다.
+  peekLearnedCounts(query: { now: number }): Read<ReturnType<typeof learned.countEntries>> {
+    const now = time(exact(query, ["now"], "peekLearnedCounts").now, "now");
+    return this.#peek(() => (this.#learned ? learned.countEntries(this.#db, this.#learnedSessionForgotten(), now) : { waiting: 0, merged: 0, saved: 0, corrected: 0, recorrected: 0, dropped: 0, mergedEver: 0 }));
+  }
+
   // 배울 때 근거로 삼을 수 있는 말: 지금 말과 같은 세션의 바로 앞 관리자 말 둘까지, 새것부터. 경보, 취소, 잊음, 만료는 뺀다. 그 세션이 없거나 지금 말이 그
   // 세션의 쓸 수 있는 관리자 말이 아니면 null이다.
   peekLearnWords(query: { sessionId: string; requestId: string; now: number }): Read<{ requestId: string; receivedAt: number }[] | null> {
