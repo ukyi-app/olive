@@ -5,17 +5,19 @@
 import type { AskedPullDeps } from "./pull-request.ts";
 
 // 떼어 낸 자리에 두는 글자. 양옆의 낱말이 이어져 새 부탁이 되지 않게 한다.
-const CUT = "¤";
+export const CUT = "¤";
 // 영어 낱말 속의 작은따옴표(don't)는 따옴표가 아니다.
 const MARK = /`+|["“”‘「」『』]|(?<![a-z0-9])['’]|['’](?![a-z0-9])/g;
 const PAIRS = "“”‘’「」『』";
 
 // 따옴표와 코드 속의 글은 고칠 글이라 부탁으로 세지 않는다. 여는 표식과 종류도 수도 같은 표식에서만 닫고, 코드 속의 따옴표는 글자로 본다.
 // 어디까지가 인용인지 모르면 null이다: 짝이 없거나, 엇갈리거나, 여닫는 꼴이 같은 표식이 낱말에 붙어 열리거나 빈칸 뒤에서 닫힌다("예시 "이것" 끝").
-function outside(text: string): string | null {
+// cut은 떼어 낸 글(여닫는 표식까지)을 받아 그 자리에 둘 글을 준다.
+export function outside(text: string, cut: (quoted: string) => string = () => CUT): string | null {
   const open: string[] = [];
   let kept = "";
   let from = 0;
+  let opened = 0;
   for (const { 0: mark, index } of text.matchAll(MARK)) {
     const top = open.at(-1);
     const before = text[index - 1] ?? " ";
@@ -23,11 +25,17 @@ function outside(text: string): string | null {
     if (mark === top) {
       if (before === "\\" || (pair < 0 && mark.length < 3 && /\s/.test(before))) return null;
       open.pop();
-      if (open.length === 0) from = index + mark.length;
+      if (open.length === 0) {
+        from = index + mark.length;
+        kept += cut(text.slice(opened, from));
+      }
     } else if (top?.[0] !== "`") {
       const close = pair < 0 ? mark : PAIRS[pair + 1]!;
       if (pair % 2 === 1 || open.includes(close) || (pair < 0 && !/[\s([{<>:,=/|*_"'`“‘「『-]/.test(before))) return null;
-      if (open.length === 0) kept += text.slice(from, index) + CUT;
+      if (open.length === 0) {
+        kept += text.slice(from, index);
+        opened = index;
+      }
       open.push(close);
     }
   }
