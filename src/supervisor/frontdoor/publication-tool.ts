@@ -139,7 +139,7 @@ function inputOpen(ledger: InputLedger, owner: string): SelfOpen {
   return beside.value ? { state: "closed" } : { state: "open", closesAt: input.value.expiresAt };
 }
 
-// 지우기 확인을 부탁하는 도구(erase-tool.ts)도 쓴다. open은 송신기가 장부에 적은 뒤 싣기 직전에 부른다. 적는 동안 답을 기다릴 시간이 모자라졌으면 싣지 않는다: 다음 호출이 적힌 줄을 이어 묻는다.
+// 지우기 확인을 부탁하는 도구(erase-tool.ts)도 쓴다. open은 송신기가 장부에 적은 뒤 싣기 직전에 부른다. 적는 동안 답을 기다릴 시간이 모자라졌으면 싣지 않는다: 게시 도구는 다음 호출이 적힌 줄을 이어 묻는다.
 export const conditions = (ledger: InputLedger, owner: string, room: () => boolean) =>
   ({
     open: () => {
