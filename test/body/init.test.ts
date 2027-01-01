@@ -330,7 +330,7 @@ test("초안 PR까지 켠 본체의 지시: 끈 지시와 작성만 켠 지시�
 
   const [changing, publishing] = PUBLISH_INSTRUCTION.split("\n## 변경\n")[1]!.split("\n## PR\n") as [string, string];
   expect(REVIEW.role).toBe(REVIEW_ROLE);
-  const names: readonly string[] = [...TOOL_NAMES, ...TOOL_REFUSALS, ...CHANGE_STATES, ...REVIEW_STATES, ...VERDICTS, REQUEST_PUBLICATION, ...PUBLICATION_TOOL_REFUSALS, "verdict", "severities", "delivery", "pending", "posted", "pr_number", "waiting", "another_worker", "ref", "words", "stage", "reason", "details", "detail", "changed_files", "bundle_digest", "field", "limit_opens", "rate_limit" satisfies ReviewStop, ...LINK_NAMES];
+  const names: readonly string[] = [...TOOL_NAMES, ...TOOL_REFUSALS, ...CHANGE_STATES, ...REVIEW_STATES, ...VERDICTS, REQUEST_PUBLICATION, ...PUBLICATION_TOOL_REFUSALS, "verdict", "severities", "delivery", "pending", "posted", "pr_number", "waiting", "another_worker", "ref", "words", "stage", "reason", "details", "detail", "changed_files", "bundle_digest", "field", "limit_opens", "rate_limit" satisfies ReviewStop, "result" satisfies keyof FoundIncident, ...LINK_NAMES];
   expect(namesIn(changing + publishing).filter((name) => !names.includes(name))).toEqual([]);
   // 통과가 아닌 판정과 상태마다 할 말이 있다.
   const said = [...publishing.matchAll(/^- (`.*?): /gm)].flatMap((match) => namesIn(match[1]!));
@@ -345,6 +345,12 @@ test("초안 PR까지 켠 본체의 지시: 끈 지시와 작성만 켠 지시�
   expect(limited).toHaveLength(1);
   for (const part of ["- `failed`이고 `reason`이 `rate_limit`: ", "`limit_opens`가 있으면 한도가 풀리는 때이니 그 글을 그대로 말하고", "이 변경은 나중 말에서 올릴 수 없으니", "고칠 내용과 함께 PR로 올려 달라는 말을 처음부터 따옴표 없이 적어", "`limit_opens`가 없으면 언제 풀리는지는 모른다고 하고 짐작하지 않는다"]) expect(limited[0], part).toContain(part);
   for (const on of [{}, { changes: "author" }, { pulls: true }, { changes: "author", reading: true, pulls: true, memory: true, notes: true }] as const) expect(instructionFor(on)).not.toContain("limit_opens");
+  // 올라간 PR의 그 뒤는 본체에 오지 않는다. 이 줄이 없으면 GitHub을 읽지 못하는 진단을 맡기거나 상태를 짐작한다.
+  const ASKS_AFTER = "request가 앞 입력에서 네가 부탁한 PR이 그 뒤 어떻게 됐는지";
+  const after = publishing.split("\n").filter((line) => line.startsWith(ASKS_AFTER));
+  expect(after).toHaveLength(1);
+  for (const part of ["진단을 맡기거나 `request_publication`을 부르지 않는다", "다른 줄보다 이 줄이 먼저다", "제가 볼 수 없어요", "답장으로 달린 링크나 안내에서 확인해 주세요", "아직 열려 있다고 짐작하지 않는다", "`result`가 null인 것도 병합되지 않았다는 뜻이 아니다", "관리자가 request에 적은 상태와 이 세션에서 이미 받은 PR 번호나 거절은 그대로 따른다"]) expect(after[0], part).toContain(part);
+  for (const on of [{}, { changes: "author" }, { pulls: true }, { changes: "author", reading: true, pulls: true, memory: true, notes: true }] as const) expect(instructionFor(on)).not.toContain(ASKS_AFTER);
   expect(REVIEW_ASK_MAX * RESULT_HOLD_MS).toBeGreaterThan(REVIEW_DEADLINE_MIN_MS);
 });
 
