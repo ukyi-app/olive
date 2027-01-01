@@ -8,7 +8,6 @@ import type { Chosen, Edition } from "../knowledge/knowledge.ts";
 import { sentencesIn, withoutLines } from "./file-lines.ts";
 import type { LearnedMerged } from "./sweep.ts";
 import { koreanDay, LEARNED_PAGE, type LearnedEntry, type LearnedPorts, pageDigest, type ServeLearned, stateOf } from "./types.ts";
-import { countLearned } from "./watch.ts";
 
 // 병합을 아는 것은 세션이 쓰는 판에서뿐이라, 그사이 병합됐을 수 있는 문장을 "아직 병합 전"이라고 적지 않는다.
 export const WAITING_LABEL = "관리자가 말함, 이 대화를 시작할 때 병합 전";
@@ -70,8 +69,6 @@ export function createLearnedSearch({ ledger, files, log, serve }: LearnedPorts 
   function settle(present: readonly string[], removed: readonly string[], now: number): boolean {
     const merged = present.length === 0 ? null : ledger.mergeLearned({ noteIds: present, now });
     const dropped = removed.length === 0 ? null : ledger.closeLearned({ noteIds: removed, cause: "dropped", now });
-    if (merged?.ok === true) countLearned(log, ...merged.merged.map(() => "merged" as const));
-    if (dropped?.ok === true) countLearned(log, ...dropped.closed.map(() => "dropped" as const));
     return merged?.ok !== false && dropped?.ok !== false;
   }
 

@@ -691,7 +691,7 @@ describe("실제 현관과 세션 정책", () => {
       const answer = await given!.handlers.search_memory!(facts, { scope: "knowledge", words: "창고" }, 0, () => true);
       for (let i = 0; i < 12; i += 1) await f.w.time.advance(f.w.settings.timing.beatEveryMs);
       const learned = (event: string) => f.w.events.filter((e) => e.event === event).map((e) => e.fields);
-      expect([learn, files.list(), learned("learning"), learned("learned_notes").at(-1)]).toEqual([learn, [noteId], learn ? [{ tool: true, search: true, front: false }] : [], learn ? { waiting: 1, merged: 0 } : undefined]);
+      expect([learn, files.list(), learned("learning"), learned("learned_notes").at(-1)]).toEqual([learn, [noteId], learn ? [{ tool: true, search: true, front: false }] : [], learn ? { waiting: 1, merged: 0, saved: 1, corrected: 0, recorrected: 0, dropped: 0, merged_ever: 0 } : undefined]);
       const beat = (f.w.captured.beatPorts!.session ?? {}) as { served?: (runId: string) => boolean };
       if (learn) {
         const asked = () => [beat.served!(facts.runId), (input as typeof beat).served!(facts.runId)];

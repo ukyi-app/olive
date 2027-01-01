@@ -95,11 +95,22 @@
 | 줄 | 칸 | 언제 |
 |---|---|---|
 | `learn` | `tool`, `did`, `reason`. 둘 다 `null` 이면 모름이다 | 부를 때마다 |
-| `learned_count` | `event`: `saved`, `corrected`, `recorrected`, `dropped`, `merged` | 그 일이 있을 때. 문장마다 하나다. 관리자가 main에서 지운 것도 `dropped` 다. 바로잡으며 저장하면 `saved` 와 `corrected` 이고, 배운 문장을 바로잡으면 `recorrected` 도다 |
-| `learned_notes` | `waiting`, `merged` 의 수 | 정리할 때마다. 0도 낸다. 장부를 읽지 못하면 내지 않는다 |
+| `learned_notes` | `waiting`, `merged`, `saved`, `corrected`, `recorrected`, `dropped`, `merged_ever` 의 수 | 정리할 때마다. 0도 낸다. 장부를 읽지 못하면 내지 않는다 |
 | `learned_page` | `result`: `malformed` | 새로 읽은 판에서 병합된 배운 글의 꼴이 틀렸을 때, 판마다 한 번 |
 
-`learned_count` 와 `learned_notes` 는 바깥의 변환이 지표 `olive_learned_total{event}` 와 `olive_learned_notes{state}` 로 바꿀 줄이다. **꼴을 바꾸면 그 변환과 함께 바꾼다.**
+**`learned_notes` 의 일곱 칸은 모두 장부에서 센 수다**(`peekLearnedCounts`). 감독이 다시 뜨거나 줄 하나를 놓쳐도 다음 줄이 맞는다.
+
+| 칸 | 세는 줄 |
+|---|---|
+| `waiting`, `merged` | 지금 쓰는 문장 |
+| `saved` | 저장한 문장 전부. 닫힌 것도 든다 |
+| `corrected`, `recorrected` | 바로잡으며 저장한 것, 그 가운데 대상이 배운 문장인 것 |
+| `dropped` | 까닭이 `dropped` 로 닫힌 문장. 관리자가 main에서 지운 것과 파일이 없어 정리가 닫은 것도 든다 |
+| `merged_ever` | 닫히기 전에 세션의 판에서 번호를 본 문장. 그 뒤에 닫혔어도 든다. 병합 없이 닫은 것(`rejected`)으로 적힌 뒤에 병합된 문장은 들지 않는다 |
+
+**함정: `corrected` 와 `recorrected` 는 줄어들 수 있다.** 표시를 거두거나, 표시를 지닌 문장을 빼거나 거두면 바로잡았다는 흔적이 장부에서 사라진다. 기다리던 문장을 바로잡은 것은 옛 줄이 `replaced` 로 남아 줄지 않는다.
+
+바깥의 변환(homelab의 `platform/observability/stack/vector/vector.yaml`)이 이 줄을 지표 `olive_supervisor_learned_notes{state}` 와 `olive_supervisor_learned_count{event}` 로 바꾼다. **꼴을 바꾸면 그 변환과 함께 바꾼다.**
 
 ## 실패
 

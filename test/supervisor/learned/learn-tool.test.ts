@@ -132,7 +132,7 @@ test("관리자가 직접 한 말을 저장하면 파일에는 문장, 장부에
   const index = w.ledger.peekLearned({ now: w.time.now });
   expect(index.known && index.value.entries).toMatchObject([{ noteId: answer.note_id, kind: "fact", grade: "said", sessionId: said.sessionId, saidAt: NOW, learnedAt: NOW + HOUR, expiresAt: NOW + LEARN_RETENTION_MS, sources: [said.owner], replaces: null }]);
   expect([w.textOf(answer.note_id), w.kept()]).toEqual([SAID, { rows: 1, files: 1 }]);
-  expect(w.seen.logs).toEqual([["learned_count", { event: "saved" }], ["learn", { tool: LEARN, did: "saved", reason: null }]]);
+  expect(w.seen.logs).toEqual([["learn", { tool: LEARN, did: "saved", reason: null }]]);
   expect(w.seen.lent.map((bytes) => bytes.every((byte) => byte === 0))).toEqual([true]);
   const stored = readdirSync(dirname(w.path)).filter((name) => name.startsWith(basename(w.path))).map((name) => readFileSync(join(dirname(w.path), name)));
   for (const secret of [SAID, digest(SAID), Buffer.from(digest(SAID), "hex")]) expect(stored.some((bytes) => bytes.includes(secret))).toBe(false);
@@ -361,7 +361,8 @@ test("기다리는 문장을 바로잡으면 옛 문장이 닫히고 그 표시�
   must(w.ledger.mergeLearned({ noteIds: [again.note_id], now: NOW }));
   const onMerged = await w.saved({ replaces: again.note_id });
   expect([w.row(again.note_id)!.closedAt, w.row(onMerged.note_id)]).toEqual([null, { closedAt: null, closedCause: null, replaces: again.note_id, replacesDigest: null }]);
-  expect(w.seen.logs.filter(([event]) => event === "learned_count").map(([, fields]) => (fields as { event: string }).event)).toEqual(["saved", "corrected", "saved", "corrected", "recorrected", "saved", "corrected", "recorrected"]);
+  // 셋 다 바로잡으며 저장했고, 뒤의 둘은 배운 문장을 바로잡았다.
+  expect(w.ledger.peekLearnedCounts({ now: NOW })).toMatchObject({ value: { saved: 3, corrected: 3, recorrected: 2 } });
   // 장부가 받는 가장 긴 경로까지 받는다.
   const longest = `runbooks/${"a".repeat(108)}.md`;
   w.edition({ path: longest, text: "긴 이름의 글" });
@@ -385,7 +386,6 @@ test("정리한 말은 바로잡지 못한다: 대상을 버리고 저장하며,
     expect([answer.grade, answer.replaces, w.row(answer.note_id)]).toEqual(["arranged", null, { closedAt: null, closedCause: null, replaces: null, replacesDigest: null }]);
   }
   expect(w.row(waiting.note_id)!.closedAt).toBeNull();
-  expect(w.seen.logs).not.toContainEqual(["learned_count", { event: "corrected" }]);
 });
 
 test("바로잡을 것이 없으면 거절하고, 세션의 판을 모르면 없다고 하지 않는다", async () => {
@@ -426,7 +426,7 @@ test("빼면 바로 닫히고 파일이 사라진다. 병합된 것과 함께 �
   // 병합된 글에 이미 있는데 장부가 아직 모르는 것이다.
   w.edition(page([late.note_id, SAID]));
   expect(await w.call({ drop: late.note_id })).toEqual(dropped(late.note_id, true, null) as LearnAnswer);
-  expect(w.seen.logs.filter(([, fields]) => (fields as { event?: string }).event === "dropped")).toHaveLength(3);
+  expect(w.ledger.peekLearnedCounts({ now: NOW })).toMatchObject({ value: { saved: 3, dropped: 3 } });
 });
 
 test("거둔 말에서 배운 문장은 정리가 닫기 전에도 이미 사라진 것이다. 바로잡힌 것도 그렇다", async () => {

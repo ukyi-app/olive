@@ -15,7 +15,6 @@ import { sentencesIn } from "./file-lines.ts";
 import { judgeOrigin, type OriginVerdict, type OriginWord } from "./origin.ts";
 import { createServed } from "./served.ts";
 import { koreanDay, LEARN_SENTENCE_CHARS, LEARNED_PAGE, type LearnedPorts, type LearnGrade, type LearnKind, pageDigest, type ServeLearned, stateOf } from "./types.ts";
-import { countLearned } from "./watch.ts";
 
 export const LEARN = "learn";
 // 보기가 한 번에 주는 문장의 수.
@@ -261,7 +260,6 @@ export function createLearnTool(ports: LearnedPorts): LearnTool {
     if (outcome !== "recorded") return refuse(outcome === "withdrawn" ? "input_closed" : outcome);
     // 지우지 못한 옛 파일은 정리가 지운다.
     if (target.replacing !== null) files.remove(target.replacing);
-    countLearned(ports.log, "saved", ...(replaces === null ? [] : (["corrected"] as const)), ...(replaces !== null && UUID.test(replaces) ? (["recorrected"] as const) : []));
     return {
       outcome: "ok",
       tool: LEARN,
@@ -290,7 +288,6 @@ export function createLearnTool(ports: LearnedPorts): LearnTool {
     if (done.closed.length === 0) return refuse("unknown_note", "drop");
     // 지우지 못한 파일은 정리가 지운다. 닫힌 줄은 그 전에도 나오지 않는다.
     files.remove(noteId);
-    countLearned(ports.log, "dropped");
     // 병합된 것을 장부가 아직 모를 수 있다.
     const merged = (found.entry?.mergedAt ?? null) !== null || sentencesOf(editionOf(facts))?.has(noteId) === true;
     return { outcome: "ok", tool: LEARN, did: "dropped", note_id: noteId, merged, unmarked: found.entry?.replaces ?? null };
