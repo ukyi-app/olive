@@ -106,9 +106,13 @@ test("묶음의 표식은 장부의 것이고, 근거는 배운 턴의 말부터
 test("문장 하나라도 읽지 못하거나, 없거나, 꼴이 틀리면 나머지가 있어도 답하지 않는다. 다시 읽히면 둘 다 답한다", () => {
   const w = world();
   const t = talk(w.ledger);
-  const [kept, hurt] = [save(w.ledger, w.files, t), save(w.ledger, w.files, t)];
-  const both = { notes: sorted(kept, hurt), erase: [] };
+  // 먼저 읽는 것과 나중에 읽는 것을 번호로 정한다. 어느 쪽이 깨져도 답하지 않아야 한다.
+  const [kept, hurt] = sorted(save(w.ledger, w.files, t), save(w.ledger, w.files, t)) as [string, string];
+  const both = { notes: [kept, hurt], erase: [] };
   expect(seenIn(w.ask([], []))).toEqual(both);
+  w.state.reads.set(kept, null);
+  expect(w.ask([], [])).toBeNull();
+  w.state.reads.clear();
   for (const bytes of [null, bytesOf(""), bytesOf("가".repeat(201)), bytesOf("두\n줄"), bytesOf("두\u2028줄"), bytesOf("널\0"), Uint8Array.of(0xff, 0x61)]) {
     w.state.reads.set(hurt, bytes);
     expect([bytes, w.ask([], [])]).toEqual([bytes, null]);
@@ -130,6 +134,28 @@ test("장부나 시계를 읽지 못하면 답하지 않고, 장부는 고장으
   expect(w.ask([noteId], [])).toBeNull();
   w.state.clock = true;
   expect([seenIn(w.ask([], [])), w.ledger.health()]).toEqual([{ notes: [noteId], erase: [] }, { writable: true }]);
+});
+
+test("닫은 뒤 지울 번호나 남은 문장을 읽지 못하면 답하지 않는다", () => {
+  const unread = { known: false, reason: "io" } as const;
+  for (const fault of ["gone", "index"]) {
+    let closed = false;
+    const w = world({
+      over: (ledger) => ({
+        closeLearned(input) {
+          const result = ledger.closeLearned(input);
+          closed = result.ok;
+          return result;
+        },
+        peekLearnedGone: (q) => (closed && fault === "gone" ? unread : ledger.peekLearnedGone(q)),
+        peekLearned: (q) => (closed && fault === "index" ? unread : ledger.peekLearned(q)),
+      }),
+    });
+    const t = talk(w.ledger);
+    const [kept, rejected] = [save(w.ledger, w.files, t), save(w.ledger, w.files, t)];
+    expect(w.ask([rejected], [kept])).toBeNull();
+    expect(rowOf(w.ledger, rejected)!.closedCause).toBe("rejected");
+  }
 });
 
 test("사본의 대조를 기다리는 장부는 held로 답하고 rejected도 닫지 않는다. 대조가 끝난 뒤에 닫는다", () => {
