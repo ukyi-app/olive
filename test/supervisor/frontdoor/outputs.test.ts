@@ -398,17 +398,21 @@ test("복원 포트: 링크의 조회 답이 실은 pr_number를 옮기고, 번�
   await expect(zero.publications.lookup(jobId)).rejects.toThrow("invalid_reply");
 });
 
-test("정적(D-223·D-233): 심벌마다 src/의 허용 위치와 쓰임 수가 정확하다. 낸 출력을 적는 곳(recordFrontDoorOutput)은 송신기 한 자리, 송신기를 만드는 곳은 답 글 내부 연산과 게시 도구의 처리기 둘, 게시 도구의 처리기를 만드는 곳은 그 잇기 조각(runtime/publication-tool-wiring.ts) 하나, 답 글 내부 연산을 부르는 생산자는 시험 고정 답 도구, request_reply 처리기 후보, 고정 안내 셋이고, 조립은 시험 허용 조건 안에서 시험 도구의 팩터리 둘을, 세션 정책이 있을 때만 고정 안내의 팩터리를 부르며, 처리기 후보는 그 잇기 조각(runtime/reply-tool-wiring.ts) 하나만 만들고 다시 내기 루프는 처리기 후보만 부른다", async () => {
+test("정적(D-223·D-233): 심벌마다 src/의 허용 위치와 쓰임 수가 정확하다. 낸 출력을 적는 곳(recordFrontDoorOutput)은 송신기 한 자리, 송신기를 만드는 곳은 답 글 내부 연산, 게시 도구의 처리기, 지우기 확인을 부탁하는 도구의 처리기 셋, 뒤의 두 처리기를 만드는 곳은 저마다의 잇기 조각(runtime/publication-tool-wiring.ts, runtime/erase-tool-wiring.ts) 하나, 답 글 내부 연산을 부르는 생산자는 시험 고정 답 도구, request_reply 처리기 후보, 고정 안내 셋이고, 조립은 시험 허용 조건 안에서 시험 도구의 팩터리 둘을, 세션 정책이 있을 때만 고정 안내의 팩터리를 부르며, 처리기 후보는 그 잇기 조각(runtime/reply-tool-wiring.ts) 하나만 만들고 다시 내기 루프는 처리기 후보만 부른다", async () => {
   // 수는 실행 코드에서 이름이 나온 수다(정의·import·호출·장부 입력 검사의 이름표). 장부의 두 쓰기 메서드는 따로 센다.
   expect(await usesInSrc("recordFrontDoorOutput")).toEqual({ "src/ledger/ledger.ts": 2, "src/supervisor/frontdoor/outputs.ts": 1 });
   expect(await usesInSrc("recordFrontDoorSentJob")).toEqual({ "src/ledger/ledger.ts": 2 });
-  expect(await usesInSrc("createFrontDoorOutputs")).toEqual({ "src/supervisor/frontdoor/outputs.ts": 1, "src/supervisor/frontdoor/publication-tool.ts": 2, "src/supervisor/frontdoor/reply-candidates.ts": 2 });
+  expect(await usesInSrc("createFrontDoorOutputs")).toEqual({ "src/supervisor/frontdoor/erase-tool.ts": 2, "src/supervisor/frontdoor/outputs.ts": 1, "src/supervisor/frontdoor/publication-tool.ts": 2, "src/supervisor/frontdoor/reply-candidates.ts": 2 });
   // 게시 후보를 만드는 곳은 게시 도구 하나이고, 그 처리기를 만드는 곳은 잇기 조각 하나다(import·호출). 판정을 부르는 곳은 처리기 하나다: 판정을 지나지 않고 변경의 후보를 내는 길이 없어야 한다. 리뷰의 내용을 짓는 곳은 게시할 근거와 바이트를 내주는 두 자리이고 둘 다 같은 조각에 있다.
   expect(await usesInSrc("createPublicationTool")).toEqual({ "src/supervisor/frontdoor/publication-tool.ts": 1, "src/supervisor/runtime/publication-tool-wiring.ts": 2 });
   expect(await usesInSrc("judgePublication")).toEqual({ "src/supervisor/frontdoor/publication-judge.ts": 1, "src/supervisor/frontdoor/publication-tool.ts": 2 });
   expect(await usesInSrc("pullReviewContent")).toEqual({ "src/supervisor/frontdoor/pull-review-content.ts": 1, "src/supervisor/runtime/pull-assign.ts": 3 });
-  expect(await importersInSrc("src/supervisor/frontdoor/publication-tool.ts")).toEqual(["src/supervisor/runtime/publication-tool-wiring.ts"]);
+  // 지우기 확인을 부탁하는 도구는 입력이 열렸는지 보는 조건과 기다리는 상한만 가져온다.
+  expect(await importersInSrc("src/supervisor/frontdoor/publication-tool.ts")).toEqual(["src/supervisor/frontdoor/erase-tool.ts", "src/supervisor/runtime/publication-tool-wiring.ts"]);
   expect(await importersInSrc("src/supervisor/runtime/publication-tool-wiring.ts")).toEqual(["src/supervisor/runtime/boot.ts"]);
+  expect(await usesInSrc("createEraseTool")).toEqual({ "src/supervisor/frontdoor/erase-tool.ts": 1, "src/supervisor/runtime/erase-tool-wiring.ts": 2 });
+  expect(await importersInSrc("src/supervisor/frontdoor/erase-tool.ts")).toEqual(["src/supervisor/runtime/erase-tool-wiring.ts"]);
+  expect(await importersInSrc("src/supervisor/runtime/erase-tool-wiring.ts")).toEqual(["src/supervisor/runtime/boot.ts"]);
   // 내부 연산을 부르는 생산자는 시험 고정 답 도구, request_reply 처리기 후보, 고정 안내 셋이다(정의·import·호출).
   expect(await usesInSrc("createReplyCandidates")).toEqual({
     "src/supervisor/frontdoor/blocked-notice.ts": 2,
@@ -421,8 +425,8 @@ test("정적(D-223·D-233): 심벌마다 src/의 허용 위치와 쓰임 수가 
   // 더하는 PR은 이 단언과 README·AGENTS.md의 생산자 문장을 함께 고친다.
   expect(await usesInSrc("createRequestReply")).toEqual({ "src/supervisor/frontdoor/reply-tool.ts": 1, "src/supervisor/runtime/reply-tool-wiring.ts": 2 });
   expect(await usesInSrc("runOutputRetry")).toEqual({ "src/supervisor/frontdoor/output-retry.ts": 1, "src/supervisor/frontdoor/reply-tool.ts": 2 });
-  // 게시 도구, 배우는 도구, 지난 일 찾기는 호출을 받아도 되는지 보는 admit만, 고정 안내는 비밀 안내의 글(REPLY_WITHHELD_NOTICE)만 가져온다.
-  expect(await importersInSrc("src/supervisor/frontdoor/reply-tool.ts")).toEqual(["src/supervisor/frontdoor/blocked-notice.ts", "src/supervisor/frontdoor/publication-tool.ts", "src/supervisor/learned/learn-tool.ts", "src/supervisor/memory/search-memory.ts", "src/supervisor/runtime/reply-tool-wiring.ts"]);
+  // 게시 도구, 지우기 확인을 부탁하는 도구, 배우는 도구, 지난 일 찾기는 호출을 받아도 되는지 보는 admit만, 고정 안내는 비밀 안내의 글(REPLY_WITHHELD_NOTICE)만 가져온다.
+  expect(await importersInSrc("src/supervisor/frontdoor/reply-tool.ts")).toEqual(["src/supervisor/frontdoor/blocked-notice.ts", "src/supervisor/frontdoor/erase-tool.ts", "src/supervisor/frontdoor/publication-tool.ts", "src/supervisor/learned/learn-tool.ts", "src/supervisor/memory/search-memory.ts", "src/supervisor/runtime/reply-tool-wiring.ts"]);
   expect(await importersInSrc("src/supervisor/runtime/reply-tool-wiring.ts")).toEqual(["src/supervisor/runtime/boot.ts"]);
   expect(await importersInSrc("src/supervisor/frontdoor/output-retry.ts")).toEqual(["src/supervisor/frontdoor/reply-tool.ts"]);
   // 그 도구의 팩터리 둘(처리 루프, 표식 배정)은 조립만 부른다(정의, import·호출).
@@ -433,7 +437,7 @@ test("정적(D-223·D-233): 심벌마다 src/의 허용 위치와 쓰임 수가 
   expect(await importersInSrc("src/supervisor/frontdoor/blocked-notice.ts")).toEqual(["src/supervisor/runtime/boot.ts"]);
   expect(await usesInSrc("storeReply")).toEqual({ "src/supervisor/frontdoor/reply-candidates.ts": 2, "src/supervisor/scheduler/result-store.ts": 1 });
   // 수는 이름이 나온 수라, 허용 위치에서 메서드를 꺼내 두 번 불러도 같은 수다. 그래서 운영 코드 어디서도 꺼내지 않는다.
-  for (const symbol of ["recordFrontDoorOutput", "recordFrontDoorSentJob", "createFrontDoorOutputs", "createReplyCandidates", "createTestReply", "testReplyMarks", "createBlockedNotice", "storeReply", "createRequestReply", "runOutputRetry", "createPublicationTool", "judgePublication"]) {
+  for (const symbol of ["recordFrontDoorOutput", "recordFrontDoorSentJob", "createFrontDoorOutputs", "createReplyCandidates", "createTestReply", "testReplyMarks", "createBlockedNotice", "storeReply", "createRequestReply", "runOutputRetry", "createPublicationTool", "createEraseTool", "judgePublication"]) {
     expect({ symbol, found: await extractionsInSrc(symbol) }).toEqual({ symbol, found: {} });
   }
   // 두 모듈을 실행 시 들이는 파일(정적·동적 import, export … from, require). 쓰임 수는 이름을 세므로 모듈째 들여 이름을 이어 붙여 꺼내는

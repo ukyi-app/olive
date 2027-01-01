@@ -615,10 +615,10 @@ describe("실제 현관과 세션 정책", () => {
       await booted.running.stop();
     }
     expect(seen).toEqual([
-      ["끔", ["request_reply"]],
-      ["켬", ["request_reply", "search_memory"], { linked: true, memos: false }],
-      ["보관", ["request_reply", "search_memory"], { linked: true, memos: true }],
-      ["지우기", ["request_reply", "search_memory"], { linked: true, memos: false }],
+      ["끔", ["request_reply", "ask_forget"]],
+      ["켬", ["request_reply", "ask_forget", "search_memory"], { linked: true, memos: false }],
+      ["보관", ["request_reply", "ask_forget", "search_memory"], { linked: true, memos: true }],
+      ["지우기", ["request_reply", "ask_forget", "search_memory"], { linked: true, memos: false }],
       ["현관", null, { linked: false, memos: false }],
       ["세션", null, { linked: false, memos: false }],
     ]);
@@ -637,8 +637,8 @@ describe("실제 현관과 세션 정책", () => {
       if (booted.ok) await booted.running.stop();
     }
     expect(seen).toEqual([
-      ["끔", ["request_reply", "search_memory"]],
-      ["켬", ["request_reply", "search_memory"], { linked: true }],
+      ["끔", ["request_reply", "ask_forget", "search_memory"]],
+      ["켬", ["request_reply", "ask_forget", "search_memory"], { linked: true }],
       ["현관", null, { linked: false }],
       ["세션", null, { linked: false }],
       ["찾기", ["config", "knowledge:search_off"]],
@@ -722,7 +722,7 @@ describe("실제 현관과 세션 정책", () => {
     // 켜면 지식 글의 답에 배운 문장의 칸 셋도 더해진다.
     const added = { learned: [expect.objectContaining({ sentence: SENTENCE })], learned_not_shown: 0, marked: [] };
     expect(on).toEqual({ ...off, answer: { ...(off.answer as object), ...added }, tools: [...off.tools, "learn"], input: [...off.input, "served"].sort(), session: [...off.session, "served"].sort() });
-    expect(seen[0]).toMatchObject({ tools: ["request_reply", "search_memory"], answer: { outcome: "ok", scope: "knowledge", found: [{ path: "lessons/shed.md" }], unseen: 1 } });
+    expect(seen[0]).toMatchObject({ tools: ["request_reply", "ask_forget", "search_memory"], answer: { outcome: "ok", scope: "knowledge", found: [{ path: "lessons/shed.md" }], unseen: 1 } });
     expect(JSON.stringify(seen[0]!.answer)).not.toMatch(/learned|marked|열쇠/);
 
     const refused = frontWorld();

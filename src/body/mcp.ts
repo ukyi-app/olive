@@ -208,7 +208,7 @@ export function createMcpServer(deps: McpDeps) {
   // 호출 하나를 제어에 넘기고 결과 이름을 남긴다. 돌려주는 것은 모델에게 줄 MCP 결과다. uncount는 게시 전 거절이 확실할 때 부른다.
   async function forward(name: string, bytes: Uint8Array, uncount: () => void = () => {}) {
     const reply = await deps.call(name, bytes);
-    if (notPosted(reply)) uncount();
+    if (notPosted(name, reply)) uncount();
     if (reply.kind === "error") {
       deps.log(`도구 ${name}: ${reply.code}`);
       return toolError(reply.code);

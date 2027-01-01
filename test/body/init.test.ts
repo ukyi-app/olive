@@ -35,6 +35,7 @@ import { READ_TARGET_NAMES } from "../../src/reader/targets.ts";
 import { VERDICTS } from "../../src/reviewer/instructions.ts";
 import { PUBLICATION_TOOL_REFUSALS, REQUEST_PUBLICATION } from "../../src/supervisor/frontdoor/publication-tool.ts";
 import { AUTHOR_DEADLINE_MIN_MS, AUTHOR_PURPOSE } from "../../src/supervisor/runtime/author-assign.ts";
+import { createEraseWiring, type EraseWiringDeps } from "../../src/supervisor/runtime/erase-tool-wiring.ts";
 import { createPublicationWiring, type PublicationWiringDeps } from "../../src/supervisor/runtime/publication-tool-wiring.ts";
 import { READER_DEADLINE_MIN_MS } from "../../src/supervisor/runtime/reader-assign.ts";
 import { REVIEW_DEADLINE_MIN_MS } from "../../src/supervisor/runtime/review-assign.ts";
@@ -937,17 +938,18 @@ test("본체 지시: 입력의 꼴을 계약의 입력 자료 그대로 알리�
   expect(line[0]).toMatch(/`\\uXXXX`는 그 글자이니 답에는 원래 글자로 쓴다/);
 });
 
-test("본체 지시: 모델에게 보이는 도구는 모두 감독의 다섯 처리기 표에 있고, 조립은 진단이 켜졌을 때만 작업자 도구의 표를, 자체 리뷰까지 켜졌을 때만 게시 도구의 표를, 지난 일 찾기와 배우기가 켜졌을 때만 그 표를 더한다", async () => {
+test("본체 지시: 모델에게 보이는 도구는 모두 감독의 여섯 처리기 표에 있고, 조립은 지우기 확인의 표를 늘, 진단이 켜졌을 때만 작업자 도구의 표를, 자체 리뷰까지 켜졌을 때만 게시 도구의 표를, 지난 일 찾기와 배우기가 켜졌을 때만 그 표를 더한다", async () => {
   // 표의 이름만 읽는다. 처리기를 부르지 않으므로 의존은 만들 때 보는 장부 함수 하나만 둔다.
   const reply = createReplyWiring({ ledger: { liveSession: () => ({ known: false }) }, replies: {}, pace: {} } as unknown as ReplyWiringDeps).handlers;
   const workers = createWorkerWiring({ ledger: {}, ports: {} } as unknown as WorkerWiringDeps).handlers;
   const publication = createPublicationWiring({ ledger: { liveSession: () => ({ known: false }) }, outputs: { ledger: {}, gate: {} } } as unknown as PublicationWiringDeps);
+  const erasing = createEraseWiring({ ledger: { liveSession: () => ({ known: false }) }, outputs: { ledger: {}, gate: {} } } as unknown as EraseWiringDeps);
   const memory = createSearchMemory({ ledger: { liveSession: () => ({ known: false }) } } as unknown as SearchMemoryDeps).handlers;
-  expect([...Object.keys(reply), ...Object.keys(workers), ...Object.keys(publication), ...Object.keys(memory), ...Object.keys(createLearnTool({} as LearnedPorts).handlers)].sort()).toEqual([...TOOL_NAMES].sort());
-  // 조립이 도구 호출 모듈에 넘기는 표는 위의 다섯 표다(계정 기록이 켜지면 뒤의 네 표를 이름 그대로 감싼다). 다른 처리기를 섞으면 여기서 멈춰 위의 대조와 지시를 함께 고치게 한다.
+  expect([...Object.keys(reply), ...Object.keys(workers), ...Object.keys(publication), ...Object.keys(erasing), ...Object.keys(memory), ...Object.keys(createLearnTool({} as LearnedPorts).handlers)].sort()).toEqual([...TOOL_NAMES].sort());
+  // 조립이 도구 호출 모듈에 넘기는 표는 위의 여섯 표다(계정 기록이 켜지면 뒤의 다섯 표를 이름 그대로 감싼다). 다른 처리기를 섞으면 여기서 멈춰 위의 대조와 지시를 함께 고치게 한다.
   const boot = await readText("src/supervisor/runtime/boot.ts");
   expect([...boot.matchAll(/^\s*handlers\b.*$/gm)].map((match) => match[0].trim())).toEqual(["handlers: { ...replyWiring.handlers, ...(accountRecorder === null ? modelTools : accountRecorder.watchModel(modelTools)) },"]);
-  expect([...boot.matchAll(/^\s*const modelTools\b.*$/gm)].map((match) => match[0].trim())).toEqual(["const modelTools = { ...workerTools?.handlers, ...publication, ...searchMemory?.handlers, ...learned.tool };"]);
+  expect([...boot.matchAll(/^\s*const modelTools\b.*$/gm)].map((match) => match[0].trim())).toEqual(["const modelTools = { ...workerTools?.handlers, ...publication, ...erasing, ...searchMemory?.handlers, ...learned.tool };"]);
 });
 
 test("본체 init: 차트가 준 출구 프록시(HTTPS_PROXY)만 Claude에 넘기고, 본체 init 환경의 다른 프록시·자격 이름은 넘기지 않는다", async () => {

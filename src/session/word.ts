@@ -4,7 +4,7 @@
 // - 여기 없는 도구는 세지 않는다. 답을 다 한 뒤 곁다리로 부른 도구에서 턴이 실패해도 군더더기 글이 나가지 않는다.
 // - 인자와 답에서는 작업의 ref와 정한 이름만 남긴다. 답 글은 연결기의 실패 글인지 견주기만 한다.
 // - 연결기의 실패 글이 실어 보낸 까닭의 이름은 그 답과 상관없이 기억한다: 글을 거절한 감독도 까닭은 받는다.
-import { notPosted, type ToolReply } from "./tool-wire.ts";
+import { ASK_FORGET_TOOL, notPosted, type ToolReply } from "./tool-wire.ts";
 import { FAILURE_NOTICES, TURN_FAILURE_FIELD } from "./turn-report.ts";
 
 // 사람이 아직 듣지 못한 것. silent는 답이 됐을 수 있는 글이 하나도 없다는 뜻이다.
@@ -63,10 +63,12 @@ export class Word {
     const { text, ref, [TURN_FAILURE_FIELD]: named } = record(args);
     if (name === "request_reply") this.named.add(named);
     if (name === "request_reply") this.replies.set(at, (Object.values(FAILURE_NOTICES) as unknown[]).includes(text));
+    // 확인 글이 그 말의 답이다.
+    if (name === ASK_FORGET_TOOL.name) this.replies.set(at, false);
     if (name === "request_publication") this.publications.add(at);
     return (sent, reply) => {
       if (!sent) this.named.delete(named);
-      if (!sent || notPosted(reply)) {
+      if (!sent || notPosted(name, reply)) {
         this.replies.delete(at);
         this.publications.delete(at);
       } else if (reply.kind === "result") this.answered(at, name, ref, record(reply.value));

@@ -126,6 +126,29 @@ function toAnswer(outcome: OutputOutcome): PublicationAnswer {
   return settled(attempt.job.job_id, result.outcome, result.pr_number);
 }
 
+type InputLedger = Pick<Ledger, "frontDoorInputSource" | "peekForgottenBesideStrict">;
+
+// 현관에 부탁을 낼 수 있는 입력인가. 열려 있으면 원문의 만료가 닫히는 시각이다.
+function inputOpen(ledger: InputLedger, owner: string): SelfOpen {
+  const input = ask(() => ledger.frontDoorInputSource({ sender: FRONT_DOOR, inputJobId: owner }));
+  if (input === undefined) return { state: "unknown" };
+  if (input.value === null) return { state: "closed" };
+  // 후보에는 같은 세션의 다른 말이 옮겨져 있을 수 있다. 읽지 못한 것을 잊은 말이 없는 것으로 보지 않는다.
+  const beside = ask(() => ledger.peekForgottenBesideStrict({ requestId: owner, countPassedOver: true }));
+  if (beside === undefined) return { state: "unknown" };
+  return beside.value ? { state: "closed" } : { state: "open", closesAt: input.value.expiresAt };
+}
+
+// 지우기 확인을 부탁하는 도구(erase-tool.ts)도 쓴다. open은 송신기가 장부에 적은 뒤 싣기 직전에 부른다. 적는 동안 답을 기다릴 시간이 모자라졌으면 싣지 않는다: 다음 호출이 적힌 줄을 이어 묻는다.
+export const conditions = (ledger: InputLedger, owner: string, room: () => boolean) =>
+  ({
+    open: () => {
+      const input = inputOpen(ledger, owner);
+      return input.state === "open" && !room() ? { state: "unknown" } : input;
+    },
+    mayLookup: room,
+  }) satisfies DeliverOptions;
+
 export function createPublicationTool(ports: PublicationToolPorts): PublicationTool {
   const { ledger, gate } = ports.outputs;
   const outputs = createFrontDoorOutputs(ports.outputs);
@@ -137,18 +160,8 @@ export function createPublicationTool(ports: PublicationToolPorts): PublicationT
     }
   };
 
-  // 후보를 낼 수 있는 입력인가. 열려 있으면 원문의 만료가 닫히는 시각이다.
-  function inputOpen(owner: string): SelfOpen {
-    const input = ask(() => ledger.frontDoorInputSource({ sender: FRONT_DOOR, inputJobId: owner }));
-    if (input === undefined) return { state: "unknown" };
-    if (input.value === null) return { state: "closed" };
-    // 후보에는 같은 세션의 다른 말이 옮겨져 있을 수 있다. 읽지 못한 것을 잊은 말이 없는 것으로 보지 않는다.
-    const beside = ask(() => ledger.peekForgottenBesideStrict({ requestId: owner, countPassedOver: true }));
-    if (beside === undefined) return { state: "unknown" };
-    return beside.value ? { state: "closed" } : { state: "open", closesAt: input.value.expiresAt };
-  }
   const inputRefusal = (owner: string): Refusal | null => {
-    const { state } = inputOpen(owner);
+    const { state } = inputOpen(ledger, owner);
     if (state === "open") return null;
     return state === "closed" ? refuse("input_closed") : UNKNOWN;
   };
@@ -197,15 +210,6 @@ export function createPublicationTool(ports: PublicationToolPorts): PublicationT
     return row?.state === "confirmed" ? confirmed(row) : toAnswer(outcome);
   }
 
-  // open은 송신기가 장부에 적은 뒤 싣기 직전에 부른다. 적는 동안 답을 기다릴 시간이 모자라졌으면 싣지 않는다: 다음 호출이 적힌 줄을 이어 묻는다.
-  const conditions = (owner: string, room: () => boolean): DeliverOptions => ({
-    open: () => {
-      const input = inputOpen(owner);
-      return input.state === "open" && !room() ? { state: "unknown" } : input;
-    },
-    mayLookup: room,
-  });
-
   // 이미 낸 후보의 지금 상태. 관리자의 말은 다시 읽지 않는다: 줄을 적기 전에 이미 봤다.
   // 함정: 재시작만으로는 세대가 바뀌지 않는다. 재시작 앞의 후보를 앞 세션이 이어 부르지 못하는 것은 복원이 그 세션의 호출권을 거두기 때문이다(ledger.ts의 liveSession).
   async function again(handle: unknown, found: Publication, { runId, owner, ref, kind }: { readonly runId: string; readonly owner: string; readonly ref: string; readonly kind: PublicationKind }, room: () => boolean): Promise<PublicationAnswer> {
@@ -233,7 +237,7 @@ export function createPublicationTool(ports: PublicationToolPorts): PublicationT
     if (digest !== found.candidateDigest || stop === null || epoch === undefined) return UNKNOWN;
     if (stop !== attempt.stopGeneration || epoch.value !== attempt.executionGeneration) return refuse("generation_changed");
     if (!room()) return UNKNOWN;
-    return sentAnswer(await outputs.resend(attempt, conditions(owner, room)), runId);
+    return sentAnswer(await outputs.resend(attempt, conditions(ledger, owner, room)), runId);
   }
 
   function planOf(owner: string, ref: string): Plan | Refusal {
@@ -268,7 +272,7 @@ export function createPublicationTool(ports: PublicationToolPorts): PublicationT
     const { runId } = work;
     if (plan.found !== null) return again(handle, plan.found, { runId, owner, ref, kind }, room);
     if (!room()) return UNKNOWN;
-    return sentAnswer(await outputs.issue({ action: "publication_candidate", fields: publicationFields(runId, plan.digest, owner, kind) }, conditions(owner, room)), runId);
+    return sentAnswer(await outputs.issue({ action: "publication_candidate", fields: publicationFields(runId, plan.digest, owner, kind) }, conditions(ledger, owner, room)), runId);
   }
 
   return {

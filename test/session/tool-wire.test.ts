@@ -12,6 +12,7 @@ import { REPLY_PURPOSES } from "../../src/contract/v2/index.ts";
 import { callTool } from "../../src/body/socket.ts";
 import { AUTHOR, READING, RESEND_ERRORS, REVIEW } from "../../src/body/config.ts";
 import { PROTOCOL_VERSIONS } from "../../src/body/mcp.ts";
+import { ASK_FORGET, createEraseTool } from "../../src/supervisor/frontdoor/erase-tool.ts";
 import { createPublicationTool, REQUEST_PUBLICATION } from "../../src/supervisor/frontdoor/publication-tool.ts";
 import { createRequestReply, REQUEST_REPLY } from "../../src/supervisor/frontdoor/reply-tool.ts";
 import { handleToolCall, TOOL_NAMES as SUPERVISOR_TOOLS } from "../../src/supervisor/scheduler/tools.ts";
@@ -35,6 +36,7 @@ import {
   TOOL_REQUEST_MAX_BYTES,
   ToolFrameReader,
   TOOLS,
+  withErasing,
   withKnowledge,
   withLearning,
   withMemory,
@@ -56,12 +58,13 @@ const realTimer = (ms: number, fire: () => void) => {
   return () => clearTimeout(handle);
 };
 
-test("도구 목록: 이름은 감독에 처리기가 있는 것뿐이고, 게시 도구는 초안 PR이나 공개 PR 리뷰를 켠 목록에만, 지난 일을 찾는 도구와 배우는 도구는 저마다 그것을 켠 목록에만 있다. 관리 설정의 허용과 제어가 나르는 이름은 가장 넓은 목록과 같다", async () => {
+test("도구 목록: 이름은 감독에 처리기가 있는 것뿐이고, 게시 도구는 초안 PR이나 공개 PR 리뷰를 켠 목록에만, 지난 일을 찾는 도구, 배우는 도구, 지우기 확인을 부탁하는 도구는 저마다 그것을 켠 목록에만 있다. 관리 설정의 허용과 제어가 나르는 이름은 가장 넓은 목록과 같다", async () => {
   const base = [REQUEST_REPLY, ...SUPERVISOR_TOOLS].toSorted();
   const all = [...base, REQUEST_PUBLICATION].toSorted();
   const searching = [...all, SEARCH_MEMORY].toSorted();
-  const widest = [...searching, LEARN].toSorted();
-  expect([TOOLS, AUTHOR_TOOLS, PUBLISH_TOOLS, withReading(TOOLS), withPulls(TOOLS), withPulls(PUBLISH_TOOLS), withMemory(TOOLS), withMemory(PUBLISH_TOOLS), withKnowledge(withMemory(PUBLISH_TOOLS)), withKnowledge(TOOLS), withLearning(withKnowledge(withMemory(PUBLISH_TOOLS)))].map((tools) => tools.map((tool): string => tool.name).toSorted())).toEqual([base, base, all, base, all, all, [...base, SEARCH_MEMORY].toSorted(), searching, searching, base, widest]);
+  const learning = [...searching, LEARN].toSorted();
+  const widest = [...learning, ASK_FORGET].toSorted();
+  expect([TOOLS, AUTHOR_TOOLS, PUBLISH_TOOLS, withReading(TOOLS), withPulls(TOOLS), withPulls(PUBLISH_TOOLS), withMemory(TOOLS), withMemory(PUBLISH_TOOLS), withKnowledge(withMemory(PUBLISH_TOOLS)), withKnowledge(TOOLS), withLearning(withKnowledge(withMemory(PUBLISH_TOOLS))), withErasing(TOOLS), withErasing(withLearning(withKnowledge(withMemory(PUBLISH_TOOLS))))].map((tools) => tools.map((tool): string => tool.name).toSorted())).toEqual([base, base, all, base, all, all, [...base, SEARCH_MEMORY].toSorted(), searching, searching, base, learning, [...base, ASK_FORGET].toSorted(), widest]);
   const settings = JSON.parse(await readText("config/claude/managed-settings.json")) as { permissions: { allow: string[] } };
   expect(settings.permissions.allow.toSorted()).toEqual(widest.map((name) => `mcp__olive__${name}`).toSorted());
   expect(TOOL_NAMES.toSorted()).toEqual(widest);
@@ -100,6 +103,20 @@ interface Schema {
 // 스키마의 칸을 모두 채운 인자(글 칸은 "x"). 감독의 세부 꼴 검사에서 거절되지만 칸 이름 검사는 지난다.
 const filled = (schema: Schema): Record<string, unknown> =>
   Object.fromEntries(Object.entries(schema.properties).map(([key, inner]) => [key, "properties" in inner ? filled(inner) : "x"]));
+
+test("지우기 확인을 켠 도구 목록: 끈 목록의 끝에 인자 없는 도구 하나를 더한 것이고, 감독도 칸이 하나라도 오면 거절한다", async () => {
+  for (const off of [TOOLS, withLearning(withStarts(withKnowledge(withMemory(PUBLISH_TOOLS))))]) expect([withErasing(off).slice(0, -1), withErasing(off).at(-1)!.name]).toEqual([[...off], ASK_FORGET]);
+  expect(withErasing(TOOLS).at(-1)!.inputSchema).toEqual({ type: "object", properties: {}, required: [], additionalProperties: false });
+  const session = { id: "s1", generation: 1 };
+  const tool = createEraseTool({
+    session: { context: () => ({ known: true, value: { session, inputJobId: UUID, callId: UUID } }), liveSession: () => ({ known: true, value: session }), processingInput: () => ({ known: true, value: UUID }) },
+    stop: () => ({ known: true, stopped: false }),
+    outputs: {} as never,
+    replyWaitMs: 1,
+    monoNow: () => 0,
+  });
+  for (const field of ["text", "ref", "input_job_id", "target", "purpose"]) expect(await tool.call({}, { [field]: UUID })).toEqual({ outcome: "refused", tool: ASK_FORGET, reason: "unknown_field", field });
+});
 
 test("배우기를 켠 도구 목록: 끈 목록의 끝에 도구 하나를 더한 것이고, 칸과 상한과 종류의 이름이 감독의 처리기와 같다", async () => {
   for (const off of [TOOLS, withStarts(withKnowledge(withMemory(PUBLISH_TOOLS)))]) expect([withLearning(off).slice(0, -1), withLearning(off).at(-1)!.name]).toEqual([[...off], LEARN]);
