@@ -50,6 +50,13 @@ export interface SessionInputPorts {
   readonly random: Random;
   // 기록. 이름·ID·연결 번호만 싣는다. 던져도 무시한다.
   readonly observe?: (note: SessionInputNote) => void;
+  // 말 하나의 두 틀을 연결에 넘긴 바로 뒤에 부른다. 실행기가 넣었다는 뜻이 아니고, 같은 말을 다시 보내면 다시 부른다. 기다리지 않고 던져도 무시한다.
+  readonly handed?: (word: HandedWord) => void;
+}
+
+export interface HandedWord {
+  readonly session: { readonly id: string; readonly generation: number };
+  readonly inputJobId: string;
 }
 
 // 원문 요청기의 답(frontdoor/sources.ts의 SourceRead와 같은 꼴). complete만 원문이고 bytes는 받은 쪽이 쓰고 0으로 채운다.
@@ -275,7 +282,7 @@ export function createSessionInput(ports: SessionInputPorts): SessionInputSender
     const live = ports.ledger.liveSession();
     if (!live.known) return skip("ledger_unavailable");
     if (live.value === null) return skip("no_live_session");
-    const { sessionId, runId } = live.value;
+    const { sessionId, runId, generation } = live.value;
     const run = ports.ledger.getRun(runId);
     if (!run.known) return skip("ledger_unavailable");
     if (run.value === null || run.value.state !== "running") return skip("run_not_running");
@@ -371,6 +378,11 @@ export function createSessionInput(ports: SessionInputPorts): SessionInputSender
       }
       if (handed.kind !== "written") return finish({ kind: "value_not_sent", inputId, inputJobId, reason: handed.reason === "refused" ? handed.refusal : handed.reason });
       handedValue = true;
+      try {
+        ports.handed?.({ session: { id: sessionId, generation }, inputJobId });
+      } catch {
+        // 이미 넘긴 말이다. 뒤따르는 일의 실패로 보내지 못한 것이 되면 안 된다.
+      }
       return finish({ kind: "sent", inputId, inputJobId, runId });
     } finally {
       // 넘긴 값 틀은 settled가 채운다. 그 밖의 모든 길에서는 여기서 채운다.

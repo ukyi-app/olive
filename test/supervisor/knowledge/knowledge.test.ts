@@ -54,7 +54,7 @@ test("상한 바로 안의 묶음(파일 64개, 262,144바이트, 9,000자)을 �
   expect(chosen).toMatchObject({ stale: null, edition: { commit: A, leftOut: [] } });
   expect(chosen!.edition.files.map(({ path, text }) => [path, text])).toEqual(pages.map((page) => [...page]));
   expect(r.asked).toEqual(Array.from({ length: 8 }, (_, n) => ({ commit: n === 0 ? null : A, offset: n * CHUNK })));
-  expect(r.notes).toEqual([{ result: "ok", files: 64, bytes: 262_144 }]);
+  expect(r.notes).toEqual([{ result: "ok", files: 64, bytes: 262_144, tookMs: 0 }]);
 });
 
 test("조각이 뒤섞이거나 digest가 다르면 판이 되지 않는다", async () => {
@@ -72,7 +72,7 @@ test("조각이 뒤섞이거나 digest가 다르면 판이 되지 않는다", as
   ];
   for (const [name, respond] of cases) {
     const r = rig(respond);
-    expect([name, await r.knowledge.choose(ONE, ROOM), r.notes]).toEqual([name, null, [{ result: "bundle_mismatch", files: 0, bytes: 0 }]]);
+    expect([name, await r.knowledge.choose(ONE, ROOM), r.notes]).toEqual([name, null, [{ result: "bundle_mismatch", files: 0, bytes: 0, tookMs: 0 }]]);
   }
 });
 
@@ -197,6 +197,30 @@ test("세션의 첫 물음은 4초 안에 모름으로 끝나고 읽기는 이�
   expect(limits().at(-1)).toBe(1_000);
 });
 
+test("미리 시작한 읽기: 세션의 첫 물음은 거기에 얹혀도 4초까지만 기다리고, 짧게 기다리는 물음은 몇 번째든 4초까지다. 판이 있거나 읽는 중이면 다시 시작하지 않고, 기록의 시간은 읽는 데 걸린 것이다", async () => {
+  const gate = Promise.withResolvers<void>();
+  const bytes = bundleBytes(A, PAGES);
+  const r = rig(async () => (await gate.promise, chunk(pieceOf(A, bytes, 0))));
+  r.knowledge.start(ONE);
+  r.knowledge.start(ONE);
+  r.state.elapsed += 2_400;
+  const waiting = [r.knowledge.choose(ONE, ROOM), r.knowledge.choose(ONE, ROOM, true), r.knowledge.choose(ONE, ROOM)];
+  expect([...r.timers].map(({ ms }) => ms)).toEqual([KNOWLEDGE_FIRST_WAIT_MS, KNOWLEDGE_FIRST_WAIT_MS, ROOM]);
+  r.state.elapsed += 3_600;
+  gate.resolve();
+  expect((await Promise.all(waiting)).map((chosen) => chosen?.edition.commit)).toEqual([A, A, A]);
+  r.state.respond = serve(B, bundleBytes(B, PAGES));
+  r.knowledge.start(ONE);
+  expect((await r.knowledge.choose(ONE, ROOM))!.edition.commit).toBe(A);
+  expect([r.asked.length, r.notes]).toEqual([1, [{ result: "ok", files: 2, bytes: bytes.length, tookMs: 6_000 }]]);
+  // 다음 세션은 앞 세션의 판이 있어도 새로 읽고, 끝난 뒤에는 시작하지 않는다.
+  r.knowledge.start(TWO);
+  expect([(await r.knowledge.choose(TWO, ROOM))!.edition.commit, r.asked.length]).toEqual([B, 2]);
+  r.knowledge.stop();
+  r.knowledge.start(ONE);
+  expect(r.asked).toHaveLength(2);
+});
+
 test("새 세션은 앞 세션이 읽던 것을 이어받지 않고 버린다: 지우는 병합보다 먼저 시작한 읽기로 지운 글을 고르지 않는다", async () => {
   const gate = Promise.withResolvers<void>();
   const old = bundleBytes(A, PAGES);
@@ -229,7 +253,7 @@ test("비밀은 판을 짓기 전에 가리고, 가릴 자리를 짚지 못한 �
   expect(edition.files.map(({ path, text }) => [path, text])).toEqual([["INDEX.md", "# 색인"], ["lessons/masked.md", expect.stringMatching(/^토큰은 \[masked:[a-z_]+\] 이다$/)], ["skills/plain.md", "평범한 글"]]);
   expect(edition.leftOut).toEqual([{ path: "runbooks/long.md", reason: "too_large" }, { path: "lessons/split.md", reason: "withheld" }, { path: null, reason: "withheld" }]);
   expect(JSON.stringify([edition, r.notes])).not.toContain(GITHUB_TOKEN.slice(0, 9));
-  expect(r.notes).toEqual([{ result: "ok", files: 3, bytes: expect.any(Number) }]);
+  expect(r.notes).toEqual([{ result: "ok", files: 3, bytes: expect.any(Number), tookMs: 0 }]);
 });
 
 test("글을 검사하는 사이 이벤트 루프를 돌려준다", async () => {

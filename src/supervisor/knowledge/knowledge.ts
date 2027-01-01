@@ -12,8 +12,8 @@ import type { KnowledgeLink } from "../frontdoor/link.ts";
 // 판 하나를 읽는 예산(경과 시간)과, 같은 위치를 묻는 최대 횟수(첫 묻기 포함). 원문 조회(frontdoor/sources.ts)와 같은 식이다.
 export const KNOWLEDGE_BUDGET_MS = 30_000;
 export const KNOWLEDGE_ATTEMPTS_PER_POSITION = 3;
-// 세션이 처음 물을 때 부르는 쪽이 기다리는 상한. 본체는 첫 답을 쓰기 전에 규칙 글을 한 번 읽으므로(src/body/config.ts의 KNOWLEDGE_FIRST) 이만큼 첫 답이 늦어질 수 있다.
-// 5초 안에서 도구의 답이 오가는 몫을 뺀 값이다. 읽기는 이 시간이 지나도 이어지고, 같은 세션의 다음 물음이 그것을 받는다.
+// 세션의 첫 물음과 규칙 글을 읽는 물음이 기다리는 상한. 본체는 첫 답을 쓰기 전에 규칙 글을 읽고, 읽지 못하면 다음 말에서 한 번 더 읽으므로(src/body/config.ts의
+// KNOWLEDGE_FIRST) 그 답들이 이만큼 늦어질 수 있다. 5초 안에서 도구의 답이 오가는 몫을 뺀 값이다. 읽기는 이 시간이 지나도 이어지고, 같은 세션의 다음 물음이 그것을 받는다.
 export const KNOWLEDGE_FIRST_WAIT_MS = 4_000;
 // 묶음의 상한과 색인의 이름. 원천은 src/contract/v2.md "지식 글 조회"이고, 현관도 같은 값으로 만든다.
 export const KNOWLEDGE_FILE_CHARS = 9_000;
@@ -48,6 +48,8 @@ export interface KnowledgeNote {
   readonly result: "ok" | "cancelled" | KnowledgeFailure;
   readonly files: number;
   readonly bytes: number;
+  // 읽기를 시작해 끝날 때까지의 밀리초. 부르는 쪽이 기다린 시간이 아니다.
+  readonly tookMs: number;
 }
 
 export interface KnowledgeDeps {
@@ -58,10 +60,15 @@ export interface KnowledgeDeps {
   readonly setTimer: (ms: number, fire: () => void) => () => void;
   readonly observe?: (note: KnowledgeNote) => void;
 }
+type SessionKey = { readonly id: string; readonly generation: number };
 export interface Knowledge {
+  // 이 세션의 판이 아직 없으면 읽기를 시작하고 바로 돌아온다. 본체가 부르기를 기다리면 첫 물음의 상한 안에 읽기가 끝나지 않는다. 뒤에 온 choose가 이 읽기에 얹힌다.
+  // 함정: 이 세션에 말이 온 뒤에만 부른다. 처음 읽은 판이 그 세션의 판이라, 먼저 부르면 말이 오기 전에 병합한 글을 그 세션 내내 모른다.
+  start(session: SessionKey): void;
   // 이 세션(ID와 세대)의 판. 처음 부를 때 새로 읽어 정하고 그 세션 동안 바꾸지 않는다. 읽지 못하면 앞 판이고, 앞 판도 없으면 null이다(정해지지 않아
-  // 다음에 다시 읽는다). roomMs는 부르는 쪽이 기다릴 수 있는 시간이다. 세션의 첫 물음은 KNOWLEDGE_FIRST_WAIT_MS까지만 기다리고, 그때까지 읽지 못했으면 읽기를 둔 채 null이다.
-  choose(session: { readonly id: string; readonly generation: number }, roomMs: number): Promise<Chosen | null>;
+  // 다음에 다시 읽는다). roomMs는 부르는 쪽이 기다릴 수 있는 시간이다. 세션의 첫 물음과 brief인 물음은 KNOWLEDGE_FIRST_WAIT_MS까지만 기다리고, 그때까지 읽지 못했으면
+  // 읽기를 둔 채 null이다.
+  choose(session: SessionKey, roomMs: number, brief?: boolean): Promise<Chosen | null>;
   // 읽던 것을 버리고 더 읽지 않는다.
   stop(): void;
 }
@@ -189,7 +196,9 @@ export function createKnowledge(deps: KnowledgeDeps): Knowledge {
     return { commit, files, leftOut };
   }
 
-  async function read(key: string, end: number, signal: AbortSignal): Promise<Chosen | null> {
+  async function read(key: string, budgetMs: number, signal: AbortSignal): Promise<Chosen | null> {
+    const from = deps.elapsed();
+    const end = from + budgetMs;
     let got = await collect(end, signal);
     // 읽는 사이에 main이 움직였다. 처음부터 한 번만 다시 묻는다.
     if (got === "changed" && !signal.aborted) got = await collect(end, signal);
@@ -202,12 +211,27 @@ export function createKnowledge(deps: KnowledgeDeps): Knowledge {
       else edition = await screened(got.commit, bundle, signal);
     }
     if (signal.aborted) result = "cancelled";
-    note({ result, files: result === "ok" ? edition!.files.length : 0, bytes: typeof got === "string" || result !== "ok" ? 0 : got.bytes.length });
+    note({ result, files: result === "ok" ? edition!.files.length : 0, bytes: typeof got === "string" || result !== "ok" ? 0 : got.bytes.length, tookMs: Math.round(deps.elapsed() - from) });
     if (result === "cancelled") return null;
     if (result === "ok") held = { key, edition: edition!, stale: null };
     else if (held !== null) held = { key, edition: held.edition, stale: result };
     return held;
   }
+
+  // 이 세션의 읽기. 도는 것이 있으면 그것이고, 다른 세션의 것은 버린다. 거절되지 않는다.
+  const readingFor = (key: string, budgetMs: number): Promise<Chosen | null> => {
+    if (reading?.key === key) return reading.work;
+    reading?.stop.abort();
+    const stop = new AbortController();
+    const work = read(key, budgetMs, stop.signal)
+      .catch(() => null)
+      .finally(() => {
+        if (reading?.stop === stop) reading = null;
+      });
+    reading = { key, work, stop };
+    return work;
+  };
+  const keyOf = ({ id, generation }: SessionKey): string => `${id}/${generation}`;
 
   // 읽기를 waitMs까지만 기다린다. 시간이 다하면 모름(null)이고 읽기는 그대로 둔다.
   const within = (work: Promise<Chosen | null>, waitMs: number): Promise<Chosen | null> =>
@@ -217,23 +241,17 @@ export function createKnowledge(deps: KnowledgeDeps): Knowledge {
     });
 
   return {
-    choose(session, roomMs) {
-      const key = `${session.id}/${session.generation}`;
+    start(session) {
+      const key = keyOf(session);
+      if (!ended && held?.key !== key) void readingFor(key, KNOWLEDGE_BUDGET_MS);
+    },
+    choose(session, roomMs, brief = false) {
+      const key = keyOf(session);
       if (ended) return Promise.resolve(null);
       if (held?.key === key) return Promise.resolve(held);
-      const waitMs = asked === key ? roomMs : Math.min(KNOWLEDGE_FIRST_WAIT_MS, roomMs);
+      const waitMs = asked === key && !brief ? roomMs : Math.min(KNOWLEDGE_FIRST_WAIT_MS, roomMs);
       asked = key;
-      // 먼저 온 호출의 읽기에 얹힌다.
-      if (reading?.key === key) return within(reading.work, waitMs);
-      reading?.stop.abort();
-      const stop = new AbortController();
-      const work = read(key, deps.elapsed() + Math.min(KNOWLEDGE_BUDGET_MS, roomMs), stop.signal)
-        .catch(() => null)
-        .finally(() => {
-          if (reading?.stop === stop) reading = null;
-        });
-      reading = { key, work, stop };
-      return within(work, waitMs);
+      return within(readingFor(key, Math.min(KNOWLEDGE_BUDGET_MS, roomMs)), waitMs);
     },
     stop() {
       ended = true;
