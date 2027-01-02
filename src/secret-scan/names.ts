@@ -26,10 +26,10 @@ const WORDS = "password|passwd|passphrase(?:command)?|secret|token|credentials?"
 const GAP = String.raw`[^\p{L}\p{N}]*`;
 // 글자 사이에 낀 기호는 넘겨 본다("pass_w_ord", "비·밀번호"). 빈칸은 넘기지 않는다: "준비 밀 번호"처럼 다른 낱말이 이어져 이름이 된다.
 const spelled = (...names: string[]) => `(?:${names.map((name) => [...name].join(String.raw`[^\p{L}\p{N}\s]*`)).join("|")})`;
-// 이것이 있으면 값이 없어도 비밀로 본다. 1Password는 제품 이름이고 암호화는 값의 이름이 아니다. "장비번호"는 비번이 아니고, 영문 낱말(hotplug) 속의 otp도 아니다.
+// 이것이 있으면 값이 없어도 비밀로 본다. 1Password는 제품 이름이고 암호화는 값의 이름이 아니다(수가 바로 이어지면 "화분0000"처럼 붙여 쓴 값이다). "장비번호"는 비번이 아니고, 영문 낱말(hotplug) 속의 otp도 아니다.
 export const SPOKEN_SECRET = new RegExp(
   [
-    `${spelled("비밀")}${GAP}${spelled("번호")}`, `(?<![가-힣])비${GAP}번(?![개째])`, `${spelled("비번")}(?!호)`, `암${GAP}호(?!화)`, `${spelled("패스")}${GAP}${spelled("워드", "코드")}`, `${spelled("핀", "인증")}${GAP}${spelled("번호", "코드")}`, `${spelled("확인", "복구", "백업")}${GAP}${spelled("코드")}`,
+    `${spelled("비밀")}${GAP}${spelled("번호")}`, `(?<![가-힣])비${GAP}번(?![개째])`, `${spelled("비번")}(?!호)`, `암${GAP}호(?!화)`, `암${GAP}호화\\p{L}*[0-9]{3}`, `${spelled("패스")}${GAP}${spelled("워드", "코드")}`, `${spelled("핀", "인증")}${GAP}${spelled("번호", "코드")}`, `${spelled("확인", "복구", "백업")}${GAP}${spelled("코드")}`,
     `(?<!(?<![a-z0-9])1(?=password))${spelled("pass")}${GAP}${spelled("word", "wd", "phrase", "code")}`, `(?<![a-z])[ht]?${spelled("otp")}s?(?![a-z])`, `${spelled("recovery", "backup", "verification", "pin")}${GAP}${spelled("code")}`, `${spelled("pin")}${GAP}${spelled("number")}`,
   ].join("|"),
   "u",

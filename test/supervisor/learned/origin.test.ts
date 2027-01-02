@@ -58,7 +58,7 @@ test("직접 친 평범한 글의 꼴을 벗어난 말은 직접 한 말이 들�
   // 적어 두지 않은 글자. 장식 따옴표는 그림 글자가 아니어야 한다.
   const unlisted = [..."\"“”„«»「」『』《》〈〉‹›<>[]{}【】⟪⟫|\\=\u2013\u2014→•※\u0060\u275B\u275C\u275D\u275E\u275F\u2760\u276E\u276F\u{1F676}\u{1F677}\u{1F678}\u02BB\u02BC´˝\n\r\u2028\u2029\u0085"].map((mark) => `${TAUGHT} ${mark} 끝`);
   // 받는 글자도 자리가 어긋나면 아니다.
-  const misplaced = ["'점검' 끝", "the nodes' 점검표", "로그의'ok' 끝", "‘점검’ 끝", "don't 끝", "don’t 끝", "said'every sunday'and", "지민: 끝", "지민:2층", "error: 끝", "error:점검", "22:00 지민 : 끝", ": 끝", "네~~ 네~~"].map((tail) => `${TAUGHT}. ${tail}`);
+  const misplaced = ["'점검' 끝", "the nodes' 점검표", "로그의'ok' 끝", "‘점검’ 끝", "don't 끝", "don’t 끝", "٣층", "said'every sunday'and", "지민: 끝", "지민:2층", "error: 끝", "error:점검", "22:00 지민 : 끝", ": 끝", "네~~ 네~~"].map((tail) => `${TAUGHT}. ${tail}`);
   // 이름 하나가 아닌 코드.
   const coded = ["`cron x`", "`크론`", "`0000`", "``cron-x``", "`cron-x``node-x`", "`cron-x", "`a=b`", "`cron-x`:", "`cron-x`:2층"].map((code) => `${code} 말고, ${TAUGHT}`);
   const mixed = [...unlisted, ...misplaced, ...coded];
