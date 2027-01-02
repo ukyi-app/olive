@@ -51,17 +51,17 @@ const NAMED = /(?<!`)`[0-9._/:@-]*[a-z][a-z0-9._/:@-]*`(?!`)/g;
 
 // 직접 친 평범한 글의 글자. 줄바꿈은 여기 없으므로 두 줄부터는 걸린다.
 // 따옴표로 쓰이는 글자 둘이 다른 이름으로 들어오지 않게 한다: ʻ와 ʼ는 글자(Lm)이고, ´는 정규화하면 빈칸에 붙은 부호가 된다.
-const PLAIN = /^(?:[\p{Ll}\p{Lo}\p{N}\p{Sc}\p{Emoji} \t.,!?‽~%°·+\-*/_@#&^;()]|(?<=\S)\p{M}|(?<=[a-z])['’](?=[a-z])|(?<=[a-z\p{N}]):(?=[a-z\p{N}/]))*$/u;
-// 대화나 로그에 찍힌 시각: 초까지 적었거나, 둥근 괄호로 감쌌거나, 날짜 뒤에 빈칸을 두고 왔다. 빈칸이 없어도 되면 주소와 포트("10.0.0.1:8080")가 걸린다.
+const PLAIN = /^(?:[\p{Ll}\p{Lo}\p{N}\p{Sc}\p{Emoji} \t.,!?‽~%°·+\-*/_@#&^;()]|(?<=\S)\p{M}|(?<=[a-z\p{N}]):(?=[a-z\p{N}/]))*$/u;
+// 대화나 로그에 찍힌 시각: 초까지 적었거나, 둥근 괄호로 감쌌거나, 날짜 뒤에 빈칸을 두고 왔거나, 맨 앞에서 영문자나 화자를 이끈다("22:00 INFO", "22:00 지민2:"). 날짜와 시각 사이에 빈칸이 없어도 되면 주소와 포트("10.0.0.1:8080")가 걸린다.
 const TIME = String.raw`(?:(?:오전|오후|[ap]m)[ \t]*)?\d{1,2}:\d{2}`;
 const STAMPED = new RegExp(
-  String.raw`\d:\d{2}:\d{2}|\([ \t]*${TIME}[ \t]*(?:[ap]m)?[ \t]*\)|(?:(?:\d+[ \t]*[-./년월][ \t]*)+\d+|\d{8})[.일]?(?:[ \t]*(?:\([^()]*\)|[월화수목금토일](?:요일)?))?[ \t,t]+${TIME}`,
+  String.raw`\d:\d{2}:\d{2}|\([ \t]*${TIME}[ \t]*(?:[ap]m)?[ \t]*\)|(?:(?:\d+[ \t]*[-./년월][ \t]*)+\d+|\d{8})[.일]?(?:[ \t]*(?:\([^()]*\)|[월화수목금토일](?:요일)?))?[ \t,t]+${TIME}|^${TIME}(?:z|[+-]\d{2}:?\d{2})?[ \t]+(?:[a-z]|[^ \t:]+:)`,
   "u",
 );
 
 function isMixed(whole: string): boolean {
   if ([...whole].length > WORD_CHARS) return true;
-  const bare = whole.replace(CALLED, " ").replace(NAMED, "a");
+  const bare = whole.replace(CALLED, " ").replace(NAMED, " ");
   // 물결표 묶음 하나는 늘인 말끝("네~~")이고, 둘부터는 취소선일 수 있다.
   return !PLAIN.test(bare) || bare.split(/~~+/).length > 2 || STAMPED.test(level(bare));
 }
@@ -79,8 +79,7 @@ interface ReadWord {
   readonly named: boolean;
 }
 function readWord({ requestId, request, quoted }: OriginWord): ReadWord {
-  // 부른 표기 뒤에서 줄을 바꾼 말이 두 줄로 세지지 않게 한다.
-  const whole = plain(request).trim();
+  const whole = plain(request);
   return { requestId, text: level(whole), mixed: quoted || isMixed(whole), named: whole.includes("`") };
 }
 
@@ -128,8 +127,8 @@ const ASKS = /[?❓❔‽]/u;
 const headOf = (word: string) => [...word].slice(0, HEAD_CHARS).join("");
 // 가리키거나 부탁하는 낱말의 앞 글자. 세면 "이거 좀 확인해 줘"만으로 "이거 확인은 꼭 해"가 선다.
 const POINTING = new Set(["이거", "이것", "이건", "그거", "그것", "그건", "저거", "저것", "저건", "한번", "확인", "검토", "살펴", "부탁", "기억", "봐줘", "보고", "읽어", "알려"]);
-// 그 자리에서 시작하는 낱말의 앞 글자. 자리 앞에서 시작한 낱말은 세지 않는다.
-const headsIn = ({ word, from, to }: Cut) => [...word.text.matchAll(/[\p{L}\p{N}]+/gu)].filter(({ index }) => index >= from && index < to).map(({ 0: run, index }) => headOf(run.slice(0, to - index)));
+// 그 자리에서 시작하는 낱말의 앞 글자. 자리 앞에서 시작한 낱말은 세지 않고, 부른 표기는 통째로 찾아 그 번호가 낱말이 되지 않게 한다.
+const headsIn = ({ word, from, to }: Cut) => [...word.text.matchAll(/<[@#][!&]?\d+>|[\p{L}\p{N}]+/gu)].filter(({ index }) => index >= from && index < to).map(({ 0: run, index }) => headOf(run.slice(0, to - index)));
 
 export function judgeOrigin({ sentence, basis, words }: OriginInput): OriginVerdict {
   const read = words.map(readWord);

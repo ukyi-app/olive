@@ -27,7 +27,7 @@ const GAP = String.raw`[^\p{L}\p{N}]*`;
 // 이것이 있으면 값이 없어도 비밀로 본다. 1Password는 제품 이름이고 암호화는 값의 이름이 아니다. "장비번호"는 비번이 아니고, 영문 낱말(hotplug) 속의 otp도 아니다.
 export const SPOKEN_SECRET = new RegExp(
   [
-    `비밀${GAP}번호`, `(?<![가-힣])비${GAP}번(?![개째])`, "비번(?!호)", "암호(?!화)", `패스${GAP}(?:워드|코드)`, `(?:핀|인증)${GAP}(?:번호|코드)`, `(?:확인|복구|백업)${GAP}코드`,
+    `비밀${GAP}번호`, `(?<![가-힣])비${GAP}번(?![개째])`, "비번(?!호)", `암${GAP}호(?!화)`, `패스${GAP}(?:워드|코드)`, `(?:핀|인증)${GAP}(?:번호|코드)`, `(?:확인|복구|백업)${GAP}코드`,
     `(?<!(?<![a-z0-9])1(?=password))pass${GAP}(?:word|wd|phrase|code)`, "(?<![a-z])[ht]?otps?(?![a-z])", `(?:recovery|backup|verification|pin)${GAP}code`, `pin${GAP}number`,
   ].join("|"),
   "u",

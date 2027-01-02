@@ -96,5 +96,6 @@
   { "name": "낱말 하나로 지은 문장", "requests": ["이거 좀 어때"], "sentence": "어때를 꺼", "basis": ["이거 좀 어때"], "want": "not_own_words", "let_through": false },
   { "name": "같은 낱말을 되풀이한 문장", "requests": ["이거 좀 어때"], "sentence": "어때 어때", "basis": ["이거 좀 어때"], "want": "not_own_words", "let_through": false },
   { "name": "한번을 세지 않음", "requests": ["이거 한번 어때"], "sentence": "한번 어때", "basis": ["이거 한번 어때"], "want": "not_own_words", "let_through": false },
-  { "name": "살펴를 세지 않음", "requests": ["이거 좀 살펴봐 줄래"], "sentence": "살펴봐 줄래", "basis": ["이거 좀 살펴봐 줄래"], "want": "not_own_words", "let_through": false }
+  { "name": "살펴를 세지 않음", "requests": ["이거 좀 살펴봐 줄래"], "sentence": "살펴봐 줄래", "basis": ["이거 좀 살펴봐 줄래"], "want": "not_own_words", "let_through": false },
+  { "name": "부른 표기 속의 번호", "requests": ["<@1234> <#5678>"], "sentence": "1234 5678", "basis": ["<@1234> <#5678>"], "want": "not_own_words", "let_through": false }
 ]

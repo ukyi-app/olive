@@ -81,10 +81,10 @@ const UNPRINTABLE = /[\p{Cc}\p{Zl}\p{Zp}\u202a-\u202e\u2066-\u2069]/u;
 const VISIBLE = /[\p{L}\p{N}\p{P}\p{S}]/u;
 
 // 공통 검사는 "이름=값"이나 아는 꼴만 잡아 "현관 핀 번호는 0000이야"를 지나친다. 저장은 되돌리기 어려우므로 이름이 비밀을 뜻하면 값의 꼴을 짐작하지 않고 막는다.
-// 꾸밈 글자를 둔 꼴과 뗀 꼴을 모두 본다: 떼면 "암호**화분0000**"이 암호화가 되고, 두면 "**p**assword"가 이름으로 읽히지 않는다.
+// 꾸밈 글자를 둔 꼴과 뗀 꼴을 모두 본다: 떼면 "암호**화분0000**"이 암호화가 되고, 두면 "**p**assword"가 이름으로 읽히지 않는다. 붙는 밑줄과 악센트는 풀어야 떨어지고, 한글은 다시 합쳐야 읽힌다.
 function tellsSecret(sentence: string): boolean {
   const typed = plain(sentence);
-  return [typed, typed.replace(/[*_~`|]/g, "")].some(
+  return [typed, typed.normalize("NFD").replace(/[\p{M}*_~`|]/gu, "").normalize("NFC")].some(
     (text) =>
       SPOKEN_SECRET.test(text) ||
       (SPOKEN_PIN.test(text) && (text.match(/\p{Nd}/gu) ?? []).length >= 3) ||

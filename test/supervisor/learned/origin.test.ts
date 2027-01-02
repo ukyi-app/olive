@@ -58,16 +58,16 @@ test("직접 친 평범한 글의 꼴을 벗어난 말은 직접 한 말이 들�
   // 적어 두지 않은 글자. 장식 따옴표는 그림 글자가 아니어야 한다.
   const unlisted = [..."\"“”„«»「」『』《》〈〉‹›<>[]{}【】⟪⟫|\\=\u2013\u2014→•※\u0060\u275B\u275C\u275D\u275E\u275F\u2760\u276E\u276F\u{1F676}\u{1F677}\u{1F678}\u02BB\u02BC´˝\n\r\u2028\u2029\u0085"].map((mark) => `${TAUGHT} ${mark} 끝`);
   // 받는 글자도 자리가 어긋나면 아니다.
-  const misplaced = ["'점검' 끝", "the nodes' 점검표", "로그의'ok' 끝", "‘점검’ 끝", "지민: 끝", "지민:2층", "error: 끝", "error:점검", "22:00 지민 : 끝", ": 끝", "네~~ 네~~"].map((tail) => `${TAUGHT}. ${tail}`);
+  const misplaced = ["'점검' 끝", "the nodes' 점검표", "로그의'ok' 끝", "‘점검’ 끝", "don't 끝", "don’t 끝", "said'every sunday'and", "지민: 끝", "지민:2층", "error: 끝", "error:점검", "22:00 지민 : 끝", ": 끝", "네~~ 네~~"].map((tail) => `${TAUGHT}. ${tail}`);
   // 이름 하나가 아닌 코드.
-  const coded = ["`cron x`", "`크론`", "`0000`", "``cron-x``", "`cron-x``node-x`", "`cron-x", "`a=b`", "`cron-x`:"].map((code) => `${code} 말고, ${TAUGHT}`);
+  const coded = ["`cron x`", "`크론`", "`0000`", "``cron-x``", "`cron-x``node-x`", "`cron-x", "`a=b`", "`cron-x`:", "`cron-x`:2층"].map((code) => `${code} 말고, ${TAUGHT}`);
   const mixed = [...unlisted, ...misplaced, ...coded];
   expect(gradesOf(mixed)).toEqual(mixed.map((request) => [request, "not_own_words"]));
   const named = ["`cron-x`", "`docs/a_b.md:12`", "`app@v1.2`", "`cron-x`랑 `cron-y`"].map((code) => `${code} 말고, ${TAUGHT}`);
   expect(gradesOf(named)).toEqual(named.map((request) => [request, "arranged"]));
   const direct = [
     ..."., ! ~ % ° · + - * / _ @ # & ^ ; ( ) ₩ $ € ℃ … \t é 漢 🔕 👍🏻 🇰🇷 1️⃣".split(" ").map((mark) => `${TAUGHT}. ${mark} 끝`),
-    ...["\n", " \r\n\u2028", "<@1> <@!1> <@&1> <#1> 부탁해", "don't", "don’t", "https://docs.example/a_b?c&d#e 봐 줘", "192.0.2.1:8080 주소야", "네~~~~", "네~ 네~"].map((tail) => `${TAUGHT}. ${tail}`),
+    ...["<@1> <@!1> <@&1> <#1> 부탁해", "https://docs.example/a_b?c&d#e 봐 줘", "192.0.2.1:8080 주소야", "네~~~~", "네~ 네~"].map((tail) => `${TAUGHT}. ${tail}`),
   ];
   expect(gradesOf(direct)).toEqual(direct.map((request) => [request, "said"]));
   const quoted = { ...wordsOf([TAUGHT])[0]!, quoted: true };
@@ -76,7 +76,7 @@ test("직접 친 평범한 글의 꼴을 벗어난 말은 직접 한 말이 들�
 
 test("대화나 로그에 찍힌 시각이 있으면 아니다. 시각을 말한 것만으로는 괜찮다", () => {
   const before = (head: string) => `${head} ${TAUGHT}`;
-  const stamped = ["22:00:01", "매일 22:00:00", "2026-12-31 22:00", "2026-12-31T22:00", "**2026-12-31** 22:00", "2026-12-31 **22:00**", "2026. 12. 31. 오후 10:00", "2026년 12월 31일 목요일 22:00", "12월 31일 (목) 오후 10:00", "12/31, 22:00", "20261231 22:00", "20261231 (목) 22:00", "(22:00)", "( 오후 10:00 )", "(10:00 PM)"].map(before);
+  const stamped = ["22:00:01", "매일 22:00:00", "2026-12-31 22:00", "2026-12-31T22:00", "**2026-12-31** 22:00", "2026-12-31 **22:00**", "2026. 12. 31. 오후 10:00", "2026년 12월 31일 목요일 22:00", "12월 31일 (목) 오후 10:00", "12/31, 22:00", "20261231 22:00", "20261231 (목) 22:00", "(22:00)", "( 오후 10:00 )", "(10:00 PM)", "22:00 INFO", "22:00Z error", "22:00+09:00 info", "오후 10:00 jimin:hello", "22:00 지민2:ok"].map(before);
   expect(gradesOf(stamped)).toEqual(stamped.map((request) => [request, "not_own_words"]));
   const direct = ["22:00 이후에는 꺼 줘.", "점검은 21:00 - 22:00.", "매일 22:00에 꺼 줘.", "오후 10:00 이후에는 꺼 줘.", "1월 2일부터 꺼 줘.", "12월 31일은 22:00에 꺼 줘.", "10.0.0.1:8080 주소야.", "점검(매일 22:00) 뒤에 꺼 줘."].map(before);
   expect(gradesOf(direct)).toEqual(direct.map((request) => [request, "said"]));
