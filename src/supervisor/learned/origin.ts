@@ -49,14 +49,15 @@ const MARKED = new RegExp(String.raw`^${H}*(?:(?:<@[!&]?\d+>${H}*)*>(?!=)|~~~)|[
 // 백틱 한 쌍으로 감싼 영문 이름 하나(cron-x). 옮겨 온 글이 아니라 이름을 적는 버릇이다.
 const NAMED = /(?<!`)`[0-9._/:@-]*[a-z][a-z0-9._/:@-]*`(?!`)/g;
 
-// 옮겨 온 대화나 로그의 줄. 날짜가 있거나, 초까지 적었거나, 괄호로 감싼 시각이면 뒤를 보지 않는다. 그 밖의 시각은 뒤에 화자나 로그 등급이 올 때만이다: "22:00 이후에는 보내지 마"는 직접 한 말이다.
+// 옮겨 온 대화나 로그의 줄. 메신저에서 복사한 대화는 화자가 시각보다 앞에 오기도 한다("[지민] [오후 10:00]", 줄표 뒤의 시각으로 끝나는 머리줄). 날짜가 있거나, 초까지 적었거나, 괄호로 감싼 시각이면 뒤를 보지 않는다. 그 밖의 시각은 뒤에 화자나 로그 등급이 올 때만이다: "22:00 이후에는 보내지 마"는 직접 한 말이다.
 const TIME = String.raw`(?:(?:오전|오후|[ap]m)${H}*)?\d{1,2}:\d{2}`;
 const MONTH = "(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*";
 const DATE = String.raw`(?:(?:\d{2,4}${H}*[-./년]${H}*)?\d{1,2}${H}*[-./월]${H}*\d{1,2}(?:${H}*[.일])?|${MONTH}\.?${H}+\d{1,2}(?:,?${H}+\d{4})?|\d{8}|[iwef]\d{4})[\p{Zs}\t,(t-]*(?:[월화수목금토일](?:요일)?[\p{Zs}\t)]*)?`;
 const LEVEL = String.raw`[^\p{L}\p{N}\n\r\u2028\u2029]*(?:trace|debug|info|notice|warn|warning|err|error|crit|critical|fatal|panic)(?![a-z0-9])`;
 const SPEAKER = String.raw`${H}+(?:[\p{Pd}|,]${H}+)?[^\s:]+${H}?:(?![/\d])`;
 const LOGGED = new RegExp(
-  String.raw`^(?:[\p{Zs}\t\p{Ps}<]|<@[!&]?\d+>)*(?:${DATE}${TIME}|${TIME}:\d{2}|(?<=[\p{Ps}<]${H}*)${TIME}|${TIME}(?:z|[+-]\d{2}:?\d{2}|${H}?[ap]m)?[\p{Pe}>]*(?:${LEVEL}|${SPEAKER}))|level=|msg=`,
+  String.raw`\[${H}*${TIME}(?::\d{2})?(?:${H}?[ap]m)?${H}*\]|\u2014${H}*(?:(?:오늘|어제|today|yesterday)${H}+(?:at${H}+)?)?${TIME}(?:${H}?[ap]m)?${H}*$|` +
+    String.raw`^(?:[\p{Zs}\t\p{Ps}<*•·-]|<@[!&]?\d+>)*(?:${DATE}${TIME}|${TIME}:\d{2}|(?<=[\p{Ps}<]${H}*)${TIME}|${TIME}(?:z|[+-]\d{2}:?\d{2}|${H}?[ap]m)?[\p{Pe}>]*(?:${LEVEL}|${SPEAKER}))|level=|msg=`,
   "mu",
 );
 

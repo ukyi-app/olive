@@ -34,7 +34,7 @@ export const SPOKEN_SECRET = new RegExp(
   "u",
 );
 // 부품이나 판 고정도 뜻하는 이름. 숫자가 함께 있을 때만 비밀로 본다.
-export const SPOKEN_PIN = new RegExp(`(?<![가-힣])핀${AFTER_NOUN}|(?<![a-z])pin(?![a-z])`, "u");
+export const SPOKEN_PIN = new RegExp(`핀${AFTER_NOUN}|(?<![a-z])pin(?![a-z])`, "u");
 // 설정이나 수를 말할 때도 쓰는 이름. 값으로 보이는 낱말이 함께 있을 때만 비밀로 본다.
 export const SPOKEN_KEY = new RegExp(`토큰|시크릿|키${AFTER_NOUN}|(?:token|secret|key)s?(?![a-z])`, "u");
 const KEY_OWNER = "(?:api|access|private|secret|signing|encryption|auth|account|master)";
