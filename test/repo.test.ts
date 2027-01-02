@@ -23,9 +23,10 @@ test("repo: build.yaml의 모든 job은 공용 빌드를 SHA가 아닌 같은 ap
 });
 
 // job의 이름, 접미사, 파일이 갈리면 한 이미지가 다른 이미지의 이름으로 올라간다. 배포 PR은 접미사 없는 olive 이미지만 낸다.
+// source-date-epoch는 상수여야 한다. 빠지거나 판마다 바뀌면 내용이 같은 층도 배포마다 새로 쌓인다.
 test("repo: build 말고는 job 이름이 images/ 아래 폴더 이름이고, 그 이미지를 olive-<이름>으로 배포 PR 없이 올린다", async () => {
   const { build, ...images } = await buildJobs();
-  expect(build!.with).toBeUndefined();
+  expect(build!.with).toEqual({ "source-date-epoch": "0" });
   expect(Object.keys(images)).toEqual(expect.arrayContaining(["body", "diagnosis", "author", "reviewer"]));
   const permissions = { contents: "read", packages: "write", "id-token": "write", attestations: "write" };
   expect(build!.permissions).toEqual(permissions);
@@ -33,7 +34,7 @@ test("repo: build 말고는 job 이름이 images/ 아래 폴더 이름이고, �
   for (const [name, job] of Object.entries(images)) {
     const path = `images/${name}/Containerfile`;
     expect(files).toContain(path);
-    expect([name, job.with]).toEqual([name, { "image-suffix": `-${name}`, file: path, context: ".", "test-target": "", "deploy-pr": false }]);
+    expect([name, job.with]).toEqual([name, { "image-suffix": `-${name}`, file: path, context: ".", "test-target": "", "deploy-pr": false, "source-date-epoch": "0" }]);
     expect([name, job.permissions]).toEqual([name, permissions]);
   }
 });
