@@ -5,6 +5,7 @@
 // - 장부, 원문, 세션의 판을 읽지 못한 것은 unknown이고 아무것도 바꾸지 않는다. "없다"로 바꾸지 않는다.
 // - 기록에는 한 일과 거절의 이름만 남긴다. 문장, 조각, 번호, 경로는 싣지 않는다.
 import { LEARN_RETENTION_MS, type LearnedRecordInput } from "../../ledger/index.ts";
+import { SPOKEN_KEY, SPOKEN_PIN, SPOKEN_SECRET } from "../../secret-scan/names.ts";
 import { scanText } from "../../secret-scan/scan.ts";
 import { newUuid } from "../dispatch/envelopes.ts";
 import type { ToolCallFacts, ToolHandler } from "../dispatch/tool-calls.ts";
@@ -12,7 +13,7 @@ import { admit, type AdmitRefusal, isPlainObject } from "../frontdoor/reply-tool
 import type { Edition } from "../knowledge/knowledge.ts";
 import { SEARCH_ANSWER_BY_MS } from "../memory/search-memory.ts";
 import { sentencesIn } from "./file-lines.ts";
-import { judgeOrigin, type OriginVerdict, type OriginWord } from "./origin.ts";
+import { CALLED, isBare, judgeOrigin, type OriginVerdict, type OriginWord, plain } from "./origin.ts";
 import { createServed } from "./served.ts";
 import { koreanDay, LEARN_SENTENCE_CHARS, LEARNED_PAGE, type LearnedPorts, type LearnGrade, type LearnKind, pageDigest, type ServeLearned, stateOf } from "./types.ts";
 
@@ -27,6 +28,7 @@ export const LEARN_REFUSALS = [
   "sentence_not_allowed",
   "secret",
   "basis_not_found",
+  "not_own_words",
   "unknown_target",
   "unknown_note",
   "already_gone",
@@ -78,6 +80,21 @@ const TARGET_CHARS = 120;
 const UNPRINTABLE = /[\p{Cc}\p{Zl}\p{Zp}\u202a-\u202e\u2066-\u2069]/u;
 const VISIBLE = /[\p{L}\p{N}\p{P}\p{S}]/u;
 
+// 공통 검사는 "이름=값"이나 아는 꼴만 잡아 "현관 핀 번호는 0000이야"를 지나친다. 저장은 되돌리기 어려우므로 이름이 비밀을 뜻하면 값의 꼴을 짐작하지 않고 막는다.
+// 공통 검사가 가려서 통과시킨 것도 비밀로 본다: 저장할 글이 검사한 글과 달라진다.
+// 기호를 둔 꼴과 뗀 꼴을 모두 본다: 떼면 "door_pin"의 이름이 앞말에 붙고, 두면 "번ㅎ**ㅗ**"가 한 글자로 합쳐지지 않는다.
+function holdsSecret(typed: string): boolean {
+  if (scanText(typed).verdict !== "clean") return true;
+  // 부른 표기의 번호는 핀의 숫자가 아니다.
+  const said = typed.replace(CALLED, "@");
+  return [said, said.replace(/[^\p{L}\p{N}\s]/gu, "")].map(plain).some(
+    (text) =>
+      SPOKEN_SECRET.test(text) ||
+      (SPOKEN_PIN.test(text) && (text.match(/\p{Nd}/gu) ?? []).length >= 3) ||
+      (SPOKEN_KEY.test(text) && text.split(/\s+/).some((word) => [...word].length >= 8 && /[a-z]/.test(word) && /\p{Nd}/u.test(word))),
+  );
+}
+
 interface Save {
   readonly op: "save";
   readonly sentence: string;
@@ -110,10 +127,9 @@ function commandOf(args: unknown): Command | NoAnswer {
   if (known === undefined) return refuse("malformed_argument", "kind");
   if (!Array.isArray(basis) || basis.length < 1 || basis.length > BASIS_MAX || !basis.every((piece) => isText(piece, BASIS_CHARS))) return refuse("malformed_argument", "basis");
   if (replaces !== undefined && !isText(replaces, TARGET_CHARS)) return refuse("malformed_argument", "replaces");
-  // 글의 줄 끝에는 번호가 주석으로 붙는다. 문장에 그 표식이 있으면 번호를 읽지 못해 그 글 전체를 쓰지 못한다.
-  if (!isText(sentence, LEARN_SENTENCE_CHARS) || UNPRINTABLE.test(sentence) || !VISIBLE.test(sentence) || /<!--|-->/.test(sentence)) return refuse("sentence_not_allowed", "sentence");
-  // 가려서 통과한 것도 거절한다: 저장할 글이 검사한 글과 달라진다.
-  if (scanText(sentence).verdict !== "clean") return refuse("secret", "sentence");
+  if (!isText(sentence, LEARN_SENTENCE_CHARS)) return refuse("sentence_not_allowed", "sentence");
+  if (holdsSecret(sentence)) return refuse("secret", "sentence");
+  if (!isBare(sentence) || !VISIBLE.test(sentence)) return refuse("sentence_not_allowed", "sentence");
   return { op: "save", sentence, kind: known, basis: basis as string[], replaces: replaces ?? null };
 }
 
@@ -169,32 +185,36 @@ export function createLearnTool(ports: LearnedPorts): LearnTool {
     return edition.leftOut.some(({ path }) => path === LEARNED_PAGE) ? null : new Map();
   }
 
-  // 원문의 request 칸. 읽지 못하면 null이다. 요청기는 입력 자료의 꼴까지 본 바이트만 complete로 준다.
-  async function requestOf(requestId: string, deadlineMs: number): Promise<string | null> {
+  // 원문의 request 칸과 인용이 함께 있었는지. 읽지 못하면 null이다. 요청기는 입력 자료의 꼴까지 본 바이트만 complete로 준다.
+  async function typedOf(requestId: string, deadlineMs: number): Promise<Pick<OriginWord, "request" | "quoted"> | null> {
     const source = ports.source();
     if (source === null || !(deadlineMs > 0)) return null;
     const read = await source.read(requestId, { deadlineMs });
     if (read.kind !== "complete") return null;
     try {
-      return (JSON.parse(new TextDecoder().decode(read.bytes)) as { readonly request: string }).request;
+      const { request, quoted } = JSON.parse(new TextDecoder().decode(read.bytes)) as { readonly request: string; readonly quoted: readonly string[] };
+      return { request, quoted: quoted.length > 0 };
     } finally {
       read.bytes.fill(0);
     }
   }
 
-  // 새것부터 읽고, said가 나오면 앞의 말은 읽지 않는다: 출처 검사는 인용이 섞이지 않은 말을 새것부터 먼저 보므로 더 읽어도 판정이 같다. 그 밖의 판정은 앞의 말이
+  // 새것부터 읽고, 받는 판정이 나오면 앞의 말은 읽지 않는다: 출처 검사는 조각을 섞이지 않은 가장 새 말에서 찾으므로 더 읽어도 판정이 같다. 거절은 앞의 말이
   // 바꿀 수 있어 끝까지 읽는다: 지금 말에 인용으로 든 조각이 앞의 말에는 직접 한 말로 있을 수 있다. 원문을 읽지 못하면 null이다.
-  async function verdictOf({ sentence, basis }: Save, words: readonly { readonly requestId: string; readonly receivedAt: number }[], end: number): Promise<OriginVerdict | null> {
+  async function verdictOf({ sentence, basis }: Save, words: readonly { readonly requestId: string; readonly receivedAt: number }[], end: number): Promise<OriginVerdict | { readonly refused: "secret" } | null> {
     const read: OriginWord[] = [];
     let verdict: OriginVerdict | null = null;
     for (const word of words) {
-      const request = await requestOf(word.requestId, Math.floor(end - ports.monoNow()));
-      if (request === null) return null;
-      read.push({ ...word, request });
+      const typed = await typedOf(word.requestId, Math.floor(end - ports.monoNow()));
+      if (typed === null) return null;
+      read.push({ ...word, ...typed });
       verdict = judgeOrigin({ sentence, basis, words: read });
-      if ("grade" in verdict && verdict.grade === "said") break;
+      if ("grade" in verdict) break;
     }
-    return verdict;
+    // 근거가 된 말에 비밀의 이름이 있으면 문장에 없어도 비밀이다. 이름만 빼거나("현관은 0000이다"), 꾸밈을 떼어 다른 낱말이 됐을 수 있다("암호**화분0000**").
+    if (verdict === null || "refused" in verdict) return verdict;
+    const { sources } = verdict;
+    return read.some(({ requestId, request }) => sources.includes(requestId) && holdsSecret(request)) ? { refused: "secret" } : verdict;
   }
 
   // 바로잡을 것. 병합을 기다리는 문장은 이번에 닫고(replacing), 병합된 문장과 지식 글에는 표시를 단다(replaces).
@@ -232,7 +252,8 @@ export function createLearnTool(ports: LearnedPorts): LearnTool {
     } catch {
       // 적혔는지 모른다. 파일을 지우면 남은 줄은 정리가 닫는다.
     }
-    if (outcome !== "recorded") files.remove(note.noteId);
+    // 지우지 못했으면 거절이라고 답하지 않는다: 문장이 파일로 남아 있고 정리가 다시 지운다.
+    if (outcome !== "recorded" && !files.remove(note.noteId)) return null;
     return outcome;
   }
 

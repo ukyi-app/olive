@@ -22,6 +22,24 @@ export const TOKEN_HEADER =
   "(?<![A-Za-z0-9])(?:x[-_](?:[a-z0-9]{1,20}[-_]){0,4}(?:key|token|secret|auth|password|jwt|assertion|session)|private[-_]token|api[-_]key|cf[-_]access[-_](?:token|jwt[-_]assertion)|ocp[-_]apim[-_]subscription[-_]key)";
 
 const WORDS = "password|passwd|passphrase(?:command)?|secret|token|credentials?";
+// 사람이 말로 적는 비밀의 이름. 배운 문장을 저장할지 정하는 자리(learned/learn-tool.ts)에서만 쓴다: 로그와 답에 쓰면 비밀번호를 말하기만 한 글까지 가린다. 소문자로 바꾸고 NFKC로 고친 글에서 본다.
+const GAP = String.raw`[^\p{L}\p{N}]*`;
+// 글자 사이에 낀 기호는 넘겨 본다("pass_w_ord", "비·밀번호"). 빈칸은 넘기지 않는다: "준비 밀 번호"처럼 다른 낱말이 이어져 이름이 된다.
+const spelled = (...names: string[]) => `(?:${names.map((name) => [...name].join(String.raw`[^\p{L}\p{N}\s]*`)).join("|")})`;
+// "암호화"와 그 활용. 그 밖에 "화"로 이어지는 것과 수가 붙은 것은 이름에 붙여 쓴 값이다("암호화분0000").
+const ENCRYPTION = String.raw`화(?:[는를가도만로의와에된되돼됐한할함해했하폐키][가-힣]{0,8})?(?![\p{L}\p{N}])`;
+// 이것이 있으면 값이 없어도 비밀로 본다. 1Password는 제품 이름이고 암호화는 값의 이름이 아니다. "장비번호"는 비번이 아니고, 영문 낱말(hotplug) 속의 otp도 아니다.
+export const SPOKEN_SECRET = new RegExp(
+  [
+    `${spelled("비밀")}${GAP}${spelled("번호")}`, `(?<![가-힣])비${GAP}번(?![개째])`, `${spelled("비번")}(?!호)`, `암${GAP}호(?!${ENCRYPTION})`, `${spelled("패스")}${GAP}${spelled("워드", "코드")}`, `${spelled("핀", "인증")}${GAP}${spelled("번호", "코드")}`, `${spelled("확인", "복구", "백업")}${GAP}${spelled("코드")}`,
+    `(?<!(?<![a-z0-9])1(?=password))${spelled("pass")}${GAP}${spelled("word", "wd", "phrase", "code")}`, `(?<![a-z])[ht]?${spelled("otp")}s?(?![a-z])`, `${spelled("recovery", "backup", "verification", "pin")}${GAP}${spelled("code")}`, `${spelled("pin")}${GAP}${spelled("number")}`,
+  ].join("|"),
+  "u",
+);
+// 부품이나 판 고정도 뜻하는 이름. 숫자가 함께 있을 때만 비밀로 본다.
+export const SPOKEN_PIN = new RegExp(`핀(?!란드|테크|셋)|(?<![a-z])${spelled("pin")}s?(?![a-z])`, "u");
+// 설정이나 수를 말할 때도 쓰는 이름. 값으로 보이는 낱말이 함께 있을 때만 비밀로 본다. "스키마"는 키가 아니지만 "키마저"와 "키마다"는 키다.
+export const SPOKEN_KEY = new RegExp(`${spelled("토큰", "시크릿")}|키(?!보드|마(?!저|다))|${spelled("token", "secret", "key")}s?(?![a-z])`, "u");
 const KEY_OWNER = "(?:api|access|private|secret|signing|encryption|auth|account|master)";
 // 이름 뒤에 붙는 환경과 용도.
 const STAGE = "prod(?:uction)?|dev|test|staging|base|old|new";
