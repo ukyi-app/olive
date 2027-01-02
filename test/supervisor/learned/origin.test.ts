@@ -56,7 +56,7 @@ const gradesOf = (requests: readonly string[]) => requests.map((request) => [req
 
 test("직접 친 평범한 글의 꼴을 벗어난 말은 직접 한 말이 들어 있어도 근거가 되지 못한다", () => {
   // 적어 두지 않은 글자. 장식 따옴표는 그림 글자가 아니어야 한다.
-  const unlisted = [..."\"“”„«»「」『』《》〈〉‹›<>[]{}【】⟪⟫|\\=\u2013\u2014→•※\u0060\u275B\u275C\u275D\u275E\u275F\u2760\u276E\u276F\u{1F676}\u{1F677}\u{1F678}\u02BB\u02BC´˝\n\r\u2028\u2029\u0085"].map((mark) => `${TAUGHT} ${mark} 끝`);
+  const unlisted = [..."\"“”„«»「」『』《》〈〉‹›<>[]{}【】⟪⟫|\\=\u2013\u2014→•※\u0060\u275B\u275C\u275D\u275E\u275F\u2760\u276E\u276F\u{1F676}\u{1F677}\u{1F678}\u02BB\u02BC´˝№①℃™ℹⓂ²½éṕ\u20E3\n\r\u2028\u2029\u0085"].map((mark) => `${TAUGHT} ${mark} 끝`);
   // 받는 글자도 자리가 어긋나면 아니다.
   const misplaced = ["'점검' 끝", "the nodes' 점검표", "로그의'ok' 끝", "‘점검’ 끝", "don't 끝", "don’t 끝", "٣층", "said'every sunday'and", "지민: 끝", "지민:2층", "error: 끝", "error:점검", "22:00 지민 : 끝", ": 끝", "네~~ 네~~"].map((tail) => `${TAUGHT}. ${tail}`);
   // 이름 하나가 아닌 코드.
@@ -66,7 +66,7 @@ test("직접 친 평범한 글의 꼴을 벗어난 말은 직접 한 말이 들�
   const named = ["`cron-x`", "`docs/a_b.md:12`", "`app@v1.2`", "`cron-x`랑 `cron-y`"].map((code) => `${code} 말고, ${TAUGHT}`);
   expect(gradesOf(named)).toEqual(named.map((request) => [request, "arranged"]));
   const direct = [
-    ..."., ! ~ % ° · + - * / _ @ # & ^ ; ( ) ₩ $ € ℃ … \t é 漢 🔕 👍🏻 🇰🇷 1️⃣".split(" ").map((mark) => `${TAUGHT}. ${mark} 끝`),
+    ..."., ! ~ % ° · + - * / _ @ # & ^ ; ( ) ₩ $ € … \t ㅋㅋ ！ ５ 漢 🔕 👍🏻 🇰🇷".split(" ").map((mark) => `${TAUGHT}. ${mark} 끝`),
     ...["<@1> <@!1> <@&1> <#1> 부탁해", "https://docs.example/a_b?c&d#e 봐 줘", "192.0.2.1:8080 주소야", "네~~~~", "네~ 네~"].map((tail) => `${TAUGHT}. ${tail}`),
   ];
   expect(gradesOf(direct)).toEqual(direct.map((request) => [request, "said"]));

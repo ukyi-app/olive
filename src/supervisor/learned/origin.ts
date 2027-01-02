@@ -37,7 +37,8 @@ const OWN_WORDS = 2;
 // 반각 탁점 둘은 \p{M}이 아니지만 풀면 붙는 문자가 된다.
 const STACKED = /([\p{M}\uFF9E\uFF9F]{30})[\p{M}\uFF9E\uFF9F]+/gu;
 // 보이지 않는 글자는 정규화보다 먼저 뺀다: 남으면 눈에는 같은 두 글이 어긋나고, 자모 사이에 끼면 한 글자로 합쳐지지 않는다.
-export const plain = (text: string) => text.replace(/\p{DI}+/gu, "").replace(STACKED, "$1").normalize("NFKC").toLowerCase();
+const seen = (text: string) => text.replace(/\p{DI}+/gu, "").replace(STACKED, "$1").normalize("NFC");
+export const plain = (text: string) => seen(text).normalize("NFKC").toLowerCase();
 
 // 견주는 꼴. 모델은 굽은 따옴표를 곧게 펴고 굵게 적은 표시를 떼어 옮기곤 한다. 수 사이의 별표는 둔다: 떼면 "2*3"이 "23"의 근거가 된다.
 const BOLD = /(?<![a-z0-9*])\*+|(?<!\*)\*+(?![a-z0-9*])/g;
@@ -45,7 +46,7 @@ const level = (typed: string) => typed.replace(/[“”]/g, '"').replace(/[‘�
 const flat = (text: string) => level(plain(text));
 
 // 사람과 채널을 부른 표기.
-const CALLED = /<(?:@[!&]?|#)\d+>/g;
+export const CALLED = /<(?:@[!&]?|#)\d+>/g;
 // 백틱 한 쌍으로 감싼 영문 이름 하나(cron-x). 옮겨 온 글이 아니라 이름을 적는 버릇이다.
 const NAMED = /(?<!`)`[0-9._/:@-]*[a-z][a-z0-9._/:@-]*`(?!`)/g;
 
@@ -53,7 +54,9 @@ const NAMED = /(?<!`)`[0-9._/:@-]*[a-z][a-z0-9._/:@-]*`(?!`)/g;
 // 따옴표로 쓰이는 글자 둘이 다른 이름으로 들어오지 않게 한다: ʻ와 ʼ는 글자(Lm)이고, ´는 정규화하면 빈칸에 붙은 부호가 된다.
 const LETTERS = String.raw`\p{Lo}0-9\p{Sc} .,!?%°·+\-/@#&^;()`;
 const COLON = String.raw`(?<=[a-z0-9]):(?=[a-z0-9/])`;
-const PLAIN = new RegExp(String.raw`^(?:[${LETTERS}\p{Ll}\p{Emoji}\t‽~*_]|(?<=\S)\p{M}|${COLON})*$`, "u");
+const PLAIN = new RegExp(String.raw`^(?:[${LETTERS}a-z\p{Emoji}\t‽~*_]|${COLON})*$`, "u");
+// 정규화하면 바뀌는 글자는 이것만 받는다: 홀로 친 자모(ㅋㅋ), 전각 글자(！), 휴대폰이 바꿔 적는 말줄임표. 나머지(№, ①, ℃)는 옆의 이름에 붙어 이름을 바꾼다: "PIN№"는 "pinno"가 된다.
+const CHANGED = /[\u3131-\u318E\uFF01-\uFF5E…]/g;
 // 저장할 문장은 더 좁다. 꾸밈을 이름 사이에 끼우거나 정규화하면 바뀌는 글자(№, ①)를 붙이면 비밀 검사가 이름을 읽지 못하고, 병합된 글의 줄 끝에는 번호가 주석(<!-- -->)으로 붙는다. 밑줄은 a_b에만, 물결표는 "9시~18시"와 "월~금"처럼 수와 요일 앞에만 받는다.
 const BARE = new RegExp(String.raw`^(?:[${LETTERS}a-z]|(?<=[a-z0-9])_(?=[a-z0-9])|~(?= ?[0-9월화수목금토일])|${COLON})*$`, "u");
 export const isBare = (sentence: string) => sentence === sentence.normalize("NFKC") && !/\p{DI}/u.test(sentence) && BARE.test(sentence.toLowerCase());
@@ -64,8 +67,10 @@ const STAMPED = new RegExp(
   "u",
 );
 
-function isMixed(whole: string): boolean {
+function isMixed(request: string, whole: string): boolean {
   if ([...whole].length > WORD_CHARS) return true;
+  const kept = seen(request).replace(CHANGED, " ");
+  if (kept !== kept.normalize("NFKC")) return true;
   const bare = whole.replace(CALLED, " ").replace(NAMED, " ");
   // 물결표 묶음 하나는 늘인 말끝("네~~")이고, 둘부터는 취소선일 수 있다.
   if (!PLAIN.test(bare) || bare.split(/~~+/).length > 2) return true;
@@ -87,7 +92,7 @@ interface ReadWord {
 }
 function readWord({ requestId, request, quoted }: OriginWord): ReadWord {
   const whole = plain(request);
-  return { requestId, text: level(whole), mixed: quoted || isMixed(whole), named: whole.includes("`") };
+  return { requestId, text: level(whole), mixed: quoted || isMixed(request, whole), named: whole.includes("`") };
 }
 
 interface Cut {
