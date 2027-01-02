@@ -1,6 +1,6 @@
 // 배운 문장이 관리자가 직접 한 말에서 나왔는가. 저장하기 직전에 묻는 순수 함수다.
-// 옮겨 온 것이 조금이라도 섞인 말은 통째로 근거가 되지 못한다(not_own_words). 말 속에서 직접 친 자리를 골라내지 않는다: 표식은 겹치거나 짝이 없을 수 있어, 골라내면 남의 글이 관리자의 말로 저장된다.
-// 섞이지 않은 말이 문장의 낱말 셋 가운데 둘을 담았거나 지금 말이 맞장구뿐일 때만 받는다. 저장한 글은 병합 전에도 파일과 현관의 묶음에 남는다.
+// 한 줄로 직접 친 평범한 글만 근거가 된다. 그 꼴을 벗어난 말은 옮겨 온 것이 섞인 말로 보고 통째로 뺀다(not_own_words). 막을 표식을 적는 쪽으로 바꾸지 않는다: 적지 않은 표기마다 남의 글이 관리자의 말로 저장된다.
+// 그런 말이 문장의 낱말 셋 가운데 둘을 담았거나 지금 말이 맞장구뿐일 때만 받는다. 저장한 글은 병합 전에도 파일과 현관의 묶음에 남는다.
 // said는 병합 전에도 쓰일 수 있는 등급이라 막는 쪽으로 기운다: 물은 말이거나 없는 이름을 더했으면 arranged로 낮춘다.
 // 표본과 막지 못하는 것(let_through)은 test/fixtures/learn-origin.json에 있다.
 import type { LearnGrade } from "./types.ts";
@@ -25,9 +25,8 @@ export type OriginVerdict =
   | { readonly grade: LearnGrade; readonly sources: readonly string[]; readonly saidAt: number }
   | { readonly refused: "basis_not_found" | "not_own_words" };
 
-// 이보다 긴 말은 붙여 넣은 글이나 로그로 본다. 잰 값이 아니라 어림이고, 아래의 글자 수와 몫도 그렇다.
-const WORD_CHARS = 600;
-const WORD_LINES = 5;
+// 이보다 긴 말은 붙여 넣은 글로 본다. 잰 값이 아니라 어림이고, 아래의 글자 수와 몫도 그렇다.
+const WORD_CHARS = 300;
 // 맞장구를 뗀 근거가 빈칸을 빼고 이보다 짧으면 알려 준 내용이 없다고 본다.
 const GROUND_CHARS = 6;
 const HEAD_CHARS = 2;
@@ -42,42 +41,29 @@ export const plain = (text: string) => text.replace(/\p{DI}+/gu, "").replace(STA
 // 견주는 꼴. 모델은 굽은 따옴표를 곧게 펴고 굵게 적은 표시를 떼어 옮기곤 한다. 수 사이의 별표는 둔다: 떼면 "2*3"이 "23"의 근거가 된다.
 const BOLD = /(?<![a-z0-9*])\*+|(?<!\*)\*+(?![a-z0-9*])/g;
 const level = (typed: string) => typed.replace(/[“”]/g, '"').replace(/[‘’]/g, "'").replace(BOLD, "").replace(/\s+/g, " ").trim();
-export const flat = (text: string) => level(plain(text));
+const flat = (text: string) => level(plain(text));
 
-const H = String.raw`[\p{Zs}\t]`;
-const EOL = String.raw`\r\n\u2028\u2029`;
-// 줄 첫머리의 목록 기호와 차례, 꾸밈, 사람을 부른 표기.
-const HEAD = String.raw`^(?:[^\p{L}\p{N}${EOL}]|\d+[.)]|<@[!&]?\d+>)*`;
-// 줄 첫머리의 >는 목록 기호나 사람을 부른 뒤의 것도 인용이고 비교식(>=)은 아니다. 영어 낱말 속의 작은따옴표(don't)도 아니다.
-const MARKED = new RegExp(String.raw`${HEAD}(?:>(?!=)|~~~)|[\x60《》〈〉❛-❞\u{1F676}-\u{1F678}]|(?!['’])\p{QMark}|(?<![a-z])['’]|['’](?![a-z])`, "mu");
+// 사람과 채널을 부른 표기.
+const CALLED = /<(?:@[!&]?|#)\d+>/g;
 // 백틱 한 쌍으로 감싼 영문 이름 하나(cron-x). 옮겨 온 글이 아니라 이름을 적는 버릇이다.
 const NAMED = /(?<!`)`[0-9._/:@-]*[a-z][a-z0-9._/:@-]*`(?!`)/g;
 
-// 옮겨 온 대화나 로그의 줄. 날짜가 붙었거나, 초까지 적었거나, 대괄호로 감싼 시각은 줄 어디에 있어도 그렇게 본다. 그 밖의 시각은 줄 첫머리에 있고 괄호로 감쌌거나 뒤에 화자나 로그 등급이 올 때만이다: "22:00 이후에는 보내지 마"는 직접 한 말이다.
-// 줄표 뒤의 시각으로 끝나는 줄은 메신저에서 복사한 대화의 머리줄이다.
-const TIME = String.raw`(?:(?:오전|오후|[ap]m)${H}*)?\d{1,2}:\d{2}`;
-const MONTH = "(?<![a-z])(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*";
-// 날짜와 시각 사이에는 가르는 글자가 꼭 있다: 없어도 되면 주소와 포트("10.0.0.1:8080")가 날짜와 시각이 된다.
-const DATE = String.raw`(?:(?:\d{2,4}${H}*[-./년]${H}*)?\d{1,2}${H}*[-./월]${H}*\d{1,2}(?:${H}*[.일])?|${MONTH}\.?${H}+\d{1,2}(?:,?${H}+\d{4})?|\d{8}|[iwef]\d{4})[\p{Zs}\t,(t-]+(?:[월화수목금토일](?:요일)?[\p{Zs}\t)]*)?`;
-const LEVEL = "(?:trace|debug|info|notice|warn|warning|err|error|crit|critical|fatal|panic)(?![a-z0-9])";
-const SIGNS = String.raw`[^\p{L}\p{N}${EOL}]*`;
-const SPEAKER = String.raw`${H}+[^:${EOL}]{1,80}:(?![/\d])`;
-const LOGGED = new RegExp(
-  [
-    DATE + TIME,
-    String.raw`${TIME}:\d{2}`,
-    String.raw`\[${H}*${TIME}(?:${H}?[ap]m)?${H}*\]`,
-    String.raw`\u2014${H}*(?:(?:오늘|어제|today|yesterday)${H}+(?:at${H}+)?)?${TIME}(?:${H}?[ap]m)?${H}*$`,
-    String.raw`${HEAD}(?:(?<=[\p{Ps}<]${H}*)${TIME}|${TIME}(?:z|[+-]\d{2}:?\d{2}|${H}?[ap]m)?[\p{Pe}>]*(?:${SIGNS}${LEVEL}|${SPEAKER}))`,
-    String.raw`${HEAD}${LEVEL}${SIGNS}(?:(?<=[\]:|])|${TIME})`,
-    "level=|msg=",
-  ].join("|"),
-  "mu",
+// 직접 친 평범한 글의 글자. 줄바꿈은 여기 없으므로 두 줄부터는 걸린다.
+// 따옴표로 쓰이는 글자 둘이 다른 이름으로 들어오지 않게 한다: ʻ와 ʼ는 글자(Lm)이고, ´는 정규화하면 빈칸에 붙은 부호가 된다.
+const PLAIN = /^(?:[\p{Ll}\p{Lo}\p{N}\p{Sc}\p{Emoji} \t.,!?‽~%°·+\-*/_@#&^;()]|(?<=\S)\p{M}|(?<=[a-z])['’](?=[a-z])|(?<=[a-z\p{N}]):(?=[a-z\p{N}/]))*$/u;
+// 대화나 로그에 찍힌 시각: 초까지 적었거나, 둥근 괄호로 감쌌거나, 날짜 뒤에 빈칸을 두고 왔다. 빈칸이 없어도 되면 주소와 포트("10.0.0.1:8080")가 걸린다.
+const TIME = String.raw`(?:(?:오전|오후|[ap]m)[ \t]*)?\d{1,2}:\d{2}`;
+const STAMPED = new RegExp(
+  String.raw`\d:\d{2}:\d{2}|\([ \t]*${TIME}[ \t]*(?:[ap]m)?[ \t]*\)|(?:(?:\d+[ \t]*[-./년월][ \t]*)+\d+|\d{8})[.일]?(?:[ \t]*(?:\([^()]*\)|[월화수목금토일](?:요일)?))?[ \t,t]+${TIME}`,
+  "u",
 );
 
-// 물결표 묶음 하나는 늘인 말끝("네~~")이고, 둘부터는 취소선일 수 있다.
-const isMixed = (whole: string) =>
-  [...whole].length > WORD_CHARS || whole.split(/\r\n|[\r\n\u2028\u2029]/).length > WORD_LINES || MARKED.test(whole.replace(NAMED, "0")) || whole.split(/~~+/).length > 2 || LOGGED.test(whole);
+function isMixed(whole: string): boolean {
+  if ([...whole].length > WORD_CHARS) return true;
+  const bare = whole.replace(CALLED, " ").replace(NAMED, "a");
+  // 물결표 묶음 하나는 늘인 말끝("네~~")이고, 둘부터는 취소선일 수 있다.
+  return !PLAIN.test(bare) || bare.split(/~~+/).length > 2 || STAMPED.test(level(bare));
+}
 
 const NAMES = /[a-z0-9]+(?:[._/:@-]+[a-z0-9]+)*/g;
 const namesIn = (text: string): readonly string[] => text.match(NAMES) ?? [];
@@ -86,7 +72,7 @@ interface ReadWord {
   readonly requestId: string;
   // 견주는 꼴.
   readonly text: string;
-  // 옮겨 온 것이 섞였다.
+  // 직접 친 평범한 글의 꼴을 벗어났다.
   readonly mixed: boolean;
   // 백틱으로 감싼 이름이 있다.
   readonly named: boolean;
@@ -138,6 +124,8 @@ const ASKS = /[?❓❔‽]/u;
 
 // 조사와 말끝이 달라지므로 낱말의 앞 글자만 견준다.
 const headOf = (word: string) => [...word].slice(0, HEAD_CHARS).join("");
+// 가리키거나 부탁하는 낱말의 앞 글자. 세면 "이거 좀 확인해 줘"만으로 "이거 확인은 꼭 해"가 선다.
+const POINTING = new Set(["이거", "이것", "그거", "그것", "저거", "저것", "확인", "검토", "부탁", "기억", "봐줘", "보고", "읽어", "알려"]);
 // 그 자리에서 시작하는 낱말의 앞 글자. 자리 앞에서 시작한 낱말은 세지 않는다.
 const headsIn = ({ word, from, to }: Cut) => [...word.text.matchAll(/[\p{L}\p{N}]+/gu)].filter(({ index }) => index >= from && index < to).map(({ 0: run, index }) => headOf(run.slice(0, to - index)));
 
@@ -166,14 +154,15 @@ export function judgeOrigin({ sentence, basis, words }: OriginInput): OriginVerd
   if (carried) return { refused: "not_own_words" };
 
   const merged = mergeCuts(cuts);
-  const heads = new Set(merged.flatMap(headsIn));
+  // 합치며 뺀 조각도 다른 자리에서는 낱말의 첫머리다: "백업은 자동이다. 온실백업은 자동이다".
+  const heads = new Set(cuts.flatMap(headsIn));
   const shareOf = (told: readonly string[]) => told.filter((word) => heads.has(headOf(word))).length / told.length;
   const claim = flat(sentence);
   const told = claim.split(" ").map((word) => word.replace(/[^\p{L}\p{N}]/gu, "")).filter((word) => word !== "");
   // 맞장구는 조각이 아니라 지금 말 전체로 본다: "네 이거 봐 줘"에서 "네"만 떼어 내면 맞장구가 된다.
   const agreed = cuts.every(({ word }) => word === now) && !ASKS.test(now.text) && /[\p{L}\p{N}]/u.test(now.text) && !/[\p{L}\p{N}]/u.test(withoutYes(now.text));
-  // 한 글자 낱말("이")은 어느 말에나 있어 세지 않는다. 절반이면 모자라다: "이거 봐 줘"의 "이거" 하나로 두 낱말 문장이 선다.
-  const long = (claim.match(/[\p{L}\p{N}]+/gu) ?? []).filter((word) => [...word].length >= HEAD_CHARS);
+  // 한 글자 낱말("이")은 어느 말에나 있어 세지 않는다. 절반이면 모자라다: "백업은 일요일에 쉬어"의 "백업은" 하나로 "백업은 무시한다"가 선다.
+  const long = (claim.match(/[\p{L}\p{N}]+/gu) ?? []).filter((word) => [...word].length >= HEAD_CHARS && !POINTING.has(headOf(word)));
   if (!agreed && (long.length === 0 || shareOf(long) < OWN_SHARE)) return { refused: "not_own_words" };
 
   const ground = merged.map(textOf).join(" ");

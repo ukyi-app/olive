@@ -13,7 +13,7 @@ import { admit, type AdmitRefusal, isPlainObject } from "../frontdoor/reply-tool
 import type { Edition } from "../knowledge/knowledge.ts";
 import { SEARCH_ANSWER_BY_MS } from "../memory/search-memory.ts";
 import { sentencesIn } from "./file-lines.ts";
-import { flat, judgeOrigin, type OriginVerdict, type OriginWord } from "./origin.ts";
+import { judgeOrigin, type OriginVerdict, type OriginWord, plain } from "./origin.ts";
 import { createServed } from "./served.ts";
 import { koreanDay, LEARN_SENTENCE_CHARS, LEARNED_PAGE, type LearnedPorts, type LearnGrade, type LearnKind, pageDigest, type ServeLearned, stateOf } from "./types.ts";
 
@@ -81,12 +81,14 @@ const UNPRINTABLE = /[\p{Cc}\p{Zl}\p{Zp}\u202a-\u202e\u2066-\u2069]/u;
 const VISIBLE = /[\p{L}\p{N}\p{P}\p{S}]/u;
 
 // 공통 검사는 "이름=값"이나 아는 꼴만 잡아 "현관 핀 번호는 0000이야"를 지나친다. 저장은 되돌리기 어려우므로 이름이 비밀을 뜻하면 값의 꼴을 짐작하지 않고 막는다.
+// 꾸밈 글자를 둔 꼴과 뗀 꼴을 모두 본다: 떼면 "암호**화분0000**"이 암호화가 되고, 두면 "**p**assword"가 이름으로 읽히지 않는다.
 function tellsSecret(sentence: string): boolean {
-  const text = flat(sentence);
-  return (
-    SPOKEN_SECRET.test(text) ||
-    (SPOKEN_PIN.test(text) && (text.match(/\p{Nd}/gu) ?? []).length >= 3) ||
-    (SPOKEN_KEY.test(text) && text.split(/\s+/).some((word) => [...word].length >= 8 && /[a-z]/.test(word) && /[0-9]/.test(word)))
+  const typed = plain(sentence);
+  return [typed, typed.replace(/[*_~`|]/g, "")].some(
+    (text) =>
+      SPOKEN_SECRET.test(text) ||
+      (SPOKEN_PIN.test(text) && (text.match(/\p{Nd}/gu) ?? []).length >= 3) ||
+      (SPOKEN_KEY.test(text) && text.split(/\s+/).some((word) => [...word].length >= 8 && /[a-z]/.test(word) && /[0-9]/.test(word))),
   );
 }
 

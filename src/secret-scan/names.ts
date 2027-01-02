@@ -24,7 +24,6 @@ export const TOKEN_HEADER =
 const WORDS = "password|passwd|passphrase(?:command)?|secret|token|credentials?";
 // 사람이 말로 적는 비밀의 이름. 배운 문장을 저장할지 정하는 자리(learned/learn-tool.ts)에서만 쓴다: 로그와 답에 쓰면 비밀번호를 말하기만 한 글까지 가린다. 소문자로 바꾸고 NFKC로 고친 글에서 본다.
 const GAP = String.raw`[^\p{L}\p{N}]*`;
-const AFTER_NOUN = "(?=$|[^가-힣]|은|는|이|가|을|를|의|에|도|만|과|와|로|으로|랑|부터|까지|마다|보다|처럼|입|인|임|야|예|였)";
 // 이것이 있으면 값이 없어도 비밀로 본다. 1Password는 제품 이름이고 암호화는 값의 이름이 아니다. "장비번호"는 비번이 아니고, 영문 낱말(hotplug) 속의 otp도 아니다.
 export const SPOKEN_SECRET = new RegExp(
   [
@@ -35,8 +34,8 @@ export const SPOKEN_SECRET = new RegExp(
 );
 // 부품이나 판 고정도 뜻하는 이름. 숫자가 함께 있을 때만 비밀로 본다.
 export const SPOKEN_PIN = new RegExp(`핀(?!란드|테크|셋)|(?<![a-z])pins?(?![a-z])`, "u");
-// 설정이나 수를 말할 때도 쓰는 이름. 값으로 보이는 낱말이 함께 있을 때만 비밀로 본다.
-export const SPOKEN_KEY = new RegExp(`토큰|시크릿|키${AFTER_NOUN}|(?:token|secret|key)s?(?![a-z])`, "u");
+// 설정이나 수를 말할 때도 쓰는 이름. 값으로 보이는 낱말이 함께 있을 때만 비밀로 본다. "스키마"는 키가 아니지만 "키마저"와 "키마다"는 키다.
+export const SPOKEN_KEY = new RegExp("토큰|시크릿|키(?!보드|마(?!저|다))|(?:token|secret|key)s?(?![a-z])", "u");
 const KEY_OWNER = "(?:api|access|private|secret|signing|encryption|auth|account|master)";
 // 이름 뒤에 붙는 환경과 용도.
 const STAGE = "prod(?:uction)?|dev|test|staging|base|old|new";
