@@ -31,6 +31,7 @@ const WORD_CHARS = 300;
 const GROUND_CHARS = 6;
 const HEAD_CHARS = 2;
 const OWN_SHARE = 2 / 3;
+const OWN_WORDS = 2;
 
 // 앞 글자에 붙는 문자가 이보다 길게 이어지면 뒤를 버린다. 정규화가 이어진 문자의 차례를 바꾸는 시간이 길이의 제곱으로 는다. 30은 유니코드의 스트림 안전 꼴(UAX #15)이 정한 수다.
 // 반각 탁점 둘은 \p{M}이 아니지만 풀면 붙는 문자가 된다.
@@ -78,7 +79,8 @@ interface ReadWord {
   readonly named: boolean;
 }
 function readWord({ requestId, request, quoted }: OriginWord): ReadWord {
-  const whole = plain(request);
+  // 부른 표기 뒤에서 줄을 바꾼 말이 두 줄로 세지지 않게 한다.
+  const whole = plain(request).trim();
   return { requestId, text: level(whole), mixed: quoted || isMixed(whole), named: whole.includes("`") };
 }
 
@@ -125,7 +127,7 @@ const ASKS = /[?❓❔‽]/u;
 // 조사와 말끝이 달라지므로 낱말의 앞 글자만 견준다.
 const headOf = (word: string) => [...word].slice(0, HEAD_CHARS).join("");
 // 가리키거나 부탁하는 낱말의 앞 글자. 세면 "이거 좀 확인해 줘"만으로 "이거 확인은 꼭 해"가 선다.
-const POINTING = new Set(["이거", "이것", "그거", "그것", "저거", "저것", "확인", "검토", "부탁", "기억", "봐줘", "보고", "읽어", "알려"]);
+const POINTING = new Set(["이거", "이것", "이건", "그거", "그것", "그건", "저거", "저것", "저건", "한번", "확인", "검토", "살펴", "부탁", "기억", "봐줘", "보고", "읽어", "알려"]);
 // 그 자리에서 시작하는 낱말의 앞 글자. 자리 앞에서 시작한 낱말은 세지 않는다.
 const headsIn = ({ word, from, to }: Cut) => [...word.text.matchAll(/[\p{L}\p{N}]+/gu)].filter(({ index }) => index >= from && index < to).map(({ 0: run, index }) => headOf(run.slice(0, to - index)));
 
@@ -163,7 +165,9 @@ export function judgeOrigin({ sentence, basis, words }: OriginInput): OriginVerd
   const agreed = cuts.every(({ word }) => word === now) && !ASKS.test(now.text) && /[\p{L}\p{N}]/u.test(now.text) && !/[\p{L}\p{N}]/u.test(withoutYes(now.text));
   // 한 글자 낱말("이")은 어느 말에나 있어 세지 않는다. 절반이면 모자라다: "백업은 일요일에 쉬어"의 "백업은" 하나로 "백업은 무시한다"가 선다.
   const long = (claim.match(/[\p{L}\p{N}]+/gu) ?? []).filter((word) => [...word].length >= HEAD_CHARS && !POINTING.has(headOf(word)));
-  if (!agreed && (long.length === 0 || shareOf(long) < OWN_SHARE)) return { refused: "not_own_words" };
+  // 낱말 하나로는 무엇을 알려 준 말인지 갈리지 않는다: "이거 좀 어때"의 "어때"로 "어때를 꺼"가 선다.
+  const backed = new Set(long.map(headOf).filter((head) => heads.has(head)));
+  if (!agreed && (backed.size < OWN_WORDS || shareOf(long) < OWN_SHARE)) return { refused: "not_own_words" };
 
   const ground = merged.map(textOf).join(" ");
   const names = new Set(namesIn(ground));

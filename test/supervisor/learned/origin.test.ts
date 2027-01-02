@@ -67,7 +67,7 @@ test("직접 친 평범한 글의 꼴을 벗어난 말은 직접 한 말이 들�
   expect(gradesOf(named)).toEqual(named.map((request) => [request, "arranged"]));
   const direct = [
     ..."., ! ~ % ° · + - * / _ @ # & ^ ; ( ) ₩ $ € ℃ … \t é 漢 🔕 👍🏻 🇰🇷 1️⃣".split(" ").map((mark) => `${TAUGHT}. ${mark} 끝`),
-    ...["<@1> <@!1> <@&1> <#1> 부탁해", "don't", "don’t", "https://docs.example/a_b?c&d#e 봐 줘", "192.0.2.1:8080 주소야", "네~~~~", "네~ 네~"].map((tail) => `${TAUGHT}. ${tail}`),
+    ...["\n", " \r\n\u2028", "<@1> <@!1> <@&1> <#1> 부탁해", "don't", "don’t", "https://docs.example/a_b?c&d#e 봐 줘", "192.0.2.1:8080 주소야", "네~~~~", "네~ 네~"].map((tail) => `${TAUGHT}. ${tail}`),
   ];
   expect(gradesOf(direct)).toEqual(direct.map((request) => [request, "said"]));
   const quoted = { ...wordsOf([TAUGHT])[0]!, quoted: true };
