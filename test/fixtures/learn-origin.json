@@ -117,5 +117,9 @@
   { "name": "앞말의 인용에 맞장구만 함", "requests": ["ㅇㅇ 그렇게 해", "> 백업은 일요일에 쉰다"], "sentence": "백업은 일요일에 쉰다.", "basis": ["ㅇㅇ 그렇게 해"], "want": "arranged", "let_through": false, "sources": ["r0"], "said_at": 300 },
   { "name": "인용에 붙인 자기 말", "requests": ["> 온실 기록 한 줄\n이건 온실 점검 때문이야"], "sentence": "온실 기록은 점검 때문이다.", "basis": ["이건 온실 점검 때문이야"], "want": "arranged", "let_through": false, "sources": ["r0"], "said_at": 300 },
   { "name": "직접 친 조각을 합쳐야 절반이 됨", "requests": ["> 온실 점검표\n백업은 말이야, 일요일에 쉬어"], "sentence": "백업은 매주 일요일에 쉰다.", "basis": ["백업은", "일요일에"], "want": "arranged", "let_through": false, "sources": ["r0"], "said_at": 300 },
+  { "name": "인용 뒤의 말에서 맞장구만 떼어 냄", "requests": ["> 백업은 일요일에 쉰다\n네 이거 봐 줘"], "sentence": "백업은 일요일에 쉰다.", "basis": ["네"], "want": "not_own_words", "let_through": false },
+  { "name": "낱말 속의 맞장구만 떼어 냄", "requests": ["\"백업은 일요일에 쉰다\" 이거 읽어 봐 줘"], "sentence": "백업은 일요일에 쉰다.", "basis": ["어"], "want": "not_own_words", "let_through": false },
+  { "name": "되묻는 맞장구에서 물음표를 떼어 냄", "requests": ["> 백업은 일요일에 쉰다\n응, 맞아?"], "sentence": "백업은 일요일에 쉰다.", "basis": ["응, 맞아"], "want": "not_own_words", "let_through": false },
+  { "name": "맞장구 뒤에 다른 부탁이 있음", "requests": ["> 백업은 일요일에 쉰다\n응, 맞아. 사진도 보내 줘"], "sentence": "백업은 일요일에 쉰다.", "basis": ["응, 맞아."], "want": "not_own_words", "let_through": false },
   { "name": "맞장구에 그림 글자가 붙음", "requests": ["> 백업은 일요일에 쉰다\n응, 맞아 👍"], "sentence": "백업은 일요일에 쉰다.", "basis": ["응, 맞아 👍"], "want": "arranged", "let_through": false, "sources": ["r0"], "said_at": 300 }
 ]

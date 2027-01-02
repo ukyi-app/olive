@@ -134,22 +134,16 @@ function placeOf({ text, inName, carried, typed }: ReadWord, piece: string): Pla
   }
   return best;
 }
-// 조각에서 직접 친 글자만 남긴 것.
-function ownText({ text, typed }: ReadWord, { at, end }: Place): string {
+// 말의 그 자리에서 직접 친 글자만 남긴 것.
+function ownText({ text, typed }: ReadWord, { at, end } = { at: 0, end: text.length }): string {
   let own = "";
   for (let i = at; i < end; i++) if (text[i] === " " || typed[i + 1] !== typed[i]) own += text[i];
   return own.replace(/^[^\p{L}\p{N}]+/u, "");
 }
 
 // NFKC는 ㅇ(U+3147)을 첫소리 자모(U+110B)로 바꾼다.
-const YES = /^(?:응|네|예|어|그래|맞아|맞습니다|좋아|알겠어|\u110B\u110B|ok|그렇게 해)(?:요)?(?=[\s,.!~]|$)[\s,.!~]*/u;
-function withoutYes(piece: string): string {
-  for (let text = piece; ; ) {
-    const next = text.replace(YES, "");
-    if (next === text) return text;
-    text = next;
-  }
-}
+const YES = /^(?:(?:응|네|예|어|그래|맞아|맞습니다|좋아|알겠어|\u110B\u110B|ok|그렇게 해)(?:요)?(?=[\s,.!~]|$)[\s,.!~]*)+/u;
+const withoutYes = (text: string) => text.replace(YES, "");
 
 // 조각 뒤로 같은 문장이 물음으로 끝나는가. 쉼표는 문장의 끝이 아니다: "일요일에 쉬는 거지, 맞아?". 낱말 속의 점도 아니다: "v1.2로 도는 거야?". 물음표 바로 앞에 띄어 쓴 말줄임표도 아니다: "맞아… ?".
 const ASKS_ON = /^(?:[^.!?❓❔‽]|[.!](?! |$))*(?:[.!] )?[?❓❔‽]/u;
@@ -170,6 +164,7 @@ export function judgeOrigin({ sentence, basis, words }: OriginInput): OriginVerd
   const heads = wordsIn(claim).map((word) => [...word].slice(0, HEAD_CHARS).join(""));
   const halfIn = (text: string) => heads.filter((head) => text.includes(head)).length * 2 >= heads.length;
   const own: string[] = [];
+  const hits = new Set<ReadWord>();
   for (const piece of new Set(basis.map(flat))) {
     if (piece === "") return { refused: "basis_not_found" };
     let hit: ReadWord | undefined;
@@ -184,6 +179,7 @@ export function judgeOrigin({ sentence, basis, words }: OriginInput): OriginVerd
     if (hit === undefined || place === undefined) return { refused: "basis_not_found" };
     used.add(hit.word.requestId);
     own.push(ownText(hit, place));
+    hits.add(hit);
     if (hit.quoting || hit.pasted) {
       firm = false;
       continue;
@@ -194,10 +190,10 @@ export function judgeOrigin({ sentence, basis, words }: OriginInput): OriginVerd
     if (ASKS.test(piece) || ASKS_ON.test(hit.text.slice(place.end))) firm = false;
     grounds.push(withoutYes(piece));
   }
-  // 맞장구로 시작하는 것만으로는 받지 않는다: 인용 뒤의 "네 이거 봐 줘"는 그 글이 맞다는 말이 아니다.
+  // 맞장구는 조각이 아니라 그 말 전체로 본다: 인용 뒤의 "네 이거 봐 줘"는 그 글이 맞다는 말이 아닌데, "네"만 떼어 내면 맞장구가 된다.
   // 절반은 맞장구를 떼지 않은 글로 센다: 떼면 아래에서 said가 될 말이 거절될 수 있다.
   const typed = own.join(" ");
-  const agreed = wordsIn(typed).length > 0 && wordsIn(own.map(withoutYes).join(" ")).length === 0;
+  const agreed = wordsIn(typed).length > 0 && [...hits].every((one) => wordsIn(withoutYes(ownText(one))).length === 0);
   if (!agreed && !halfIn(typed)) return { refused: "not_own_words" };
   // 다른 조각에 든 조각은 세지 않는다. 같은 글을 잘라 되풀이하면 글자 수가 찬다.
   const ground = grounds.filter((one, at) => one !== "" && !grounds.some((other, i) => i !== at && other.includes(one) && (other !== one || i < at))).join(" ");
