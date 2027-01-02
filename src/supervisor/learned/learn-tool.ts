@@ -5,7 +5,7 @@
 // - 장부, 원문, 세션의 판을 읽지 못한 것은 unknown이고 아무것도 바꾸지 않는다. "없다"로 바꾸지 않는다.
 // - 기록에는 한 일과 거절의 이름만 남긴다. 문장, 조각, 번호, 경로는 싣지 않는다.
 import { LEARN_RETENTION_MS, type LearnedRecordInput } from "../../ledger/index.ts";
-import { SPOKEN_SECRET_NAME } from "../../secret-scan/names.ts";
+import { SPOKEN_KEY, SPOKEN_PIN, SPOKEN_SECRET } from "../../secret-scan/names.ts";
 import { scanText } from "../../secret-scan/scan.ts";
 import { newUuid } from "../dispatch/envelopes.ts";
 import type { ToolCallFacts, ToolHandler } from "../dispatch/tool-calls.ts";
@@ -80,16 +80,14 @@ const TARGET_CHARS = 120;
 const UNPRINTABLE = /[\p{Cc}\p{Zl}\p{Zp}\u202a-\u202e\u2066-\u2069]/u;
 const VISIBLE = /[\p{L}\p{N}\p{P}\p{S}]/u;
 
-// 비밀을 뜻하는 이름과 값으로 보이는 것이 함께 있는가. 공통 검사는 "이름=값"이나 아는 꼴만 잡아 "현관 핀 번호는 0000이야"를 지나친다.
-// 저장은 되돌리기 어려워 넘치게 막는다: 세 자리부터의 수("180일마다")와 수나 기호가 든 영문 이름("node-1")도 값으로 본다.
-const SECRET_NAME = new RegExp(SPOKEN_SECRET_NAME, "g");
-const DIGITS = /[0-9](?:[ .,-]?[0-9]){2}/;
+// 공통 검사는 "이름=값"이나 아는 꼴만 잡아 "현관 핀 번호는 0000이야"를 지나친다. 저장은 되돌리기 어려우므로 이름이 비밀을 뜻하면 값의 꼴을 짐작하지 않고 막는다.
 function tellsSecret(sentence: string): boolean {
   const text = plain(sentence);
-  const rest = text.replace(SECRET_NAME, " ");
-  if (rest === text) return false;
-  const words = (rest.match(/[!-~]+/g) ?? []).map((word) => word.replace(/^["'`([{<\-_/.]+|["'`)\]}>\-_/.,:;?]+$/g, ""));
-  return DIGITS.test(rest) || words.some((word) => /[a-z]/.test(word) && /[^a-z]/.test(word));
+  return (
+    SPOKEN_SECRET.test(text) ||
+    (SPOKEN_PIN.test(text) && (text.match(/\p{Nd}/gu) ?? []).length >= 3) ||
+    (SPOKEN_KEY.test(text) && text.split(/\s+/).some((word) => [...word].length >= 8 && /[a-z]/.test(word) && /[0-9]/.test(word)))
+  );
 }
 
 interface Save {
@@ -197,7 +195,7 @@ export function createLearnTool(ports: LearnedPorts): LearnTool {
     }
   }
 
-  // 새것부터 읽고, said가 나오면 앞의 말은 읽지 않는다: 출처 검사는 인용이 섞이지 않은 말을 새것부터 먼저 보므로 더 읽어도 판정이 같다. 그 밖의 판정은 앞의 말이
+  // 새것부터 읽고, 받는 판정이 나오면 앞의 말은 읽지 않는다: 출처 검사는 조각을 섞이지 않은 가장 새 말에서 찾으므로 더 읽어도 판정이 같다. 거절은 앞의 말이
   // 바꿀 수 있어 끝까지 읽는다: 지금 말에 인용으로 든 조각이 앞의 말에는 직접 한 말로 있을 수 있다. 원문을 읽지 못하면 null이다.
   async function verdictOf({ sentence, basis }: Save, words: readonly { readonly requestId: string; readonly receivedAt: number }[], end: number): Promise<OriginVerdict | null> {
     const read: OriginWord[] = [];
@@ -207,7 +205,7 @@ export function createLearnTool(ports: LearnedPorts): LearnTool {
       if (typed === null) return null;
       read.push({ ...word, ...typed });
       verdict = judgeOrigin({ sentence, basis, words: read });
-      if ("grade" in verdict && verdict.grade === "said") break;
+      if ("grade" in verdict) break;
     }
     return verdict;
   }

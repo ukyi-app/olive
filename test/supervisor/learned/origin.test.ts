@@ -48,27 +48,38 @@ test("근거가 된 말에는 지금 말이 늘 들고, 때는 그 가운데 가
   // 앞말 둘이 모두 근거면 둘 다 들고, 때는 더 앞말의 것이다.
   expect(judgeOrigin({ sentence: "백업은 일요일에 쉰다.", basis: ["백업은", "일요일에 쉬어"], words: wordsOf(["응 기억해", "백업은", "일요일에 쉬어"]) })).toEqual({ grade: "said", sources: ["r0", "r1", "r2"], saidAt: 100 });
   // 정리한 말도 같은 근거를 적는다.
-  expect(judgeOrigin({ sentence: "백업은 일요일에 쉰다.", basis: ["응, 맞아"], words: wordsOf(["고마워", "응, 맞아"]) })).toEqual({ grade: "arranged", sources: ["r0", "r1"], saidAt: 200 });
+  expect(judgeOrigin({ sentence: "백업은 일요일에 쉰다.", basis: ["백업은", "일요일에 쉬어"], words: wordsOf(["백업은", "`cron-x` 말고, 일요일에 쉬어"]) })).toEqual({ grade: "arranged", sources: ["r0", "r1"], saidAt: 200 });
 });
 
-test("인용 표식이 하나라도 있는 말에서 직접 한 말은 정리한 말이다", () => {
-  const grade = (request: string) => judgeOrigin({ sentence, basis: [TAUGHT], words: wordsOf([request]) });
+// 그 말에 붙은 것이 무엇이든 직접 한 말은 그대로 들어 있다.
+const gradesOf = (requests: readonly string[]) => requests.map((request) => [request, gradeOf({ name: "", requests: [request], sentence, basis: [TAUGHT], want: "said", let_through: false })]);
+
+test("옮겨 온 표시가 하나라도 있는 말은 직접 한 말이 들어 있어도 근거가 되지 못한다", () => {
   // 짝이 없어도, 조각과 떨어져 있어도 그렇다.
-  const quoting = [..."`\"“”'‘’《》〈〉«»「」『』❝❞"].map((mark) => `${TAUGHT}. ${mark} 끝`);
-  quoting.push(`> 점검표\n${TAUGHT}`, `${TAUGHT}\n  >>> 점검표`, `${TAUGHT}\n<@1> <@!2> > 점검표`, `${TAUGHT}. 네~~ 네~~`, `${TAUGHT}. the nodes' 점검표`, `${TAUGHT}. 로그의'ok'`);
-  expect(quoting.map((request) => [request, grade(request)])).toEqual(quoting.map((request) => [request, { grade: "arranged", sources: ["r0"], saidAt: 300 }]));
+  const mixed = [..."`\"“”'‘’《》〈〉«»「」『』❝❞❛❜"].map((mark) => `${TAUGHT}. ${mark} 끝`);
+  mixed.push(`> 점검표\n${TAUGHT}`, `${TAUGHT}\n  >>> 점검표`, `${TAUGHT}\n<@1> <@!2> > 점검표`, `${TAUGHT}. 네~~ 네~~`, `~~~\n점검표\n${TAUGHT}`, `${TAUGHT}. the nodes' 점검표`, `${TAUGHT}. 로그의'ok'`);
+  // 이름 하나가 아닌 코드.
+  mixed.push(...["`cron x`", "`크론`", "`0000`", "``cron-x``", "`cron-x``node-x`", "`cron-x", "`a=b`"].map((code) => `${code} 말고, ${TAUGHT}`));
+  expect(gradesOf(mixed)).toEqual(mixed.map((request) => [request, "not_own_words"]));
+  const named = ["`cron-x`", "`docs/a_b.md:12`", "`app@v1.2`", "`cron-x`랑 `cron-y`"].map((code) => `${code} 말고, ${TAUGHT}`);
+  expect(gradesOf(named)).toEqual(named.map((request) => [request, "arranged"]));
   const direct = [`${TAUGHT}\n>=90%`, `${TAUGHT}. a > b`, `${TAUGHT}\n<@1> 부탁해`, `${TAUGHT}. don't`, `${TAUGHT}. don’t`, `네~~ ${TAUGHT}`, `네~~~~ ${TAUGHT}`, `${TAUGHT}~ 네~`];
-  expect(direct.map((request) => [request, grade(request)])).toEqual(direct.map((request) => [request, { grade: "said", sources: ["r0"], saidAt: 300 }]));
+  expect(gradesOf(direct)).toEqual(direct.map((request) => [request, "said"]));
+  const quoted = { ...wordsOf([TAUGHT])[0]!, quoted: true };
+  expect(judgeOrigin({ sentence, basis: [TAUGHT], words: [quoted] })).toEqual({ refused: "not_own_words" });
 });
 
-test("표식의 안에만 있으면 거절하고, 닫힌 뒤의 말은 직접 한 말이다. 짝이 없으면 그 뒤가 모두 안이다", () => {
-  const told = (request: string) => gradeOf({ name: "", requests: [request], sentence, basis: [TAUGHT], want: "said", let_through: false });
-  const pairs = ["``", "``````", '""', "“”", "''", "‘’", "《》", "〈〉", "«»", "「」", "『』", "❝❞", "❛❜", "~~~~"].map((pair) => [pair.slice(0, pair.length / 2), pair.slice(pair.length / 2)] as const);
-  for (const [open, close] of pairs) {
-    expect([open, told(`${open}${TAUGHT}${close} 봐 줘`), told(`${open}점검표${close} ${TAUGHT}`)]).toEqual([open, "not_own_words", "arranged"]);
-    // 물결표 묶음 하나는 늘인 말끝이다.
-    expect([open, told(`점검표 ${open} ${TAUGHT}`)]).toEqual([open, open === "~~" ? "said" : "not_own_words"]);
-  }
+test("대화나 로그의 줄이 하나라도 있으면 섞인 말이다. 줄 첫머리의 시각만으로는 아니다", () => {
+  const under = (line: string) => `${line}\n${TAUGHT}`;
+  const logged = [
+    "2026-12-31 22:00 점검", "2026. 12. 31. 오후 10:00, 지민 : 점검", "2026년 12월 31일 목요일 22:00 점검", "12/31 (목) 22:00 점검", "Dec 31 22:00:01 node-x app: ok", "I1231 22:00:01.123456 1 a.go:5] ok", "20261231 22:00 점검",
+    "22:00:01 점검", "[22:00] 점검", "  ( 22:00 ) 점검", "[오후 10:00] 점검", "【22:00】 점검", "<@1> [22:00] 점검",
+    "22:00 지민: 점검", "22:00 지민 : 점검", "22:00 [지민]: 점검", "22:00 - 지민: 점검", "22:00 🔔: 점검", "오후 10:00 지민: 점검", "22:00+09:00 지민: 점검", "22:00 INFO 점검", "22:00|warn|점검", "22:00 [Error] 점검",
+    "점검 level=info", "점검 msg=ok",
+  ].map(under);
+  expect(gradesOf(logged)).toEqual(logged.map((request) => [request, "not_own_words"]));
+  const direct = ["22:00 이후에는 꺼 줘", "오후 10:00 이후에는 꺼 줘", "22:00 https://docs.example/a 봐 줘", "22:00 information 봐 줘", "매일 22:00:00 점검", "1월 2일부터 꺼 줘", "점검은 22:00 지민: 확인"].map(under);
+  expect(gradesOf(direct)).toEqual(direct.map((request) => [request, "said"]));
 });
 
 test("조각 하나라도 없으면 나머지가 맞아도 거절한다", () => {
@@ -82,13 +93,13 @@ test("긴 말은 글자 수와 줄 수의 경계에서 갈린다", () => {
   const lines = (count: number) => [TAUGHT, ...Array.from({ length: count - 1 }, () => "가")].join("\n");
   const grade = (request: string) => judgeOrigin({ sentence, basis: [TAUGHT], words: wordsOf([request]) });
   expect([padded(600), padded(601), padded(600).normalize("NFD"), lines(5), lines(6)].map((request) => grade(request))).toEqual(
-    (["said", "arranged", "said", "said", "arranged"] as const).map((want) => ({ grade: want, sources: ["r0"], saidAt: 300 })),
+    [true, false, true, true, false].map((own) => (own ? { grade: "said", sources: ["r0"], saidAt: 300 } : { refused: "not_own_words" })),
   );
 });
 
 test("2,000자 말 셋과 조각 셋을 50ms 안에 가른다", () => {
   // U+FDFA는 정규화하면 열여덟 자가 된다.
-  for (const unit of ["《", "«", "《\uFDFA", "~~", "~ ", "\uFDFA", "\"", "'", "`", "「", "*", "a*", "> ", "<@1>", "<@1> ", "\n", " ", "\u200b", ".", "a.", "a-", "?", "응 ", "ㅇㅇ ", "가", "“", "”", "~~ 가", "`a` ", "\n> ", "\n22:00 a: ", "22:00 "]) {
+  for (const unit of ["《", "«", "《\uFDFA", "~~", "~ ", "\uFDFA", "\"", "'", "`", "「", "*", "a*", "> ", "<@1>", "<@1> ", "\n", " ", "\u200b", ".", "a.", "a-", "?", "응 ", "ㅇㅇ ", "가", "“", "”", "~~ 가", "`a` ", "\n> ", "\n22:00 a: ", "22:00 ", "( ", "\n(", "\n20261231 (목) ", "1- "]) {
     const request = unit.repeat(2_000 / unit.length);
     const words = wordsOf([request, request, request]);
     // 있는 조각은 끝까지 견주게 하고, 없는 조각은 끝 글자만 달라 모든 자리를 찾게 한다.

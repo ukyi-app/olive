@@ -210,13 +210,17 @@ test("꼴이 틀린 인자와 저장하지 않는 문장은 까닭과 칸으로 
     // 가려서 통과하는 것도 저장하지 않는다.
     [{ ...FACT, sentence: `온실 토큰은 ${GITHUB_TOKEN} 이다` }, "secret", "sentence"],
     [{ ...FACT, sentence: "온실 접속은 password=tulip42garden 이다" }, "secret", "sentence"],
-    // 공통 검사가 꼴을 몰라도 이름이 비밀을 뜻하면 저장하지 않는다. 값은 이름의 앞에도 온다.
+    // 공통 검사가 꼴을 몰라도 이름이 비밀을 뜻하면 저장하지 않는다. 값의 꼴, 어순, 이름 속의 빈칸을 가리지 않는다.
     ...[
-      "온실 문 핀 번호는 0000이다", "온실 문 핀은 0000이다", "0000이 온실 문 PIN이다", "온실 비밀번호는 tulip42다", "온실 비밀번호는 password1이다", "온실 비번: 12-34-56", "온실 와이파이 암호는 red-tulip이다", "패스워드는 tulip!이다",
-      "인증 번호 000 000", "복구 코드는 ab12-cd34다", "암호문구는 red.tulip.garden이다", "온실 password는 tulip42다", "passcode is 0000", "the passphrase is red-tulip", "otp 000000", "recovery code: 000-000",
-      "온실 비밀 번호는 ０００0이다", "온실 비밀\u200b번호는 0000이다", "비밀번호:tulip",
-      // 값이 아닌 수와 이름도 넘치게 막는다.
-      "비밀번호는 180일마다 바꾼다", "node-1의 비밀번호는 분기마다 바꾼다",
+      "온실 문 핀 번호는 0000이다", "현관핀번호는 0000이다", "온실 비밀번호는 tulip42다", "온실 비번: 12-34-56", "온실 와이파이 암호는 red-tulip이다", "패스워드는 tulip!이다", "패스 코드는 튤립이다", "인증 번호 000 000", "인증  번호는 000000이다", "확인_코드는 000000이다",
+      "복구 코드는 ab12-cd34다", "백업 코드는 000000이다", "온실 password는 tulip42다", "passcode is 0000", "the passphrase is red-tulip", "otp 000000", "recovery code: 000-000", "verification code is 000000", "backup  code is 000000", "pin-code 0000",
+      "공동 현관 비밀번호는 00*00#이다", "비밀번호는 00#00이다", "현관 인증번호는 00/00/00이다", "복구 코드는 00·00·00이다", "온실 비밀 번호는 ０００0이다", "온실 비밀\u200b번호는 0000이다",
+      // 값이 없어도 막는다.
+      "비밀번호는 분기마다 바꾼다", "비밀번호는 1Password에 둔다", "복구 코드는 금고에 둔다", "OTP 앱은 하나만 쓴다",
+      // 핀은 숫자가 셋부터다.
+      "현관 핀을 0000으로 바꿨다", "0000이 현관 핀이다", "현관 핀은 000이다", "0000이 온실 문 PIN이다", "현관 핀은 0*0*0이다", "핀 수가 120개인 커넥터를 쓴다",
+      // 토큰과 키는 영문자와 숫자가 섞인 여덟 글자부터다.
+      "온실 토큰은 tulip4242다", "온실 API키는 tu-li-p4 이다", "tulip42x 가 시크릿이다",
     ].map((sentence): [unknown, string, string] => [{ ...FACT, sentence }, "secret", "sentence"]),
   ];
   for (const [args, reason, field] of cases) expect(await w.call(args), JSON.stringify(args)).toEqual(refused(reason, field));
@@ -227,10 +231,10 @@ test("꼴이 틀린 인자와 저장하지 않는 문장은 까닭과 칸으로 
   expect(await w.call({ ...FACT, sentence: `온실 ${long(197)}`, replaces: undefined })).toMatchObject({ did: "saved" });
 });
 
-test("비밀의 이름이 있어도 값이 없는 사실은 저장한다", async () => {
+test("비밀의 이름과 닮았거나, 토큰, 키, 핀을 값 없이 말한 사실은 저장한다", async () => {
   const facts = [
-    "토큰은 한 시간마다 바뀐다", "토큰은 3600초마다 바뀐다", "비밀번호는 분기마다 바꾼다", "비밀번호는 90일마다 바꾼다", "비밀번호는 1Password에 둔다", "핀 수가 40개인 커넥터를 쓴다", "핀 수가 120개인 커넥터를 쓴다",
-    "백업 암호화는 AES-256으로 한다", "복구 코드는 금고에 둔다", "OTP 앱은 하나만 쓴다", "shipping 서버는 192칸이다", "password 칸은 비워 둔다",
+    "토큰은 한 시간마다 바뀐다", "토큰은 3600초마다 바뀐다", "토큰 상한은 200,000", "키는 node-1에 둔다", "핀 수가 40개인 커넥터를 쓴다", "핀 헤더는 납땜한다", "핀란드 서버는 2027년에 켠다", "암호화는 켜 둔다", "백업 암호화는 AES-256으로 한다",
+    "1Password는 365일 쓴다", "장비번호는 1234다", "hotplug 장치는 1234개다", "shipping 서버는 192칸이다", "스키마 판은 release-2027이다",
   ];
   for (const sentence of facts) {
     const w = world();
@@ -249,34 +253,33 @@ test("옮겨 온 글과 지난 기록에만 있는 문장은 저장하지 않는
     w.say(content);
     expect([await w.call(FACT), w.kept()], JSON.stringify(content)).toEqual([refused("basis_not_found", "basis"), NONE]);
   }
-  // 직접 친 글 속이라도 인용, 코드, 옮겨 온 줄에만 있거나 근거가 문장과 상관없으면 저장하지 않는다.
-  const carried: [request: string, basis: string[]][] = [
+  // 옮겨 온 것이 섞인 말은 직접 친 조각을 내도, 직접 한 말이 함께 있어도 저장하지 않는다.
+  const carried: [content: string | Typed, basis: string[], sentence?: string][] = [
     [`> ${SAID}\n이거 봐 줘`, [SAID]],
     [`> ${SAID}\n이거 봐 줘`, ["이거 봐 줘"]],
-    [`> ${SAID}\n이거 봐 줘`, [`${SAID}\n이거 봐 줘`]],
-    [`\`\`\`\n${SAID}\n\`\`\`\n이거 봐 줘`, [SAID, "이거 봐 줘"]],
-    [`2026-12-31 22:00 INFO ${SAID}\n이거 봐 줘`, [SAID]],
-    [`> ${SAID}\n네 이거 봐 줘`, ["네"]],
-    // 맞장구로 시작하거나 낱말 하나가 겹친다.
-    ...[`> ${SAID}\n`, `\`\`\`\n${SAID}\n\`\`\`\n`, `"${SAID}" `].flatMap((theirs) => ["네 이거 봐 줘", "온실 글인데 봐 줘"].map((mine): [string, string[]] => [theirs + mine, [SAID, mine]])),
+    [`> ${SAID}\n응, 맞아`, ["응, 맞아"]],
+    [`> 온실 점검표\n${SAID}`, [SAID]],
+    [`"${SAID}" 온실 글인데 봐 줘`, [SAID, "온실 글인데 봐 줘"]],
+    [`「제목 「알림」 ${SAID}」 이거 봐 줘`, [SAID]],
+    [`\`\`\`txt\n예시는 \`\`\` 기호다\n${SAID}\n\`\`\`\n이거 봐 줘`, [SAID]],
+    [`[22:00:00][INFO] ${SAID}\n이거 봐 줘`, [SAID]],
+    [`[22:00] backup-service-prod🔔: ${SAID}?\n${SAID}`, [SAID]],
+    // 봇은 인용한 줄을 떼어 quoted로 옮긴다. 그래도 인용이 섞인 말이다.
+    [{ request: SAID, quoted: ["온실 점검표"] }, [SAID]],
+    [{ request: "이거 봐 줘", quoted: ["서버=중지"] }, ["이거 봐", "거 봐 줘"], "이 서버=중지"],
+    // 섞이지 않은 말이라도 문장과 상관없다.
+    ["네 이거 봐 줘", ["네"]],
+    ["네 이거 봐 줘", ["이거 봐", "거 봐 줘"], "이 서버=중지"],
   ];
-  for (const [request, basis] of carried) {
+  for (const [content, basis, sentence = SAID] of carried) {
     const w = world();
-    w.say(request);
-    expect([await w.call({ ...FACT, basis }), w.kept()], JSON.stringify([request, basis])).toEqual([refused("not_own_words", "basis"), NONE]);
+    w.say(content);
+    expect([await w.call({ ...FACT, sentence, basis }), w.kept()], JSON.stringify([content, basis])).toEqual([refused("not_own_words", "basis"), NONE]);
   }
   const before = world();
   before.say(`> ${SAID}`);
   before.say("네 이거 봐 줘");
   expect([await before.call({ ...FACT, basis: [SAID, "네 이거 봐 줘"] }), before.kept()]).toEqual([refused("not_own_words", "basis"), NONE]);
-  // 인용이 섞인 말에서 직접 한 말은 정리한 말이라 병합 전에 쓰지 않는다.
-  const quoting = world();
-  quoting.say(`> 온실 점검표\n${SAID}`);
-  expect(await quoting.saved()).toMatchObject({ grade: "arranged", used_before_merge: false });
-  // 봇은 인용한 줄을 떼어 quoted로 옮긴다. 그래도 인용이 섞인 말이다.
-  const split = world();
-  split.say({ request: SAID, quoted: ["온실 점검표"] });
-  expect(await split.saved()).toMatchObject({ grade: "arranged", used_before_merge: false });
   const w = world();
   w.say();
   const { note_id } = await w.saved();
