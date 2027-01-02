@@ -51,12 +51,12 @@ const NAMED = /(?<!`)`[0-9._/:@-]*[a-z][a-z0-9._/:@-]*`(?!`)/g;
 
 // 직접 친 평범한 글의 글자. 줄바꿈은 여기 없으므로 두 줄부터는 걸린다.
 // 따옴표로 쓰이는 글자 둘이 다른 이름으로 들어오지 않게 한다: ʻ와 ʼ는 글자(Lm)이고, ´는 정규화하면 빈칸에 붙은 부호가 된다.
-const LETTERS = String.raw`\p{Lo}\p{N}\p{Sc} .,!?%°·+\-/@#&^;()`;
-const COLON = String.raw`(?<=[a-z\p{N}]):(?=[a-z\p{N}/])`;
+const LETTERS = String.raw`\p{Lo}\p{Nd}\p{Sc} .,!?%°·+\-/@#&^;()`;
+const COLON = String.raw`(?<=[a-z\p{Nd}]):(?=[a-z\p{Nd}/])`;
 const PLAIN = new RegExp(String.raw`^(?:[${LETTERS}\p{Ll}\p{Emoji}\t‽~*_]|(?<=\S)\p{M}|${COLON})*$`, "u");
-// 저장할 문장은 더 좁다. 굵게, 밑줄, 태그, 악센트를 이름 사이에 끼우면 비밀 검사가 이름을 읽지 못하고, 병합된 글의 줄 끝에는 번호가 주석(<!-- -->)으로 붙는다. 물결표는 "9시~18시"와 "월~금", 밑줄은 a_b에만 받는다.
-const BARE = new RegExp(String.raw`^(?:[${LETTERS}a-z]|(?<=\p{N}\p{Lo}{0,2}|[월화수목금토일 ])~|(?<=[a-z0-9])_(?=[a-z0-9])|${COLON})*$`, "u");
-export const isBare = (sentence: string) => !/\p{DI}/u.test(sentence) && BARE.test(plain(sentence));
+// 저장할 문장은 더 좁다. 꾸밈을 이름 사이에 끼우거나 정규화하면 바뀌는 글자(№, ①)를 붙이면 비밀 검사가 이름을 읽지 못하고, 병합된 글의 줄 끝에는 번호가 주석(<!-- -->)으로 붙는다. 밑줄은 a_b에만, 물결표는 "9시~18시"와 "월~금"처럼 수와 요일 앞에만 받는다.
+const BARE = new RegExp(String.raw`^(?:[${LETTERS}a-z]|(?<=[a-z0-9])_(?=[a-z0-9])|~(?= ?[\p{Nd}월화수목금토일])|${COLON})*$`, "u");
+export const isBare = (sentence: string) => sentence === sentence.normalize("NFKC") && !/\p{DI}/u.test(sentence) && BARE.test(sentence.toLowerCase());
 // 대화나 로그에 찍힌 시각: 초까지 적었거나, 둥근 괄호로 감쌌거나, 날짜 뒤에 빈칸을 두고 왔거나, 맨 앞에서 영문자나 화자를 이끈다("22:00 INFO", "22:00 지민2:ok"). 날짜와 시각 사이에 빈칸이 없어도 되면 주소와 포트("10.0.0.1:8080")가 걸린다.
 const TIME = String.raw`(?:(?:오전|오후|[ap]m)[ \t]*)?\d{1,2}:\d{2}`;
 const STAMPED = new RegExp(
