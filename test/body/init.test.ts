@@ -754,7 +754,7 @@ test("배우기의 지시: 표시와 이름이 감독의 것이고, 저장하지
     "비밀 값, 사람의 이름, 연락처, 건강, 가족 같은 사생활, 옮겨 온 글이나 경보의 내용",
     "저장하지 않고 한 번 묻는다",
     "비밀번호나 인증 번호 이야기는 값이 없어도 저장되지 않는다",
-    "basis에는 관리자가 직접 쓴 글만 글자 그대로 옮기고, 물은 문장은 뺀다. 문장은 관리자가 쓴 낱말을 살려 적는다: 없는 낱말이 많으면 저장되지 않는다. 한 줄로 직접 쓴 말에서만 저장된다. 줄을 나눴거나 인용, 따옴표, 코드, 콜론, 로그가 있는 말에서는 고르지 않는다",
+    "basis에는 관리자가 직접 쓴 글만 글자 그대로 옮기고, 물은 문장은 뺀다. 문장은 관리자가 쓴 낱말을 살려 꾸밈 없는 글로 적는다: 없는 낱말이 많거나 굵게, 백틱, 따옴표, 화살표, 그림 글자가 있으면 저장되지 않는다. 한 줄로 직접 쓴 말에서만 저장된다. 줄을 나눴거나 인용, 따옴표, 코드, 콜론, 로그가 있는 말에서는 고르지 않는다",
     '(`grade`가 "arranged")',
     "영원히 기억한다고 약속하지 않는다",
     "뺐다고만 하고 지웠다거나 잊었다고는 하지 않는다.",
@@ -766,7 +766,7 @@ test("배우기의 지시: 표시와 이름이 감독의 것이고, 저장하지
     "기다리는 PR이 아직 없을 수 있다",
   ])
     expect(section, part).toContain(part);
-  for (const name of ["full", "secret", "basis_not_found", "unknown_note"] satisfies (typeof LEARN_REFUSALS)[number][]) expect(section, name).toContain(`\`${name}\``);
+  for (const name of ["full", "secret", "basis_not_found", "sentence_not_allowed", "unknown_note"] satisfies (typeof LEARN_REFUSALS)[number][]) expect(section, name).toContain(`\`${name}\``);
   for (const part of ["request와 맞는 것만", "병합 전에 배운 것이라는 것과 말한 날을 함께 적는다"]) expect(reading[0], part).toContain(part);
   expect(reading[2]).toContain("근거로 쓰지 않는다");
   expect(section).not.toMatch(/게요|겠습니다|하겠/);

@@ -51,8 +51,13 @@ const NAMED = /(?<!`)`[0-9._/:@-]*[a-z][a-z0-9._/:@-]*`(?!`)/g;
 
 // 직접 친 평범한 글의 글자. 줄바꿈은 여기 없으므로 두 줄부터는 걸린다.
 // 따옴표로 쓰이는 글자 둘이 다른 이름으로 들어오지 않게 한다: ʻ와 ʼ는 글자(Lm)이고, ´는 정규화하면 빈칸에 붙은 부호가 된다.
-const PLAIN = /^(?:[\p{Ll}\p{Lo}\p{N}\p{Sc}\p{Emoji} \t.,!?‽~%°·+\-*/_@#&^;()]|(?<=\S)\p{M}|(?<=[a-z\p{N}]):(?=[a-z\p{N}/]))*$/u;
-// 대화나 로그에 찍힌 시각: 초까지 적었거나, 둥근 괄호로 감쌌거나, 날짜 뒤에 빈칸을 두고 왔거나, 맨 앞에서 영문자나 화자를 이끈다("22:00 INFO", "22:00 지민2:"). 날짜와 시각 사이에 빈칸이 없어도 되면 주소와 포트("10.0.0.1:8080")가 걸린다.
+const LETTERS = String.raw`\p{Lo}\p{N}\p{Sc} .,!?%°·+\-/@#&^;()`;
+const COLON = String.raw`(?<=[a-z\p{N}]):(?=[a-z\p{N}/])`;
+const PLAIN = new RegExp(String.raw`^(?:[${LETTERS}\p{Ll}\p{Emoji}\t‽~*_]|(?<=\S)\p{M}|${COLON})*$`, "u");
+// 저장할 문장은 더 좁다. 굵게, 밑줄, 태그, 악센트를 이름 사이에 끼우면 비밀 검사가 이름을 읽지 못하고, 병합된 글의 줄 끝에는 번호가 주석(<!-- -->)으로 붙는다. 물결표는 "9시~18시"와 "월~금", 밑줄은 a_b에만 받는다.
+const BARE = new RegExp(String.raw`^(?:[${LETTERS}a-z]|(?<=\p{N}\p{Lo}{0,2}|[월화수목금토일 ])~|(?<=[a-z0-9])_(?=[a-z0-9])|${COLON})*$`, "u");
+export const isBare = (sentence: string) => !/\p{DI}/u.test(sentence) && BARE.test(plain(sentence));
+// 대화나 로그에 찍힌 시각: 초까지 적었거나, 둥근 괄호로 감쌌거나, 날짜 뒤에 빈칸을 두고 왔거나, 맨 앞에서 영문자나 화자를 이끈다("22:00 INFO", "22:00 지민2:ok"). 날짜와 시각 사이에 빈칸이 없어도 되면 주소와 포트("10.0.0.1:8080")가 걸린다.
 const TIME = String.raw`(?:(?:오전|오후|[ap]m)[ \t]*)?\d{1,2}:\d{2}`;
 const STAMPED = new RegExp(
   String.raw`\d:\d{2}:\d{2}|\([ \t]*${TIME}[ \t]*(?:[ap]m)?[ \t]*\)|(?:(?:\d+[ \t]*[-./년월][ \t]*)+\d+|\d{8})[.일]?(?:[ \t]*(?:\([^()]*\)|[월화수목금토일](?:요일)?))?[ \t,t]+${TIME}|^${TIME}(?:z|[+-]\d{2}:?\d{2})?[ \t]+(?:[a-z]|[^ \t:]+:)`,
@@ -63,7 +68,9 @@ function isMixed(whole: string): boolean {
   if ([...whole].length > WORD_CHARS) return true;
   const bare = whole.replace(CALLED, " ").replace(NAMED, " ");
   // 물결표 묶음 하나는 늘인 말끝("네~~")이고, 둘부터는 취소선일 수 있다.
-  return !PLAIN.test(bare) || bare.split(/~~+/).length > 2 || STAMPED.test(level(bare));
+  if (!PLAIN.test(bare) || bare.split(/~~+/).length > 2) return true;
+  // 부른 표기가 화자의 이름 속에 있으면("22:00 지민<@1>2:ok") 빈칸이 이름을 가르므로 붙인 꼴도 본다.
+  return [bare, whole.replace(CALLED, "")].some((text) => STAMPED.test(level(text)));
 }
 
 const NAMES = /[a-z0-9]+(?:[._/:@-]+[a-z0-9]+)*/g;
