@@ -273,6 +273,10 @@ test("옮겨 온 글과 지난 기록에만 있는 문장은 저장하지 않는
   const quoting = world();
   quoting.say(`> 온실 점검표\n${SAID}`);
   expect(await quoting.saved()).toMatchObject({ grade: "arranged", used_before_merge: false });
+  // 봇은 인용한 줄을 떼어 quoted로 옮긴다. 그래도 인용이 섞인 말이다.
+  const split = world();
+  split.say({ request: SAID, quoted: ["온실 점검표"] });
+  expect(await split.saved()).toMatchObject({ grade: "arranged", used_before_merge: false });
   const w = world();
   w.say();
   const { note_id } = await w.saved();

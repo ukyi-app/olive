@@ -19,7 +19,7 @@ interface Sample {
 const samples = JSON.parse(await readText("test/fixtures/learn-origin.json")) as readonly Sample[];
 
 // 새것부터 r0, r1, r2이고 받은 때는 300, 200, 100이다.
-const wordsOf = (requests: readonly string[]): OriginInput["words"] => requests.map((request, i) => ({ requestId: `r${i}`, receivedAt: 300 - i * 100, request }));
+const wordsOf = (requests: readonly string[]): OriginInput["words"] => requests.map((request, i) => ({ requestId: `r${i}`, receivedAt: 300 - i * 100, request, quoted: false }));
 
 function gradeOf({ requests, sentence, basis }: Sample): string {
   const verdict = judgeOrigin({ sentence, basis, words: wordsOf(requests) });

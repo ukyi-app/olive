@@ -183,14 +183,15 @@ export function createLearnTool(ports: LearnedPorts): LearnTool {
     return edition.leftOut.some(({ path }) => path === LEARNED_PAGE) ? null : new Map();
   }
 
-  // 원문의 request 칸. 읽지 못하면 null이다. 요청기는 입력 자료의 꼴까지 본 바이트만 complete로 준다.
-  async function requestOf(requestId: string, deadlineMs: number): Promise<string | null> {
+  // 원문의 request 칸과 인용이 함께 있었는지. 읽지 못하면 null이다. 요청기는 입력 자료의 꼴까지 본 바이트만 complete로 준다.
+  async function typedOf(requestId: string, deadlineMs: number): Promise<Pick<OriginWord, "request" | "quoted"> | null> {
     const source = ports.source();
     if (source === null || !(deadlineMs > 0)) return null;
     const read = await source.read(requestId, { deadlineMs });
     if (read.kind !== "complete") return null;
     try {
-      return (JSON.parse(new TextDecoder().decode(read.bytes)) as { readonly request: string }).request;
+      const { request, quoted } = JSON.parse(new TextDecoder().decode(read.bytes)) as { readonly request: string; readonly quoted: readonly string[] };
+      return { request, quoted: quoted.length > 0 };
     } finally {
       read.bytes.fill(0);
     }
@@ -202,9 +203,9 @@ export function createLearnTool(ports: LearnedPorts): LearnTool {
     const read: OriginWord[] = [];
     let verdict: OriginVerdict | null = null;
     for (const word of words) {
-      const request = await requestOf(word.requestId, Math.floor(end - ports.monoNow()));
-      if (request === null) return null;
-      read.push({ ...word, request });
+      const typed = await typedOf(word.requestId, Math.floor(end - ports.monoNow()));
+      if (typed === null) return null;
+      read.push({ ...word, ...typed });
       verdict = judgeOrigin({ sentence, basis, words: read });
       if ("grade" in verdict && verdict.grade === "said") break;
     }

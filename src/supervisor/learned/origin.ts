@@ -9,6 +9,8 @@ export interface OriginWord {
   readonly receivedAt: number;
   // 입력 자료의 request 칸이다. quoted와 record에는 남의 글과 올리브의 답이 있어 넘기지 않는다.
   readonly request: string;
+  // 봇이 >로 인용한 줄을 떼어 quoted에 옮긴 말이다. request에는 인용의 흔적이 없다.
+  readonly quoted: boolean;
 }
 
 export interface OriginInput {
@@ -113,7 +115,7 @@ function readWord(word: OriginWord): ReadWord {
     carried.push(theirs);
     typed.push(mine);
   }
-  return { word, text, quoting: quotes(whole), pasted: [...whole].length > WORD_CHARS || whole.split("\n").length > WORD_LINES, inName, carried, typed };
+  return { word, text, quoting: word.quoted || quotes(whole), pasted: [...whole].length > WORD_CHARS || whole.split("\n").length > WORD_LINES, inName, carried, typed };
 }
 
 interface Place {
