@@ -224,7 +224,7 @@ test("꼴이 틀린 인자와 저장하지 않는 문장은 까닭과 칸으로 
   expect(w.seen.logs).toEqual(cases.map(([, reason]) => ["learn", { tool: LEARN, did: null, reason }]));
   expect(JSON.stringify(w.seen.logs)).not.toMatch(/온실|grade/);
   // 경계는 받는다.
-  expect(await w.call({ ...FACT, sentence: `온실 ${long(98)} ${long(98)}`, replaces: undefined })).toMatchObject({ did: "saved", grade: "arranged" });
+  expect(await w.call({ ...FACT, sentence: `온실 ${long(197)}`, replaces: undefined })).toMatchObject({ did: "saved" });
 });
 
 test("비밀의 이름이 있어도 값이 없는 사실은 저장한다", async () => {
@@ -256,12 +256,18 @@ test("옮겨 온 글과 지난 기록에만 있는 문장은 저장하지 않는
     [`> ${SAID}\n이거 봐 줘`, [`${SAID}\n이거 봐 줘`]],
     [`\`\`\`\n${SAID}\n\`\`\`\n이거 봐 줘`, [SAID, "이거 봐 줘"]],
     [`2026-12-31 22:00 INFO ${SAID}\n이거 봐 줘`, [SAID]],
+    // 맞장구로 시작하거나 낱말 하나가 겹친다.
+    ...[`> ${SAID}\n`, `\`\`\`\n${SAID}\n\`\`\`\n`, `"${SAID}" `].flatMap((theirs) => ["네 이거 봐 줘", "온실 글인데 봐 줘"].map((mine): [string, string[]] => [theirs + mine, [SAID, mine]])),
   ];
   for (const [request, basis] of carried) {
     const w = world();
     w.say(request);
     expect([await w.call({ ...FACT, basis }), w.kept()], JSON.stringify([request, basis])).toEqual([refused("not_own_words", "basis"), NONE]);
   }
+  const before = world();
+  before.say(`> ${SAID}`);
+  before.say("네 이거 봐 줘");
+  expect([await before.call({ ...FACT, basis: [SAID, "네 이거 봐 줘"] }), before.kept()]).toEqual([refused("not_own_words", "basis"), NONE]);
   // 인용이 섞인 말에서 직접 한 말은 정리한 말이라 병합 전에 쓰지 않는다.
   const quoting = world();
   quoting.say(`> 온실 점검표\n${SAID}`);

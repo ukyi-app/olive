@@ -1,6 +1,6 @@
 // 배운 문장이 관리자가 직접 한 말에서 나왔는가. 저장하기 직전에 묻는 순수 함수다.
 // said는 병합 전에도 쓰일 수 있는 등급이라 막는 쪽으로 기운다: 인용이 섞였거나 물은 말이면 arranged로 낮춘다.
-// 근거가 옮겨 온 글이거나 문장과 상관없는 말뿐이면 arranged로도 받지 않는다(not_own_words): 저장한 글은 병합 전에도 파일과 현관의 묶음에 남는다.
+// 근거에서 직접 친 글이 문장의 낱말 절반을 담았거나 맞장구뿐일 때만 받고, 아니면 arranged로도 받지 않는다(not_own_words): 저장한 글은 병합 전에도 파일과 현관의 묶음에 남는다.
 // 표본과 막지 못하는 것(let_through)은 test/fixtures/learn-origin.json에 있다.
 import type { LearnGrade } from "./types.ts";
 
@@ -167,13 +167,9 @@ export function judgeOrigin({ sentence, basis, words }: OriginInput): OriginVerd
   let firm = true;
   const claim = flat(sentence);
   // 조사와 말끝이 달라지므로 낱말의 앞 글자만 견준다.
-  const needed = wordsIn(claim);
-  const headOf = (word: string) => [...word].slice(0, HEAD_CHARS).join("");
-  // 문장과 상관있는 말인가. 영문과 수는 이름째로 견주고 한 글자 낱말은 세지 않는다: "이"나 "a"는 아무 글에나 있다.
-  const claimed = new Set(namesIn(claim));
-  const heads = needed.filter((word) => /^[^a-z0-9]./u.test(word)).map(headOf);
-  const related = (own: string) => heads.some((head) => own.includes(head)) || namesIn(own).some((name) => claimed.has(name));
-  let taught = false;
+  const heads = wordsIn(claim).map((word) => [...word].slice(0, HEAD_CHARS).join(""));
+  const halfIn = (text: string) => heads.filter((head) => text.includes(head)).length * 2 >= heads.length;
+  const own: string[] = [];
   for (const piece of new Set(basis.map(flat))) {
     if (piece === "") return { refused: "basis_not_found" };
     let hit: ReadWord | undefined;
@@ -187,8 +183,7 @@ export function judgeOrigin({ sentence, basis, words }: OriginInput): OriginVerd
     }
     if (hit === undefined || place === undefined) return { refused: "basis_not_found" };
     used.add(hit.word.requestId);
-    const own = ownText(hit, place);
-    taught ||= YES.test(own) || related(own);
+    own.push(ownText(hit, place));
     if (hit.quoting || hit.pasted) {
       firm = false;
       continue;
@@ -199,15 +194,18 @@ export function judgeOrigin({ sentence, basis, words }: OriginInput): OriginVerd
     if (ASKS.test(piece) || ASKS_ON.test(hit.text.slice(place.end))) firm = false;
     grounds.push(withoutYes(piece));
   }
-  if (!taught) return { refused: "not_own_words" };
+  // 맞장구로 시작하는 것만으로는 받지 않는다: 인용 뒤의 "네 이거 봐 줘"는 그 글이 맞다는 말이 아니다.
+  // 절반은 맞장구를 떼지 않은 글로 센다: 떼면 아래에서 said가 될 말이 거절될 수 있다.
+  const typed = own.join(" ");
+  const agreed = wordsIn(typed).length > 0 && wordsIn(own.map(withoutYes).join(" ")).length === 0;
+  if (!agreed && !halfIn(typed)) return { refused: "not_own_words" };
   // 다른 조각에 든 조각은 세지 않는다. 같은 글을 잘라 되풀이하면 글자 수가 찬다.
   const ground = grounds.filter((one, at) => one !== "" && !grounds.some((other, i) => i !== at && other.includes(one) && (other !== one || i < at))).join(" ");
   if ([...ground.replaceAll(" ", "")].length < GROUND_CHARS) firm = false;
 
   const names = new Set(namesIn(ground));
-  if ([...claimed].some((name) => !names.has(name))) firm = false;
-  const found = needed.filter((word) => ground.includes(headOf(word)));
-  if (found.length * 2 < needed.length) firm = false;
+  if (namesIn(claim).some((name) => !names.has(name))) firm = false;
+  if (!halfIn(ground)) firm = false;
 
   const sources = words.filter((word) => used.has(word.requestId));
   return { grade: firm ? "said" : "arranged", sources: sources.map((word) => word.requestId), saidAt: Math.min(...sources.map((word) => word.receivedAt)) };
