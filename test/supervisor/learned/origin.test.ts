@@ -9,7 +9,7 @@ interface Sample {
   readonly requests: readonly string[];
   readonly sentence: string;
   readonly basis: readonly string[];
-  readonly want: "said" | "arranged" | "basis_not_found";
+  readonly want: "said" | "arranged" | "basis_not_found" | "not_own_words";
   // 막지 못하는 것을 알고 적은 표본이다. want는 바라는 답이 아니라 지금의 답이다.
   readonly let_through: boolean;
   // 적은 표본은 근거가 된 말과 그 때까지 견준다. 등급만 보면 다른 말에서 찾은 것이 드러나지 않는다.
@@ -51,14 +51,24 @@ test("근거가 된 말에는 지금 말이 늘 들고, 때는 그 가운데 가
   expect(judgeOrigin({ sentence: "백업은 일요일에 쉰다.", basis: ["응, 맞아"], words: wordsOf(["고마워", "응, 맞아"]) })).toEqual({ grade: "arranged", sources: ["r0", "r1"], saidAt: 200 });
 });
 
-test("인용 표식이 하나라도 있는 말은 통째로 정리한 말이다", () => {
+test("인용 표식이 하나라도 있는 말에서 직접 한 말은 정리한 말이다", () => {
   const grade = (request: string) => judgeOrigin({ sentence, basis: [TAUGHT], words: wordsOf([request]) });
   // 짝이 없어도, 조각과 떨어져 있어도 그렇다.
   const quoting = [..."`\"“”'‘’《》〈〉«»「」『』❝❞"].map((mark) => `${TAUGHT}. ${mark} 끝`);
-  quoting.push(`> 점검표\n${TAUGHT}`, `${TAUGHT}\n  >>> 점검표`, `${TAUGHT}\n<@1> <@!2> > 점검표`, `네~~ ${TAUGHT}~~`, `${TAUGHT}. the nodes' 점검표`, `${TAUGHT}. 로그의'ok'`);
+  quoting.push(`> 점검표\n${TAUGHT}`, `${TAUGHT}\n  >>> 점검표`, `${TAUGHT}\n<@1> <@!2> > 점검표`, `${TAUGHT}. 네~~ 네~~`, `${TAUGHT}. the nodes' 점검표`, `${TAUGHT}. 로그의'ok'`);
   expect(quoting.map((request) => [request, grade(request)])).toEqual(quoting.map((request) => [request, { grade: "arranged", sources: ["r0"], saidAt: 300 }]));
   const direct = [`${TAUGHT}\n>=90%`, `${TAUGHT}. a > b`, `${TAUGHT}\n<@1> 부탁해`, `${TAUGHT}. don't`, `${TAUGHT}. don’t`, `네~~ ${TAUGHT}`, `네~~~~ ${TAUGHT}`, `${TAUGHT}~ 네~`];
   expect(direct.map((request) => [request, grade(request)])).toEqual(direct.map((request) => [request, { grade: "said", sources: ["r0"], saidAt: 300 }]));
+});
+
+test("표식의 안에만 있으면 거절하고, 닫힌 뒤의 말은 직접 한 말이다. 짝이 없으면 그 뒤가 모두 안이다", () => {
+  const told = (request: string) => gradeOf({ name: "", requests: [request], sentence, basis: [TAUGHT], want: "said", let_through: false });
+  const pairs = ["``", "``````", '""', "“”", "''", "‘’", "《》", "〈〉", "«»", "「」", "『』", "❝❞", "❛❜", "~~~~"].map((pair) => [pair.slice(0, pair.length / 2), pair.slice(pair.length / 2)] as const);
+  for (const [open, close] of pairs) {
+    expect([open, told(`${open}${TAUGHT}${close} 봐 줘`), told(`${open}점검표${close} ${TAUGHT}`)]).toEqual([open, "not_own_words", "arranged"]);
+    // 물결표 묶음 하나는 늘인 말끝이다.
+    expect([open, told(`점검표 ${open} ${TAUGHT}`)]).toEqual([open, open === "~~" ? "said" : "not_own_words"]);
+  }
 });
 
 test("조각 하나라도 없으면 나머지가 맞아도 거절한다", () => {
@@ -78,7 +88,7 @@ test("긴 말은 글자 수와 줄 수의 경계에서 갈린다", () => {
 
 test("2,000자 말 셋과 조각 셋을 50ms 안에 가른다", () => {
   // U+FDFA는 정규화하면 열여덟 자가 된다.
-  for (const unit of ["《", "«", "《\uFDFA", "~~", "~ ", "\uFDFA", "\"", "'", "`", "「", "*", "a*", "> ", "<@1>", "<@1> ", "\n", " ", "\u200b", ".", "a.", "a-", "?", "응 ", "ㅇㅇ ", "가"]) {
+  for (const unit of ["《", "«", "《\uFDFA", "~~", "~ ", "\uFDFA", "\"", "'", "`", "「", "*", "a*", "> ", "<@1>", "<@1> ", "\n", " ", "\u200b", ".", "a.", "a-", "?", "응 ", "ㅇㅇ ", "가", "“", "”", "~~ 가", "`a` ", "\n> ", "\n22:00 a: ", "22:00 "]) {
     const request = unit.repeat(2_000 / unit.length);
     const words = wordsOf([request, request, request]);
     // 있는 조각은 끝까지 견주게 하고, 없는 조각은 끝 글자만 달라 모든 자리를 찾게 한다.

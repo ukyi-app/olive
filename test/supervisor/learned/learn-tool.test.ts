@@ -210,13 +210,33 @@ test("꼴이 틀린 인자와 저장하지 않는 문장은 까닭과 칸으로 
     // 가려서 통과하는 것도 저장하지 않는다.
     [{ ...FACT, sentence: `온실 토큰은 ${GITHUB_TOKEN} 이다` }, "secret", "sentence"],
     [{ ...FACT, sentence: "온실 접속은 password=tulip42garden 이다" }, "secret", "sentence"],
+    // 공통 검사가 꼴을 몰라도 이름이 비밀을 뜻하면 저장하지 않는다. 값은 이름의 앞에도 온다.
+    ...[
+      "온실 문 핀 번호는 0000이다", "온실 문 핀은 0000이다", "0000이 온실 문 PIN이다", "온실 비밀번호는 tulip42다", "온실 비밀번호는 password1이다", "온실 비번: 12-34-56", "온실 와이파이 암호는 red-tulip이다", "패스워드는 tulip!이다",
+      "인증 번호 000 000", "복구 코드는 ab12-cd34다", "암호문구는 red.tulip.garden이다", "온실 password는 tulip42다", "passcode is 0000", "the passphrase is red-tulip", "otp 000000", "recovery code: 000-000",
+      "온실 비밀 번호는 ０００0이다", "온실 비밀\u200b번호는 0000이다", "비밀번호:tulip",
+      // 값이 아닌 수와 이름도 넘치게 막는다.
+      "비밀번호는 180일마다 바꾼다", "node-1의 비밀번호는 분기마다 바꾼다",
+    ].map((sentence): [unknown, string, string] => [{ ...FACT, sentence }, "secret", "sentence"]),
   ];
   for (const [args, reason, field] of cases) expect(await w.call(args), JSON.stringify(args)).toEqual(refused(reason, field));
   expect([w.seen.reads, w.kept()]).toEqual([[], NONE]);
   expect(w.seen.logs).toEqual(cases.map(([, reason]) => ["learn", { tool: LEARN, did: null, reason }]));
   expect(JSON.stringify(w.seen.logs)).not.toMatch(/온실|grade/);
   // 경계는 받는다.
-  expect(await w.call({ ...FACT, sentence: long(200), replaces: undefined })).toMatchObject({ did: "saved", grade: "arranged" });
+  expect(await w.call({ ...FACT, sentence: `온실 ${long(98)} ${long(98)}`, replaces: undefined })).toMatchObject({ did: "saved", grade: "arranged" });
+});
+
+test("비밀의 이름이 있어도 값이 없는 사실은 저장한다", async () => {
+  const facts = [
+    "토큰은 한 시간마다 바뀐다", "토큰은 3600초마다 바뀐다", "비밀번호는 분기마다 바꾼다", "비밀번호는 90일마다 바꾼다", "비밀번호는 1Password에 둔다", "핀 수가 40개인 커넥터를 쓴다", "핀 수가 120개인 커넥터를 쓴다",
+    "백업 암호화는 AES-256으로 한다", "복구 코드는 금고에 둔다", "OTP 앱은 하나만 쓴다", "shipping 서버는 192칸이다", "password 칸은 비워 둔다",
+  ];
+  for (const sentence of facts) {
+    const w = world();
+    w.say(sentence);
+    expect([sentence, await w.call({ sentence, kind: "fact", basis: [sentence] })]).toMatchObject([sentence, { did: "saved" }]);
+  }
 });
 
 test("옮겨 온 글과 지난 기록에만 있는 문장은 저장하지 않는다. 경보의 턴에서는 아무것도 하지 않는다", async () => {
@@ -229,9 +249,22 @@ test("옮겨 온 글과 지난 기록에만 있는 문장은 저장하지 않는
     w.say(content);
     expect([await w.call(FACT), w.kept()], JSON.stringify(content)).toEqual([refused("basis_not_found", "basis"), NONE]);
   }
-  // 직접 친 글 속의 인용은 정리한 말이라 병합 전에 쓰지 않는다.
+  // 직접 친 글 속이라도 인용, 코드, 옮겨 온 줄에만 있거나 근거가 문장과 상관없으면 저장하지 않는다.
+  const carried: [request: string, basis: string[]][] = [
+    [`> ${SAID}\n이거 봐 줘`, [SAID]],
+    [`> ${SAID}\n이거 봐 줘`, ["이거 봐 줘"]],
+    [`> ${SAID}\n이거 봐 줘`, [`${SAID}\n이거 봐 줘`]],
+    [`\`\`\`\n${SAID}\n\`\`\`\n이거 봐 줘`, [SAID, "이거 봐 줘"]],
+    [`2026-12-31 22:00 INFO ${SAID}\n이거 봐 줘`, [SAID]],
+  ];
+  for (const [request, basis] of carried) {
+    const w = world();
+    w.say(request);
+    expect([await w.call({ ...FACT, basis }), w.kept()], JSON.stringify([request, basis])).toEqual([refused("not_own_words", "basis"), NONE]);
+  }
+  // 인용이 섞인 말에서 직접 한 말은 정리한 말이라 병합 전에 쓰지 않는다.
   const quoting = world();
-  quoting.say(`> ${SAID}\n이거 봐 줘`);
+  quoting.say(`> 온실 점검표\n${SAID}`);
   expect(await quoting.saved()).toMatchObject({ grade: "arranged", used_before_merge: false });
   const w = world();
   w.say();

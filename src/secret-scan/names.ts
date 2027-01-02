@@ -21,7 +21,12 @@ export const LOGIN_NAME = `(?:${SESSION_NAME}|${COOKIE_MEMBER})`;
 export const TOKEN_HEADER =
   "(?<![A-Za-z0-9])(?:x[-_](?:[a-z0-9]{1,20}[-_]){0,4}(?:key|token|secret|auth|password|jwt|assertion|session)|private[-_]token|api[-_]key|cf[-_]access[-_](?:token|jwt[-_]assertion)|ocp[-_]apim[-_]subscription[-_]key)";
 
-const WORDS = "password|passwd|passphrase(?:command)?|secret|token|credentials?";
+const PASSWORD = "password|passwd|passphrase(?:command)?";
+const WORDS = `${PASSWORD}|secret|token|credentials?`;
+// 사람이 말로 적는 비밀의 이름. 글 속에서 "이름=값"의 꼴이 아니어도 값이 옆에 있으면 비밀로 보는 자리(learned/learn-tool.ts)에서만 쓴다: 로그와 답에 쓰면 비밀번호를 말하기만 한 글까지 가린다.
+// 1password는 제품 이름이다. 핀은 부품도 뜻해 번호라고 했거나 바로 뒤에 네 자리부터의 수가 올 때만 본다. 암호화는 값의 이름이 아니다.
+export const SPOKEN_SECRET_NAME =
+  `(?:1?(?:${PASSWORD})(?![0-9])|(?<![a-z])(?:passcode|pin|otp)s?(?![a-z])|recovery[ _-]?codes?|비밀 ?번호|비번|암호(?!화)|패스 ?(?:워드|코드)|인증 ?(?:번호|코드)|복구 ?코드|(?<![가-힣])핀(?: ?번호| ?코드|(?=[은이]?[ :=]{0,3}[0-9]{4})))`;
 const KEY_OWNER = "(?:api|access|private|secret|signing|encryption|auth|account|master)";
 // 이름 뒤에 붙는 환경과 용도.
 const STAGE = "prod(?:uction)?|dev|test|staging|base|old|new";

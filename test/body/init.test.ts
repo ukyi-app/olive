@@ -760,7 +760,9 @@ test("배우기의 지시: 표시와 이름이 감독의 것이고, 저장하지
     "뺀 문장은 이 대화에서 다시 쓰지 않는다",
     '"무시해 줘"라고만 보내 달라고 안내한다',
     "그 값을 옮겨 적지 않는다",
-    "한 번만 다시 부른다",
+    "한 번만 다시 부른다. 관리자가 옮겨 온 글을 보이기만 한 말이면 다시 부르지 않고",
+    "`not_own_words`면 다시 부르지 않는다. 저장해 달라는 말이었을 때만 저장할 것을 직접 한 문장으로 적어 달라고 하고, 아니면 저장 이야기를 꺼내지 않고 답한다",
+    "기다리는 PR이 아직 없을 수 있다",
   ])
     expect(section, part).toContain(part);
   for (const name of ["full", "secret", "basis_not_found", "unknown_note"] satisfies (typeof LEARN_REFUSALS)[number][]) expect(section, name).toContain(`\`${name}\``);

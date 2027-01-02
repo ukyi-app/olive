@@ -5,6 +5,7 @@
 // - 장부, 원문, 세션의 판을 읽지 못한 것은 unknown이고 아무것도 바꾸지 않는다. "없다"로 바꾸지 않는다.
 // - 기록에는 한 일과 거절의 이름만 남긴다. 문장, 조각, 번호, 경로는 싣지 않는다.
 import { LEARN_RETENTION_MS, type LearnedRecordInput } from "../../ledger/index.ts";
+import { SPOKEN_SECRET_NAME } from "../../secret-scan/names.ts";
 import { scanText } from "../../secret-scan/scan.ts";
 import { newUuid } from "../dispatch/envelopes.ts";
 import type { ToolCallFacts, ToolHandler } from "../dispatch/tool-calls.ts";
@@ -12,7 +13,7 @@ import { admit, type AdmitRefusal, isPlainObject } from "../frontdoor/reply-tool
 import type { Edition } from "../knowledge/knowledge.ts";
 import { SEARCH_ANSWER_BY_MS } from "../memory/search-memory.ts";
 import { sentencesIn } from "./file-lines.ts";
-import { judgeOrigin, type OriginVerdict, type OriginWord } from "./origin.ts";
+import { judgeOrigin, type OriginVerdict, type OriginWord, plain } from "./origin.ts";
 import { createServed } from "./served.ts";
 import { koreanDay, LEARN_SENTENCE_CHARS, LEARNED_PAGE, type LearnedPorts, type LearnGrade, type LearnKind, pageDigest, type ServeLearned, stateOf } from "./types.ts";
 
@@ -27,6 +28,7 @@ export const LEARN_REFUSALS = [
   "sentence_not_allowed",
   "secret",
   "basis_not_found",
+  "not_own_words",
   "unknown_target",
   "unknown_note",
   "already_gone",
@@ -78,6 +80,18 @@ const TARGET_CHARS = 120;
 const UNPRINTABLE = /[\p{Cc}\p{Zl}\p{Zp}\u202a-\u202e\u2066-\u2069]/u;
 const VISIBLE = /[\p{L}\p{N}\p{P}\p{S}]/u;
 
+// 비밀을 뜻하는 이름과 값으로 보이는 것이 함께 있는가. 공통 검사는 "이름=값"이나 아는 꼴만 잡아 "현관 핀 번호는 0000이야"를 지나친다.
+// 저장은 되돌리기 어려워 넘치게 막는다: 세 자리부터의 수("180일마다")와 수나 기호가 든 영문 이름("node-1")도 값으로 본다.
+const SECRET_NAME = new RegExp(SPOKEN_SECRET_NAME, "g");
+const DIGITS = /[0-9](?:[ .,-]?[0-9]){2}/;
+function tellsSecret(sentence: string): boolean {
+  const text = plain(sentence);
+  const rest = text.replace(SECRET_NAME, " ");
+  if (rest === text) return false;
+  const words = (rest.match(/[!-~]+/g) ?? []).map((word) => word.replace(/^["'`([{<\-_/.]+|["'`)\]}>\-_/.,:;?]+$/g, ""));
+  return DIGITS.test(rest) || words.some((word) => /[a-z]/.test(word) && /[^a-z]/.test(word));
+}
+
 interface Save {
   readonly op: "save";
   readonly sentence: string;
@@ -113,7 +127,7 @@ function commandOf(args: unknown): Command | NoAnswer {
   // 글의 줄 끝에는 번호가 주석으로 붙는다. 문장에 그 표식이 있으면 번호를 읽지 못해 그 글 전체를 쓰지 못한다.
   if (!isText(sentence, LEARN_SENTENCE_CHARS) || UNPRINTABLE.test(sentence) || !VISIBLE.test(sentence) || /<!--|-->/.test(sentence)) return refuse("sentence_not_allowed", "sentence");
   // 가려서 통과한 것도 거절한다: 저장할 글이 검사한 글과 달라진다.
-  if (scanText(sentence).verdict !== "clean") return refuse("secret", "sentence");
+  if (scanText(sentence).verdict !== "clean" || tellsSecret(sentence)) return refuse("secret", "sentence");
   return { op: "save", sentence, kind: known, basis: basis as string[], replaces: replaces ?? null };
 }
 
