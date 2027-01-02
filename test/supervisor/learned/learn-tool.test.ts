@@ -216,9 +216,9 @@ test("꼴이 틀린 인자와 저장하지 않는 문장은 까닭과 칸으로 
       "복구 코드는 ab12-cd34다", "백업 코드는 000000이다", "온실 password는 tulip42다", "passcode is 0000", "the passphrase is red-tulip", "otp 000000", "recovery code: 000-000", "verification code is 000000", "backup  code is 000000", "pin-code 0000",
       "공동 현관 비밀번호는 00*00#이다", "비밀번호는 00#00이다", "현관 인증번호는 00/00/00이다", "복구 코드는 00·00·00이다", "온실 비밀 번호는 ０００0이다", "온실 비밀\u200b번호는 0000이다",
       // 값이 없어도 막는다.
-      "비밀번호는 분기마다 바꾼다", "비밀번호는 1Password에 둔다", "복구 코드는 금고에 둔다", "OTP 앱은 하나만 쓴다",
+      "비밀번호는 분기마다 바꾼다", "비밀번호는 1Password에 둔다", "복구 **코드**는 금고에 둔다", "현관 **비밀**번호는 0000이다", "온실 암**호**는 튤립이다", "인증/번호는 000000이다", "복구 코드는 금고에 둔다", "OTP 앱은 하나만 쓴다",
       // 핀은 숫자가 셋부터다.
-      "현관 핀을 0000으로 바꿨다", "현관핀은 0000이다", "0000이 현관 핀이다", "현관 핀은 000이다", "0000이 온실 문 PIN이다", "현관 핀은 0*0*0이다", "핀 수가 120개인 커넥터를 쓴다",
+      "현관 핀을 0000으로 바꿨다", "현관핀은 0000이다", "현관 핀으론 0000을 쓴다", "현관 핀마저 0000이다", "the PINs are 0000 and 1111", "0000이 현관 핀이다", "현관 핀은 000이다", "0000이 온실 문 PIN이다", "현관 핀은 0*0*0이다", "핀 수가 120개인 커넥터를 쓴다",
       // 토큰과 키는 영문자와 숫자가 섞인 여덟 글자부터다.
       "온실 토큰은 tulip4242다", "온실 API키는 tu-li-p4 이다", "tulip42x 가 시크릿이다",
     ].map((sentence): [unknown, string, string] => [{ ...FACT, sentence }, "secret", "sentence"]),
@@ -228,7 +228,7 @@ test("꼴이 틀린 인자와 저장하지 않는 문장은 까닭과 칸으로 
   expect(w.seen.logs).toEqual(cases.map(([, reason]) => ["learn", { tool: LEARN, did: null, reason }]));
   expect(JSON.stringify(w.seen.logs)).not.toMatch(/온실|grade/);
   // 경계는 받는다.
-  expect(await w.call({ ...FACT, sentence: `온실 ${long(197)}`, replaces: undefined })).toMatchObject({ did: "saved" });
+  expect(await w.call({ ...FACT, sentence: `${SAID} ${long(200 - [...SAID].length - 1)}`, replaces: undefined })).toMatchObject({ did: "saved" });
 });
 
 test("비밀의 이름과 닮았거나, 토큰, 키, 핀을 값 없이 말한 사실은 저장한다", async () => {
@@ -379,6 +379,9 @@ test("장부가 받지 않은 문장의 파일은 남지 않는다: 말 하나�
   full.say();
   const before = full.kept();
   expect([before, await full.call(FACT), full.kept()]).toEqual([{ rows: LEARN_WAITING_MAX, files: LEARN_WAITING_MAX }, refused("full"), before]);
+  // 적은 파일을 지우지 못했으면 거절이라고 답하지 않는다.
+  const stuck = createLearnTool({ ...full.ports, files: { ...full.ports.files, remove: () => false } });
+  expect(await full.call(FACT, { using: stuck })).toEqual(UNKNOWN);
   // 기다리는 것을 바로잡으면 수가 늘지 않아 받는다.
   const [oldest] = (await full.listed()).notes;
   expect(await full.call({ ...FACT, replaces: oldest!.note_id })).toMatchObject({ did: "saved" });

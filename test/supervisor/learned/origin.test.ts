@@ -56,8 +56,8 @@ const gradesOf = (requests: readonly string[]) => requests.map((request) => [req
 
 test("옮겨 온 표시가 하나라도 있는 말은 직접 한 말이 들어 있어도 근거가 되지 못한다", () => {
   // 짝이 없어도, 조각과 떨어져 있어도 그렇다.
-  const mixed = [..."`\"“”'‘’《》〈〉«»「」『』❝❞❛❜"].map((mark) => `${TAUGHT}. ${mark} 끝`);
-  mixed.push(`> 점검표\n${TAUGHT}`, `${TAUGHT}\n  >>> 점검표`, `${TAUGHT}\n<@1> <@!2> > 점검표`, `${TAUGHT}. 네~~ 네~~`, `~~~\n점검표\n${TAUGHT}`, `${TAUGHT}. the nodes' 점검표`, `${TAUGHT}. 로그의'ok'`);
+  const mixed = [..."`\"“”'‘’《》〈〉«»「」『』❝❞❛❜\u{1F676}\u{1F677}"].map((mark) => `${TAUGHT}. ${mark} 끝`);
+  mixed.push(`> 점검표\n${TAUGHT}`, `${TAUGHT}\n  >>> 점검표`, `${TAUGHT}\n<@1> <@!2> > 점검표`, `${TAUGHT}. 네~~ 네~~`, `~~~\n점검표\n${TAUGHT}`, `- > 점검표\n${TAUGHT}`, `1. > 점검표\n${TAUGHT}`, `- ~~~txt\n  점검표\n${TAUGHT}`, `${TAUGHT}. the nodes' 점검표`, `${TAUGHT}. 로그의'ok'`);
   // 이름 하나가 아닌 코드.
   mixed.push(...["`cron x`", "`크론`", "`0000`", "``cron-x``", "`cron-x``node-x`", "`cron-x", "`a=b`"].map((code) => `${code} 말고, ${TAUGHT}`));
   expect(gradesOf(mixed)).toEqual(mixed.map((request) => [request, "not_own_words"]));
@@ -76,10 +76,10 @@ test("대화나 로그의 줄이 하나라도 있으면 섞인 말이다. 줄 �
     "22:00:01 점검", "[22:00] 점검", "  ( 22:00 ) 점검", "[오후 10:00] 점검", "【22:00】 점검", "<@1> [22:00] 점검",
     "22:00 지민: 점검", "22:00 지민 : 점검", "22:00 [지민]: 점검", "22:00 - 지민: 점검", "22:00 🔔: 점검", "오후 10:00 지민: 점검", "22:00+09:00 지민: 점검", "22:00 INFO 점검", "22:00|warn|점검", "22:00 [Error] 점검",
     "점검 level=info", "점검 msg=ok",
-    "[지민] [오후 10:00] 점검", "지민 [22:00:01] 점검", "지민 \u2014 오후 10:00", "jimin \u2014 Today at 10:00 PM", "- 22:00:01 점검", "**22:00:01** 점검",
+    "[지민] [오후 10:00] 점검", "지민 [22:00:01] 점검", "지민 \u2014 오후 10:00", "jimin \u2014 Today at 10:00 PM", "- 22:00:01 점검", "**22:00:01** 점검", "[INFO] 2026-12-31 22:00 점검", "[INFO] [22:00:00.123] 점검", "warn 22:00 점검", "ERROR: 점검", "22:00 [홍 길동]: 점검", "오후 10:00 올리브 봇: 점검", "매일 22:00:00 점검",
   ].map(under);
   expect(gradesOf(logged)).toEqual(logged.map((request) => [request, "not_own_words"]));
-  const direct = ["22:00 이후에는 꺼 줘", "오후 10:00 이후에는 꺼 줘", "22:00 https://docs.example/a 봐 줘", "22:00 information 봐 줘", "매일 22:00:00 점검", "1월 2일부터 꺼 줘", "점검은 22:00 지민: 확인", "점검은 21:00 - 22:00", "점심(12:00) 뒤에 꺼 줘", "- 22:00 이후에는 꺼 줘"].map(under);
+  const direct = ["22:00 이후에는 꺼 줘", "오후 10:00 이후에는 꺼 줘", "22:00 https://docs.example/a 봐 줘", "22:00 information 봐 줘", "192.0.2.1:8080 주소로 봐 줘", "error 알림은 꺼 줘", "1월 2일부터 꺼 줘", "점검은 22:00 지민: 확인", "점검은 21:00 - 22:00", "점심(12:00) 뒤에 꺼 줘", "- 22:00 이후에는 꺼 줘"].map(under);
   expect(gradesOf(direct)).toEqual(direct.map((request) => [request, "said"]));
 });
 
@@ -92,9 +92,10 @@ test("조각 하나라도 없으면 나머지가 맞아도 거절한다", () => 
 test("긴 말은 글자 수와 줄 수의 경계에서 갈린다", () => {
   const padded = (chars: number) => `${TAUGHT}. `.padEnd(chars, "가");
   const lines = (count: number) => [TAUGHT, ...Array.from({ length: count - 1 }, () => "가")].join("\n");
+  const broken = ["\r\n", "\r", "\u2028", "\u2029"].flatMap((end) => [lines(5), lines(6)].map((text) => text.replaceAll("\n", end)));
   const grade = (request: string) => judgeOrigin({ sentence, basis: [TAUGHT], words: wordsOf([request]) });
-  expect([padded(600), padded(601), padded(600).normalize("NFD"), lines(5), lines(6)].map((request) => grade(request))).toEqual(
-    [true, false, true, true, false].map((own) => (own ? { grade: "said", sources: ["r0"], saidAt: 300 } : { refused: "not_own_words" })),
+  expect([padded(600), padded(601), padded(600).normalize("NFD"), lines(5), lines(6), ...broken].map((request) => grade(request))).toEqual(
+    [true, false, true, true, false, ...broken.map((_, at) => at % 2 === 0)].map((own) => (own ? { grade: "said", sources: ["r0"], saidAt: 300 } : { refused: "not_own_words" })),
   );
 });
 

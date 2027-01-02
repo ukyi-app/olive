@@ -13,7 +13,7 @@ import { admit, type AdmitRefusal, isPlainObject } from "../frontdoor/reply-tool
 import type { Edition } from "../knowledge/knowledge.ts";
 import { SEARCH_ANSWER_BY_MS } from "../memory/search-memory.ts";
 import { sentencesIn } from "./file-lines.ts";
-import { judgeOrigin, type OriginVerdict, type OriginWord, plain } from "./origin.ts";
+import { flat, judgeOrigin, type OriginVerdict, type OriginWord } from "./origin.ts";
 import { createServed } from "./served.ts";
 import { koreanDay, LEARN_SENTENCE_CHARS, LEARNED_PAGE, type LearnedPorts, type LearnGrade, type LearnKind, pageDigest, type ServeLearned, stateOf } from "./types.ts";
 
@@ -82,7 +82,7 @@ const VISIBLE = /[\p{L}\p{N}\p{P}\p{S}]/u;
 
 // 공통 검사는 "이름=값"이나 아는 꼴만 잡아 "현관 핀 번호는 0000이야"를 지나친다. 저장은 되돌리기 어려우므로 이름이 비밀을 뜻하면 값의 꼴을 짐작하지 않고 막는다.
 function tellsSecret(sentence: string): boolean {
-  const text = plain(sentence);
+  const text = flat(sentence);
   return (
     SPOKEN_SECRET.test(text) ||
     (SPOKEN_PIN.test(text) && (text.match(/\p{Nd}/gu) ?? []).length >= 3) ||
@@ -245,7 +245,8 @@ export function createLearnTool(ports: LearnedPorts): LearnTool {
     } catch {
       // 적혔는지 모른다. 파일을 지우면 남은 줄은 정리가 닫는다.
     }
-    if (outcome !== "recorded") files.remove(note.noteId);
+    // 지우지 못했으면 거절이라고 답하지 않는다: 문장이 파일로 남아 있고 정리가 다시 지운다.
+    if (outcome !== "recorded" && !files.remove(note.noteId)) return null;
     return outcome;
   }
 
